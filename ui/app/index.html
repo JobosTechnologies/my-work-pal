@@ -602,6 +602,64 @@ body[data-view="jobs"] .jobsview { display: block; }
   .job-detail { padding: 0 var(--space-4) var(--space-4); }
 }
 
+/* ---- First-connect scan: WorkPal's first look through a newly
+   connected inbox, and the findings it brings back. One view, two
+   states (looking, then findings), same body[data-view] switch as
+   Settings, Jobs and the call view. Tokens only; no amber primary
+   here — the scan is WorkPal reporting what it noticed, and the
+   findings cards take the same quiet Add job treatment as the
+   Suggestions rail. */
+.connect-card { margin-top: var(--space-6); }
+.scanview { display: none; }
+body[data-view="scan"] .homeview, body[data-view="scan"] .menuview { display: none; }
+body[data-view="scan"] .scanview { display: block; }
+.scan-wrap { max-width: 680px; margin: 0 auto; padding: var(--space-12) var(--space-6) var(--space-8); }
+.scan-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--space-6); }
+.scan-back { margin-left: calc(var(--space-4) * -1); }
+.scan-title { margin: 0; font-family: var(--font-display); font-weight: 700; font-size: 32px; line-height: 38px; letter-spacing: -0.01em; color: var(--ink); }
+.scan-lede { margin: var(--space-2) 0 0; font: 400 15px/22px var(--font-sans); color: var(--ink-muted); }
+.scan-state[hidden] { display: none; }
+
+.scan-passes { list-style: none; margin: var(--space-8) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-3); }
+.scan-pass {
+  display: flex; gap: var(--space-3); align-items: flex-start;
+  padding: var(--space-4) var(--space-5);
+  background: var(--surface-200); border: 1px solid var(--border); border-radius: var(--radius-lg);
+  opacity: .45; transition: opacity .3s ease;
+}
+.scan-pass.is-active, .scan-pass.is-done { opacity: 1; }
+.scan-pass__dot {
+  position: relative; flex: none; width: 22px; height: 22px; margin-top: 1px;
+  border-radius: var(--radius-pill); border: 2px solid var(--border-strong);
+  display: grid; place-items: center; color: var(--green-text);
+}
+.scan-pass__dot .mwp-icon { width: 13px; height: 13px; opacity: 0; }
+.scan-pass.is-active .scan-pass__dot { border-color: var(--live); }
+.scan-pass.is-active .scan-pass__dot::after {
+  content: ""; position: absolute; inset: -2px; border-radius: var(--radius-pill);
+  border: 2px solid var(--live); opacity: 0; pointer-events: none;
+  animation: orb-ring 1.6s ease-out infinite;
+}
+.scan-pass.is-done .scan-pass__dot { border-color: var(--green-text); }
+.scan-pass.is-done .scan-pass__dot .mwp-icon { opacity: 1; }
+.scan-pass__main { flex: 1; min-width: 0; }
+.scan-pass__label { display: block; font: 600 15px/21px var(--font-sans); color: var(--ink); }
+.scan-pass__result { display: none; margin-top: 2px; font: 400 13px/19px var(--font-sans); color: var(--ink-muted); }
+.scan-pass.is-done .scan-pass__result { display: block; }
+.scan-note { margin: var(--space-6) 0 0; font: 400 14px/20px var(--font-sans); color: var(--ink-muted); }
+
+.findings-list { display: flex; flex-direction: column; gap: var(--space-3); margin-top: var(--space-6); }
+.scan-card { transition: opacity .35s ease; }
+.scan-card.is-leaving { opacity: 0; }
+.scan-card__actions { display: inline-flex; align-items: center; gap: var(--space-2); }
+.scan-noticed { margin: var(--space-6) 0 0; font: 400 14px/20px var(--font-sans); color: var(--ink-muted); }
+.scan-privacy { margin-top: var(--space-8); }
+
+@media (max-width: 760px) {
+  .scan-wrap { padding: var(--space-6) var(--space-4); }
+  .scan-pass { padding: var(--space-4); }
+}
+
 /* The one thing that needs the owner, in one quiet line */
 .needs-line { margin: var(--space-4) 0 0; text-align: center; font: 500 14px/20px var(--font-sans); color: var(--ink-muted); }
 
@@ -794,6 +852,7 @@ body[data-view="call"] .callview { display: block; }
 @media (prefers-reduced-motion: reduce) {
   .talk-orb.is-listening::after, .talk-wave i { animation: none; }
   .is-speaking .call-mouth, .call-working__bar i, .talk-orb.is-working::after { animation: none; }
+  .scan-pass.is-active .scan-pass__dot::after { animation: none; }
 }
 </style>
 <style>
@@ -1135,6 +1194,16 @@ html:has(.mwp-theme-picker input[value="system"]:checked) {
             <p class="call-note">In-app calls ride the internet and cost less. Away from the app? WorkPal can call your phone instead.</p>
           </section>
         </div>
+
+        <section class="mwp-card connect-card" aria-label="Connect your email">
+          <p class="mwp-eyebrow"><svg class="mwp-icon mwp-icon--sm" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>Connected apps</p>
+          <h3 class="mwp-card__title">Connect your email</h3>
+          <p class="mwp-card__body">Connect Gmail and WorkPal takes a first look through your inbox — invoices waiting, clients waiting, junk piling up — and brings back what it finds, with a fix for each one.</p>
+          <div class="mwp-card__foot">
+            <span class="mwp-card__meta"><svg class="mwp-icon mwp-icon--sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>Takes a few minutes</span>
+            <button class="mwp-btn mwp-btn--secondary mwp-btn--pill" type="button" data-open-scan>Connect your email</button>
+          </div>
+        </section>
       </div>
     </div>
 
@@ -1464,6 +1533,147 @@ html:has(.mwp-theme-picker input[value="system"]:checked) {
 
           </div>
         </section>
+      </div>
+    </div>
+
+    <!-- First-connect scan: WorkPal's first look through a newly
+         connected inbox, then the findings it brings back. One view,
+         two states (looking, then findings), same body[data-view]
+         switch as Settings, Jobs and the call view. Deep-linkable
+         as #scan and #findings. Demo progression only. -->
+    <div class="scanview">
+      <div class="scan-wrap">
+        <div class="scan-head">
+          <button class="mwp-btn mwp-btn--ghost scan-back" type="button" data-close-scan>
+            <svg class="mwp-icon" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
+            Back
+          </button>
+          <span class="mwp-badge mwp-badge--sample">Sample data</span>
+        </div>
+
+        <div class="scan-state" id="scan-running">
+          <h1 class="scan-title">WorkPal is looking through your email</h1>
+          <p class="scan-lede">A first look through the last 12 months of your mail, and everything unread. WorkPal reads and notices — it does not change anything.</p>
+          <ol class="scan-passes">
+            <li class="scan-pass" data-scan-pass>
+              <span class="scan-pass__dot" aria-hidden="true"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg></span>
+              <span class="scan-pass__main">
+                <span class="scan-pass__label">Counting unread and junk</span>
+                <span class="scan-pass__result">8,214 messages looked through — 7,412 unread, and 12 senders account for most of it.</span>
+              </span>
+            </li>
+            <li class="scan-pass" data-scan-pass>
+              <span class="scan-pass__dot" aria-hidden="true"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg></span>
+              <span class="scan-pass__main">
+                <span class="scan-pass__label">Finding invoices and bills</span>
+                <span class="scan-pass__result">3 emails look like invoices. One is $1,850, and it is 12 days past due.</span>
+              </span>
+            </li>
+            <li class="scan-pass" data-scan-pass>
+              <span class="scan-pass__dot" aria-hidden="true"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg></span>
+              <span class="scan-pass__main">
+                <span class="scan-pass__label">Checking for client mail waiting on you</span>
+                <span class="scan-pass__result">7 client emails are waiting. The oldest is 4 days old.</span>
+              </span>
+            </li>
+            <li class="scan-pass" data-scan-pass>
+              <span class="scan-pass__dot" aria-hidden="true"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg></span>
+              <span class="scan-pass__main">
+                <span class="scan-pass__label">Looking for quotes gone quiet</span>
+                <span class="scan-pass__result">3 quotes never got a reply — $18,400 between them.</span>
+              </span>
+            </li>
+            <li class="scan-pass" data-scan-pass>
+              <span class="scan-pass__dot" aria-hidden="true"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg></span>
+              <span class="scan-pass__main">
+                <span class="scan-pass__label">Checking contracts and signatures</span>
+                <span class="scan-pass__result">1 contract is still out for signature, sent 9 days ago.</span>
+              </span>
+            </li>
+          </ol>
+          <p class="scan-note">You can leave this here. What WorkPal finds will be waiting for you.</p>
+        </div>
+
+        <div class="scan-state" id="scan-findings" hidden>
+          <h1 class="scan-title">Here is what I found</h1>
+          <p class="scan-lede">I looked through 12 months of your mail — 8,214 messages, plus everything unread. Four things stood out, the money ones first.</p>
+          <div class="findings-list">
+
+            <article class="mwp-card scan-card" data-job-card>
+              <h3 class="mwp-card__title">Invoice sweep</h3>
+              <p class="mwp-card__body">Finds invoices hiding in your email, records them, and chases the ones going stale.</p>
+              <div class="mwp-why">
+                <p class="mwp-why__label"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg>Why this job</p>
+                <p class="mwp-why__text">3 emails look like invoices that are not recorded anywhere. The biggest is $1,850 from Brightpath Studio, and it is 12 days past due.</p>
+                <p class="mwp-based">Based on <span class="mwp-badge"><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>Invoice emails</span></p>
+              </div>
+              <div class="mwp-card__foot">
+                <span class="mwp-card__meta"><svg class="mwp-icon mwp-icon--sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>Job · Daily</span>
+                <span class="scan-card__actions">
+                  <button class="mwp-btn mwp-btn--ghost mwp-btn--sm" type="button" data-dismiss>Dismiss</button>
+                  <button class="mwp-btn mwp-btn--inverse mwp-btn--pill mwp-btn--sm" type="button" data-add>Add job</button>
+                </span>
+              </div>
+            </article>
+
+            <article class="mwp-card scan-card" data-job-card>
+              <h3 class="mwp-card__title">Quote follow-up</h3>
+              <p class="mwp-card__body">Drafts a nudge when a quote you sent goes quiet, and parks it for your yes.</p>
+              <div class="mwp-why">
+                <p class="mwp-why__label"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg>Why this job</p>
+                <p class="mwp-why__text">3 quotes you sent never got a reply, $18,400 between them. The oldest went to Northwind Traders, 11 days ago.</p>
+                <p class="mwp-based">Based on <span class="mwp-badge"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>Sent quotes</span></p>
+              </div>
+              <div class="mwp-card__foot">
+                <span class="mwp-card__meta"><svg class="mwp-icon mwp-icon--sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>Job · Weekly</span>
+                <span class="scan-card__actions">
+                  <button class="mwp-btn mwp-btn--ghost mwp-btn--sm" type="button" data-dismiss>Dismiss</button>
+                  <button class="mwp-btn mwp-btn--inverse mwp-btn--pill mwp-btn--sm" type="button" data-add>Add job</button>
+                </span>
+              </div>
+            </article>
+
+            <article class="mwp-card scan-card" data-job-card>
+              <h3 class="mwp-card__title">Reply watch</h3>
+              <p class="mwp-card__body">Keeps an eye out for client mail waiting on you, and drafts the reply.</p>
+              <div class="mwp-why">
+                <p class="mwp-why__label"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg>Why this job</p>
+                <p class="mwp-why__text">7 client emails are waiting on you. The oldest is from Dana at Oak &amp; Ivy, 4 days old, about the spring order.</p>
+                <p class="mwp-based">Based on <span class="mwp-badge"><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>Client emails</span></p>
+              </div>
+              <div class="mwp-card__foot">
+                <span class="mwp-card__meta"><svg class="mwp-icon mwp-icon--sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>Job · Daily</span>
+                <span class="scan-card__actions">
+                  <button class="mwp-btn mwp-btn--ghost mwp-btn--sm" type="button" data-dismiss>Dismiss</button>
+                  <button class="mwp-btn mwp-btn--inverse mwp-btn--pill mwp-btn--sm" type="button" data-add>Add job</button>
+                </span>
+              </div>
+            </article>
+
+            <article class="mwp-card scan-card" data-job-card>
+              <h3 class="mwp-card__title">Daily inbox tidy</h3>
+              <p class="mwp-card__body">Labels and archives newsletters and promos each morning, so real mail stands out.</p>
+              <div class="mwp-why">
+                <p class="mwp-why__label"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg>Why this job</p>
+                <p class="mwp-why__text">Your inbox holds 7,412 unread messages. 12 senders account for most of it, and newsletters like TLDR send more than 50 of them.</p>
+                <p class="mwp-based">Based on <span class="mwp-badge"><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>Newsletter emails</span></p>
+              </div>
+              <div class="mwp-card__foot">
+                <span class="mwp-card__meta"><svg class="mwp-icon mwp-icon--sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>Job · Daily</span>
+                <span class="scan-card__actions">
+                  <button class="mwp-btn mwp-btn--ghost mwp-btn--sm" type="button" data-dismiss>Dismiss</button>
+                  <button class="mwp-btn mwp-btn--inverse mwp-btn--pill mwp-btn--sm" type="button" data-add>Add job</button>
+                </span>
+              </div>
+            </article>
+
+          </div>
+          <p class="scan-noticed">Also noticed: one contract is still out for signature, sent 9 days ago. WorkPal will keep an eye on it.</p>
+          <p class="mwp-assurance scan-privacy">
+            <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg>
+            Your mail stays yours. Nothing in it was changed.
+          </p>
+        </div>
       </div>
     </div>
   </main>
@@ -1965,6 +2175,92 @@ html:has(.mwp-theme-picker input[value="system"]:checked) {
       });
     });
     if (location.hash === '#jobs') openJobs();
+  })();
+
+  // First-connect scan: opened from the Connect your email card on
+  // Home, through the same body[data-view] switch as the tabs and
+  // Settings, deep-linkable as #scan (looking) and #findings (the
+  // report). The demo walks the five passes in order, each landing
+  // with what WorkPal noticed, then the findings state takes over.
+  // Adding a job uses the shared [data-add] handler above; dismissing
+  // a card takes it away quietly. Screen-only state, like every demo
+  // control here.
+  (function(){
+    var running = document.getElementById('scan-running');
+    var findings = document.getElementById('scan-findings');
+    var passes = Array.prototype.slice.call(document.querySelectorAll('[data-scan-pass]'));
+    var timers = [];
+    function later(fn, ms){ timers.push(setTimeout(fn, ms)); }
+    function clearTimers(){ timers.forEach(clearTimeout); timers = []; }
+    function setTabs(view){
+      document.querySelectorAll('.tab[data-set-view]').forEach(function(t){
+        t.classList.toggle('active', t.dataset.setView === view);
+      });
+    }
+    function showFindings(){
+      running.hidden = true;
+      findings.hidden = false;
+      try { history.replaceState(null, '', '#findings'); } catch (e) {}
+      window.scrollTo(0, 0);
+    }
+    function startScan(){
+      clearTimers();
+      findings.hidden = true;
+      running.hidden = false;
+      passes.forEach(function(p){ p.classList.remove('is-active', 'is-done'); });
+      passes.forEach(function(pass, i){
+        later(function(){ pass.classList.add('is-active'); }, 500 + i * 1500);
+        later(function(){
+          pass.classList.remove('is-active');
+          pass.classList.add('is-done');
+          if (i === passes.length - 1) later(showFindings, 1100);
+        }, 500 + i * 1500 + 1250);
+      });
+    }
+    function openScan(state){
+      document.body.dataset.view = 'scan';
+      if (state === 'findings'){
+        clearTimers();
+        passes.forEach(function(p){ p.classList.add('is-done'); p.classList.remove('is-active'); });
+        running.hidden = true;
+        findings.hidden = false;
+        try { history.replaceState(null, '', '#findings'); } catch (e) {}
+      } else {
+        try { history.replaceState(null, '', '#scan'); } catch (e) {}
+        startScan();
+      }
+      window.scrollTo(0, 0);
+    }
+    function closeScan(){
+      clearTimers();
+      document.body.dataset.view = 'home';
+      setTabs('home');
+      try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+      window.scrollTo(0, 0);
+    }
+    document.querySelectorAll('[data-open-scan]').forEach(function(b){
+      b.addEventListener('click', function(){ openScan('scan'); });
+    });
+    document.querySelectorAll('[data-close-scan]').forEach(function(b){
+      b.addEventListener('click', closeScan);
+    });
+    document.querySelectorAll('#scan-findings [data-add]').forEach(function(btn){
+      btn.addEventListener('click', function(){
+        var card = btn.closest('[data-job-card]');
+        var dismiss = card ? card.querySelector('[data-dismiss]') : null;
+        if (dismiss) dismiss.style.display = 'none';
+      });
+    });
+    document.querySelectorAll('[data-dismiss]').forEach(function(btn){
+      btn.addEventListener('click', function(){
+        var card = btn.closest('[data-job-card]');
+        if (!card) return;
+        card.classList.add('is-leaving');
+        setTimeout(function(){ card.remove(); }, 380);
+      });
+    });
+    if (location.hash === '#scan') openScan('scan');
+    if (location.hash === '#findings') openScan('findings');
   })();
 </script>
 <script>
