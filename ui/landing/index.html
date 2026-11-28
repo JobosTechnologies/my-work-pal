@@ -338,6 +338,82 @@ footer.site{border-top:1px solid var(--border);padding:34px 0 44px;background:va
 .layers .os{margin-left:auto;font:600 11.5px/15px var(--font-sans);color:var(--green-text);background:rgba(15,122,92,.12);border-radius:999px;padding:3px 10px;white-space:nowrap}
 .p-foot{font-size:12.5px;line-height:18px;color:var(--ink-subtle);margin-top:14px}
 .plan-strip{background:var(--surface-300);border-radius:10px;padding:8px 12px;font:600 13.5px/19px var(--font-sans);margin-top:14px;color:var(--ink)}
+/* V3: hero glow, mobile mark, proof pill */
+.hero{background:radial-gradient(900px 480px at 50% -60px,rgba(240,180,60,.30),rgba(240,180,60,0) 68%) no-repeat}
+.hero-mark{display:none}
+.hero-pill{display:inline-flex;align-items:center;justify-content:center;gap:9px;flex-wrap:wrap;margin-top:20px;background:var(--surface-200);border:1px solid var(--border);border-radius:999px;padding:9px 20px;font:600 13.5px/19px var(--font-sans);color:var(--ink-muted)}
+.hero-pill .dot{color:var(--amber-text);font-weight:700}
+/* V3: nav hire dropdown */
+.navdrop{position:relative;display:flex;align-items:center}
+.navdrop-btn{display:inline-flex;align-items:center;gap:6px;background:none;border:0;padding:0;font:500 15px/20px var(--font-sans);color:var(--ink-muted)}
+.navdrop-btn:hover{color:var(--ink)}
+.navdrop-btn svg{transition:transform .15s ease;flex:none}
+.navdrop-btn[aria-expanded="true"] svg{transform:rotate(180deg)}
+.navmenu{position:absolute;top:calc(100% + 24px);left:50%;transform:translateX(-50%);background:var(--surface-200);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow-pop);padding:8px;min-width:256px;z-index:60}
+.navmenu button{display:block;width:100%;background:none;border:0;text-align:left;padding:9px 12px;border-radius:10px;font:500 14.5px/20px var(--font-sans);color:var(--ink)}
+.navmenu button:hover{background:var(--surface-300)}
+/* V3: hire views (roles index + receptionist) */
+.pageview{min-height:100vh}
+.rowhead{display:flex;align-items:center;justify-content:space-between;gap:16px;padding-top:22px}
+.mini-brand{display:flex;align-items:center;gap:8px;font:700 15px/20px var(--font-sans)}
+.mini-brand .mark{width:26px;height:26px;border-radius:7px}
+.hire-head{max-width:780px;margin:0 auto;text-align:center;padding-top:52px}
+.hire-head h1{font-size:48px;line-height:54px;margin-top:16px}
+.hire-head .lede{margin-top:16px;max-width:600px;margin-left:auto;margin-right:auto}
+.hire-wrap{padding-bottom:96px}
+.hrole{background:var(--surface-200);border:1px solid var(--border);border-radius:16px;padding:24px;display:flex;flex-direction:column}
+.hrole .r-ico{width:40px;height:40px;border-radius:12px;background:var(--teal-surface);display:flex;align-items:center;justify-content:center}
+.hrole .h-top-row{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.hrole h3{font:600 18px/24px var(--font-sans);margin-top:14px}
+.hrole .promise{font-family:var(--font-display);font-style:italic;font-size:16.5px;line-height:23px;margin-top:7px}
+.hrole ul{list-style:none;margin-top:13px}
+.hrole li{display:flex;gap:9px;font-size:14px;line-height:20px;color:var(--ink-muted);padding:5px 0}
+.hrole li svg{flex:none;margin-top:2px}
+.hrole .fine{font-size:12.5px;line-height:18px;color:var(--ink-subtle);margin-top:10px}
+.seehow{margin-top:auto;padding:16px 0 0;background:none;border:0;text-align:left;font:600 14.5px/20px var(--font-sans);color:var(--teal-700);display:inline-flex;gap:7px;align-items:center}
+.seehow:hover{color:var(--teal-border)}
+.hrole.dashed{border:1.5px dashed var(--amber-border);background:var(--amber-surface)}
+/* V3: receptionist view */
+.rolehero{max-width:880px;margin:0 auto;text-align:center;padding:52px 24px 96px}
+.rolehero h1{font-size:50px;line-height:56px;margin-top:16px}
+.rolehero h1 em{font-style:italic;color:var(--amber-text)}
+.rolehero .lede{max-width:620px;margin:18px auto 0}
+.rtabs{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:42px}
+.rtab{display:inline-flex;align-items:center;gap:9px;border:1px solid var(--border-strong);background:var(--surface-200);border-radius:999px;padding:8px 18px 8px 9px;font:600 14px/19px var(--font-sans);color:var(--ink-muted)}
+.rtab .rn{width:24px;height:24px;border-radius:50%;background:var(--surface-300);color:var(--ink-muted);display:flex;align-items:center;justify-content:center;font:700 12.5px/16px var(--font-sans);flex:none}
+.rtab.on{background:var(--teal-700);border-color:var(--teal-border);color:#fff}
+.rtab.on .rn{background:rgba(255,255,255,.22);color:#fff}
+.logcard{max-width:730px;margin:26px auto 0;background:var(--surface-200);border:1px solid var(--border);border-radius:20px;box-shadow:var(--shadow-pop);text-align:left;overflow:hidden}
+.log-head{display:flex;align-items:center;gap:10px;padding:16px 20px;border-bottom:1px solid var(--border);font:600 14.5px/20px var(--font-sans);flex-wrap:wrap}
+.log-head .sample-badge{margin-left:auto}
+.rpanel{padding:6px 20px 20px}
+.logrow{display:flex;align-items:center;gap:12px;padding:12px 0;border-top:1px solid var(--border);font-size:14.5px;line-height:21px;flex-wrap:wrap}
+.rpanel .logrow:first-child{border-top:0}
+.stepcode{font:600 12.5px/17px ui-monospace,"SF Mono",Consolas,monospace;background:var(--surface-300);border:1px solid var(--border);border-radius:8px;padding:4px 9px;color:var(--teal-700);white-space:nowrap}
+.logrow .lr-main{color:var(--ink-muted)}
+.logrow .lr-main b{color:var(--ink);font-weight:600}
+.logrow .ok{margin-left:auto;flex:none}
+.logsum{font-size:15px;line-height:24px;padding-top:14px;margin-top:6px;border-top:1px solid var(--border)}
+.logsum b{font-weight:600}
+.rpanel .approval{margin-top:14px}
+.pill{font:600 12px/16px var(--font-sans);border-radius:999px;padding:3px 11px;white-space:nowrap}
+.pill.done{background:var(--teal-surface);color:var(--teal-700)}
+.pill.wait{background:var(--amber-surface);color:var(--amber-text)}
+.callog .lr-time{font-weight:600;white-space:nowrap;width:64px;flex:none}
+@media (max-width:860px){
+  .hero{background:radial-gradient(600px 420px at 50% -40px,rgba(240,180,60,.45),rgba(240,180,60,0) 70%) no-repeat}
+  .hero-mark{display:flex;width:58px;height:58px;border-radius:17px;gap:4.5px;margin:0 auto 22px}
+  .hero-mark i{width:5px}
+  .hero-mark i:nth-child(1){height:14px}.hero-mark i:nth-child(2){height:26px}.hero-mark i:nth-child(3){height:18px}.hero-mark i:nth-child(4){height:30px}.hero-mark i:nth-child(5){height:12px}
+  .nav nav.open .navdrop{flex-direction:column;align-items:flex-start;width:100%;border-top:1px solid var(--border)}
+  .nav nav.open .navdrop-btn{padding:10px 0}
+  .navmenu{position:static;transform:none;box-shadow:none;border:0;background:transparent;padding:2px 0 8px 14px;min-width:0;width:100%}
+  .navmenu button{padding:8px 0}
+  .hire-head h1{font-size:35px;line-height:41px}
+  .rolehero{padding-top:40px}
+  .rolehero h1{font-size:36px;line-height:42px}
+  .logrow .ok{margin-left:0}
+}
 @media (max-width:1100px){
   .hiregrid{grid-template-columns:1fr 1fr}
 }
@@ -389,6 +465,20 @@ footer.site{border-top:1px solid var(--border);padding:34px 0 44px;background:va
       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#15201b" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
     </button>
     <nav id="mainNav">
+      <div class="navdrop">
+        <button class="navdrop-btn" id="hireBtn" aria-haspopup="true" aria-expanded="false">Hire WorkPal for <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>
+        <div class="navmenu" id="hireMenu" hidden>
+          <button type="button" data-nav-role="Chief of Staff">Chief of Staff</button>
+          <button type="button" data-nav-role="Inbox Manager">Inbox Manager</button>
+          <button type="button" data-nav-role="Bookkeeper">Bookkeeper</button>
+          <button type="button" data-nav-role="Account Manager">Account Manager</button>
+          <button type="button" data-nav-role="Reporting Analyst">Reporting Analyst</button>
+          <button type="button" data-nav-role="Prospecting Lead">Prospecting Lead</button>
+          <button type="button" data-nav-role="Receptionist">Receptionist</button>
+          <button type="button" data-nav-role="Social Media Manager">Social Media Manager</button>
+          <button type="button" data-nav-role="SEO and Content Writer">SEO and Content Writer</button>
+        </div>
+      </div>
       <a href="#how">How it works</a>
       <a href="#morning">Your first morning</a>
       <a href="#roles">Roles</a>
@@ -404,6 +494,7 @@ footer.site{border-top:1px solid var(--border);padding:34px 0 44px;background:va
 <main id="top">
   <!-- HERO -->
   <div class="hero wrap">
+    <span class="mark hero-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
     <p class="eyebrow">My Work Pal, by JobOS Labs</p>
     <h1>Your chief of staff <em>calls you</em> first.</h1>
     <p class="lede">My Work Pal is a voice-first chief of staff for small business owners. It reads your inbox and calendar overnight, then phones you with the day: what changed, what is due, and the one thing that needs you.</p>
@@ -421,7 +512,7 @@ footer.site{border-top:1px solid var(--border);padding:34px 0 44px;background:va
       <span>Plan my week</span>
       <span>Check my inbox</span>
     </div>
-    <p class="hero-note">Set up in minutes. Nothing sends without your yes.</p>
+    <p class="hero-pill">Free to start <span class="dot" aria-hidden="true">&middot;</span> No card <span class="dot" aria-hidden="true">&middot;</span> Set up in minutes <span class="dot" aria-hidden="true">&middot;</span> Nothing sends without your yes</p>
   </div>
 
   <!-- STAGE -->
@@ -974,7 +1065,7 @@ footer.site{border-top:1px solid var(--border);padding:34px 0 44px;background:va
     <div class="s-card">
       <div id="signupFormWrap">
         <p class="eyebrow">Meet your WorkPal</p>
-        <h1 style="margin-top:10px">Start with a call.</h1>
+        <h1 id="signupTitle" style="margin-top:10px">Start with a call.</h1>
         <p class="lede">Tell us where to reach you. WorkPal connects your email, scans overnight, and phones you with the first brief.</p>
         <form id="signupForm" novalidate>
           <div>
@@ -1003,15 +1094,248 @@ footer.site{border-top:1px solid var(--border);padding:34px 0 44px;background:va
   </div>
 </div>
 
+<!-- ===================== HIRE VIEW: ROLES INDEX ===================== -->
+<div id="view-roles" class="pageview" hidden>
+  <div class="wrap rowhead">
+    <button class="backlink" data-goto-landing><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>Back to My Work Pal</button>
+    <span class="mini-brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>My Work Pal</span>
+  </div>
+  <div class="wrap hire-head">
+    <p class="eyebrow">Hire WorkPal</p>
+    <h1>Pick a job. WorkPal starts today.</h1>
+    <p class="lede">Nine roles, one hire. Every role works the same way: WorkPal drafts it, you approve it, then it goes out. Most owners hand over three or four roles in the first week.</p>
+    <div class="hero-cta">
+      <button class="btn btn-amber" data-goto-signup>Start free</button>
+    </div>
+    <p class="hero-note">Hours: 24/7 &middot; Start date: today &middot; Reports to: you</p>
+  </div>
+  <div class="wrap hire-wrap">
+    <div class="roles">
+      <article class="hrole">
+        <span class="r-ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0f6b55" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
+        <h3>Chief of Staff</h3>
+        <p class="promise">I run your day before it runs you.</p>
+        <ul>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>Morning brief ready before you start, ending with the one thing that needs you</span></li>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>A short brief before every client meeting, from your notes and your pipeline</span></li>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>Every draft and change waits in your review queue, with the reason on it</span></li>
+        </ul>
+        <button class="seehow" data-signup-role="Chief of Staff">See how it works <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+      </article>
+      <article class="hrole">
+        <span class="r-ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0f6b55" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg></span>
+        <h3>Inbox Manager</h3>
+        <p class="promise">I read every email so you only read the ones that matter.</p>
+        <ul>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>Every message classified as it lands: client mail, invoices, pitches, newsletters</span></li>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>Client mail unanswered past 48 hours comes back with a draft reply ready</span></li>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>Newsletters and promos labelled and archived each morning</span></li>
+        </ul>
+        <button class="seehow" data-signup-role="Inbox Manager">See how it works <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+      </article>
+      <article class="hrole">
+        <span class="r-ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0f6b55" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V6a1 1 0 0 1 1-1h13v13H5a1 1 0 0 0-1 1zm0 0a1 1 0 0 0 1 1h13"/><path d="M9 9h5"/></svg></span>
+        <h3>Bookkeeper</h3>
+        <p class="promise">I keep your books close enough that money stops leaking.</p>
+        <ul>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>Invoices pulled out of email threads and checked for duplicates</span></li>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>What clients owe you, and what you owe, in one view with due dates</span></li>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>Overdue invoices get a chase draft with the amount and the days late</span></li>
+        </ul>
+        <button class="seehow" data-signup-role="Bookkeeper">See how it works <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+      </article>
+      <article class="hrole">
+        <span class="r-ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0f6b55" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 5-5.5 8-5.5s6.5 1.5 8 5.5"/></svg></span>
+        <h3>Account Manager</h3>
+        <p class="promise">I keep every client informed, and I tell you the moment one starts to slip.</p>
+        <ul>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>Recap and next steps drafted after every call, sent only after your yes</span></li>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>Client updates drafted in each client's own format, on the rhythm you set</span></li>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>Clients quiet for 60 days rounded up, with a check-in draft for each</span></li>
+        </ul>
+        <button class="seehow" data-signup-role="Account Manager">See how it works <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+      </article>
+      <article class="hrole">
+        <span class="r-ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0f6b55" stroke-width="1.8" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/></svg></span>
+        <h3>Reporting Analyst</h3>
+        <p class="promise">I turn your week into a report a client will actually read.</p>
+        <ul>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>Numbers from the records WorkPal already keeps: pipeline, invoices, work delivered</span></li>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>Every report says what changed and why, in plain sentences</span></li>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>Drafted, never sent, until you approve it</span></li>
+        </ul>
+        <button class="seehow" data-signup-role="Reporting Analyst">See how it works <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+      </article>
+      <article class="hrole">
+        <span class="r-ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0f6b55" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2"/></svg></span>
+        <h3>Prospecting Lead</h3>
+        <p class="promise">I find the next client while you serve the current ones.</p>
+        <ul>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>Companies like your best clients, watched for a reason to buy now</span></li>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>Each account gets a tier and a one-line verdict, with the dated signal behind it</span></li>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>Outreach drafted per account, and each send approved by you separately</span></li>
+        </ul>
+        <button class="seehow" data-signup-role="Prospecting Lead">See how it works <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+      </article>
+      <article class="hrole">
+        <span class="r-ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0f6b55" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.9v3a2 2 0 0 1-2.2 2A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.13.96.36 1.9.7 2.8a2 2 0 0 1-.45 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.45c.9.34 1.84.57 2.8.7A2 2 0 0 1 22 16.9z"/></svg></span>
+        <h3>Receptionist</h3>
+        <p class="promise">I answer your line, so a ringing phone never interrupts your work.</p>
+        <ul>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>A real phone line, answered in your business's name, in a voice you choose</span></li>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>Drafts read back and approved by voice, settled on your screen at once</span></li>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>The same WorkPal in the app, with the same memory and the same queue</span></li>
+        </ul>
+        <button class="seehow" data-goto-receptionist>See how it works <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+      </article>
+      <article class="hrole">
+        <div class="h-top-row">
+          <span class="r-ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0f6b55" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="12" r="2.5"/><circle cx="17" cy="6" r="2.5"/><circle cx="17" cy="18" r="2.5"/><path d="M8.2 10.8l6.6-3.6M8.2 13.2l6.6 3.6"/></svg></span>
+          <span class="sample-badge">Drafting today</span>
+        </div>
+        <h3>Social Media Manager</h3>
+        <p class="promise">I keep your content drafted ahead, from the work you already did.</p>
+        <ul>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>Ideas from your real week: call notes, launches and signed deals</span></li>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>Posts drafted in each client's voice, in batches, held for your approval</span></li>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>Competitor pages and the topics your clients care about, watched on a schedule</span></li>
+        </ul>
+        <p class="fine">Drafting today. Channel connection, scheduling and posting are not live yet.</p>
+        <button class="seehow" data-signup-role="Social Media Manager">See how it works <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+      </article>
+      <article class="hrole">
+        <span class="r-ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0f6b55" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.8-3.8"/></svg></span>
+        <h3>SEO and Content Writer</h3>
+        <p class="promise">I watch how search sees you, and I draft the words that fix it.</p>
+        <ul>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>Your site audited page by page, with the fix written next to the finding</span></li>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>Keyword research from your services and your area, gaps included</span></li>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>Briefs and drafts written for your approval, grounded in cited research</span></li>
+        </ul>
+        <button class="seehow" data-signup-role="SEO and Content Writer">See how it works <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+      </article>
+      <article class="hrole dashed">
+        <span class="r-ico"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0f6b55" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span>
+        <h3>Anything else</h3>
+        <p class="promise">Describe the job in your own words. If it happens in your tools, WorkPal can take it on.</p>
+        <ul>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>Built around how your business already runs</span></li>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>Runs in the apps you already use</span></li>
+          <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>Pause it, change it, or drop it whenever you like</span></li>
+        </ul>
+        <button class="seehow" data-goto-signup>Start free <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+      </article>
+    </div>
+  </div>
+</div>
+
+<!-- ===================== HIRE VIEW: RECEPTIONIST ===================== -->
+<div id="view-receptionist" class="pageview" hidden>
+  <div class="wrap rowhead">
+    <button class="backlink" data-goto-roles><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>All roles</button>
+    <span class="mini-brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>My Work Pal</span>
+  </div>
+  <div class="rolehero">
+    <p class="eyebrow">Hire WorkPal &middot; Receptionist</p>
+    <h1>Hire WorkPal as your <em>receptionist</em>.</h1>
+    <p class="lede">WorkPal answers every call, books the appointment, sends the confirmation and follows up on quotes.</p>
+    <div class="hero-cta">
+      <button class="btn btn-amber" data-signup-role="Receptionist">Start free</button>
+    </div>
+    <div class="rtabs" role="tablist" aria-label="How the receptionist works">
+      <button class="rtab on" role="tab" aria-selected="true" data-rtab="1"><span class="rn">1</span>Answers the phone</button>
+      <button class="rtab" role="tab" aria-selected="false" data-rtab="2"><span class="rn">2</span>Books it</button>
+      <button class="rtab" role="tab" aria-selected="false" data-rtab="3"><span class="rn">3</span>Follows up on quotes</button>
+      <button class="rtab" role="tab" aria-selected="false" data-rtab="4"><span class="rn">4</span>Daily call log</button>
+    </div>
+    <div class="logcard">
+      <div class="log-head">
+        <span class="mark" style="width:26px;height:26px;border-radius:7px" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+        WorkPal &middot; Front desk
+        <span class="sample-badge">Sample data</span>
+      </div>
+      <div class="rpanel" data-rpanel="1">
+        <div class="logrow"><span class="stepcode">phone.answer</span><span class="lr-main"><b>Inbound call</b> &middot; Dana Ruiz &middot; 4 min 12 s</span><span class="ok"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></span></div>
+        <div class="logrow"><span class="stepcode">calendar.create</span><span class="lr-main"><b>Site visit</b> &middot; Thu 10:00 AM &middot; kitchen remodel quote</span><span class="ok"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></span></div>
+        <div class="logrow"><span class="stepcode">sms.send</span><span class="lr-main"><b>Confirmation + intake form</b> &middot; sent to Dana Ruiz</span><span class="ok"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></span></div>
+        <p class="logsum">Took a call from <b>Dana Ruiz</b>. She wants a quote for a kitchen remodel. WorkPal booked a site visit for Thursday at 10:00, texted her the confirmation and the intake form, and put the call in your log.</p>
+      </div>
+      <div class="rpanel" data-rpanel="2" hidden>
+        <div class="logrow"><span class="stepcode">calendar.create</span><span class="lr-main"><b>Site visit</b> &middot; Thu 10:30 AM &middot; 45 min</span><span class="ok"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></span></div>
+        <div class="logrow"><span class="stepcode">calendar.invite</span><span class="lr-main"><b>Dana Ruiz and Marcus Lee</b> &middot; both guests invited</span><span class="ok"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></span></div>
+        <div class="logrow"><span class="stepcode">email.send</span><span class="lr-main"><b>Confirmation</b> &middot; sent to Dana, with the address and the intake form</span><span class="ok"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#0f7a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></span></div>
+        <p class="logsum"><b>Booked.</b> Thursday at 10:30, 45 minutes, with the address on the invite. Both guests have it, and the visit sits in your calendar next to the job it belongs to.</p>
+      </div>
+      <div class="rpanel" data-rpanel="3" hidden>
+        <div class="logrow"><span class="stepcode">quote.check</span><span class="lr-main"><b>Quote 118 &middot; Harbor Studio</b> &middot; sent 6 days ago &middot; no reply yet</span></div>
+        <div class="logrow"><span class="stepcode">draft.create</span><span class="lr-main"><b>Follow-up drafted</b> &middot; in your voice, held for your yes</span></div>
+        <div class="approval">
+          <p class="a-eyebrow">Draft</p>
+          <h4>Follow-up to John Tan, Harbor Studio</h4>
+          <div class="draft">Hi John, checking in on quote 118 from last week. Happy to walk through any of it, or adjust the scope if the numbers need a second look. Thank you.</div>
+          <div class="a-btns"><button class="b1" type="button">Approve &amp; send</button><button class="b2" type="button">Hold</button></div>
+          <p class="a-note">Nothing sends without your yes.</p>
+        </div>
+        <p class="logsum">A quote that goes quiet gets one polite nudge. WorkPal drafts it and holds it. <b>It never sends itself.</b></p>
+      </div>
+      <div class="rpanel callog" data-rpanel="4" hidden>
+        <div class="logrow"><span class="lr-time">8:12 AM</span><span class="lr-main"><b>Dana Ruiz</b> &middot; kitchen remodel quote</span><span class="pill done">Site visit booked</span></div>
+        <div class="logrow"><span class="lr-time">10:03 AM</span><span class="lr-main"><b>Unknown number</b> &middot; asked about opening hours</span><span class="pill done">Answered</span></div>
+        <div class="logrow"><span class="lr-time">1:47 PM</span><span class="lr-main"><b>Harbor Studio</b> &middot; quote 118 still open</span><span class="pill wait">Follow-up waiting for you</span></div>
+        <div class="logrow"><span class="lr-time">4:20 PM</span><span class="lr-main"><b>Bluepine Physio</b> &middot; appointment moved to Friday</span><span class="pill done">Rebooked</span></div>
+        <p class="logsum">Four calls today. Two booked, one answered on the spot, and one follow-up waiting for your yes. The whole log rides into your morning brief.</p>
+      </div>
+    </div>
+    <p class="sample-line" style="justify-content:center"><span class="sample-badge">Sample data</span> One sample day at the front desk. Names and details are examples, shown so you can see the shape of the work.</p>
+  </div>
+</div>
+
 <script>
 (function(){
   var landing=document.getElementById('view-landing');
   var signup=document.getElementById('view-signup');
-  function showSignup(){landing.hidden=true;signup.hidden=false;window.scrollTo(0,0);var f=document.getElementById('f-name');if(f)f.focus();}
-  function showLanding(){signup.hidden=true;landing.hidden=false;window.scrollTo(0,0);}
-  document.querySelectorAll('[data-goto-signup]').forEach(function(b){b.addEventListener('click',showSignup);});
+  var rolesView=document.getElementById('view-roles');
+  var receptionistView=document.getElementById('view-receptionist');
+  var allViews=[landing,signup,rolesView,receptionistView];
+  var t=document.getElementById('navToggle'),n=document.getElementById('mainNav');
+  var hb=document.getElementById('hireBtn'),hm=document.getElementById('hireMenu');
+  function closeMenu(){if(hm&&!hm.hidden){hm.hidden=true;hb.setAttribute('aria-expanded','false');}}
+  function closeNav(){n.classList.remove('open');t.setAttribute('aria-expanded','false');closeMenu();}
+  function show(v){allViews.forEach(function(x){x.hidden=(x!==v);});window.scrollTo(0,0);closeNav();}
+  var signupTitle=document.getElementById('signupTitle');
+  var defaultTitle=signupTitle.textContent;
+  function showSignup(role){
+    signupTitle.textContent=role?('Meet your WorkPal, your new '+role+'.'):defaultTitle;
+    show(signup);
+    var f=document.getElementById('f-name');if(f)f.focus();
+  }
+  function showLanding(){show(landing);}
+  function showRoles(){show(rolesView);}
+  function showReceptionist(){show(receptionistView);}
+  document.querySelectorAll('[data-goto-signup]').forEach(function(b){b.addEventListener('click',function(){showSignup();});});
+  document.querySelectorAll('[data-signup-role]').forEach(function(b){b.addEventListener('click',function(){showSignup(b.getAttribute('data-signup-role'));});});
   document.querySelectorAll('[data-goto-landing]').forEach(function(b){b.addEventListener('click',showLanding);});
+  document.querySelectorAll('[data-goto-roles]').forEach(function(b){b.addEventListener('click',showRoles);});
+  document.querySelectorAll('[data-goto-receptionist]').forEach(function(b){b.addEventListener('click',showReceptionist);});
+  if(hb&&hm){
+    hb.addEventListener('click',function(e){e.stopPropagation();var willOpen=hm.hidden;hm.hidden=!willOpen;hb.setAttribute('aria-expanded',String(willOpen));});
+    hm.addEventListener('click',function(e){e.stopPropagation();});
+    document.addEventListener('click',function(){closeMenu();});
+    document.addEventListener('keydown',function(e){if(e.key==='Escape')closeMenu();});
+    hm.querySelectorAll('[data-nav-role]').forEach(function(b){b.addEventListener('click',function(){
+      if(b.getAttribute('data-nav-role')==='Receptionist')showReceptionist();else showRoles();
+    });});
+  }
+  document.querySelectorAll('[data-rtab]').forEach(function(tab){
+    tab.addEventListener('click',function(){
+      var k=tab.getAttribute('data-rtab');
+      document.querySelectorAll('[data-rtab]').forEach(function(x){var on=(x===tab);x.classList.toggle('on',on);x.setAttribute('aria-selected',String(on));});
+      document.querySelectorAll('[data-rpanel]').forEach(function(p){p.hidden=(p.getAttribute('data-rpanel')!==k);});
+    });
+  });
   if(location.hash==='#signup')showSignup();
+  else if(location.hash==='#hire')showRoles();
+  else if(location.hash==='#receptionist')showReceptionist();
   var form=document.getElementById('signupForm');
   form.addEventListener('submit',function(e){
     e.preventDefault();
@@ -1023,8 +1347,7 @@ footer.site{border-top:1px solid var(--border);padding:34px 0 44px;background:va
     document.getElementById('signupFormWrap').hidden=true;
     document.getElementById('signupDone').hidden=false;
   });
-  var t=document.getElementById('navToggle'),n=document.getElementById('mainNav');
-  t.addEventListener('click',function(){var open=n.classList.toggle('open');t.setAttribute('aria-expanded',open);});
+  t.addEventListener('click',function(){var open=n.classList.toggle('open');t.setAttribute('aria-expanded',open);if(!open)closeMenu();});
   n.querySelectorAll('a').forEach(function(a){a.addEventListener('click',function(){n.classList.remove('open');t.setAttribute('aria-expanded','false');});});
 })();
 </script>
