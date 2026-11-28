@@ -76,6 +76,32 @@ header{position:sticky;top:0;z-index:5;background:#f8f6eef5;border-bottom:1px so
 .phone-line{font-size:.88rem;color:#f0f4e8;min-height:3.1em;margin:3px 0 0}
 .phone-hint{color:#9fb08e;font-size:.7rem}
 @media(max-width:720px){.phone{width:232px;right:50%;transform:translateX(50%);bottom:14px}}
+
+.hire-eyebrow{font-family:var(--serif);font-style:italic;color:var(--muted);margin:0 0 6px}
+.hire{display:grid;grid-template-columns:1fr 1fr;gap:clamp(26px,5vw,72px);margin-top:34px;align-items:start}
+.jobcard{background:var(--white);border:1px solid var(--line);border-radius:20px;padding:26px 28px;box-shadow:0 18px 40px #20271d14}
+.jobcard-top{display:flex;justify-content:space-between;gap:14px;font-size:.78rem;color:var(--muted);letter-spacing:.04em}
+.jobcard h3{font-family:var(--serif);font-size:clamp(1.6rem,2.6vw,2rem);margin:12px 0 4px}
+.jobcard #role-copy{margin:0;color:var(--ink)}
+.jobcard ul{margin:16px 0 0;padding:0;list-style:none}
+.jobcard li{padding:7px 0;border-bottom:1px solid var(--line)}
+.jobcard li::before{content:'\2013';color:#7a9a3d;font-weight:700;margin-right:10px}
+.jobcard-day{font-style:italic;color:var(--muted);margin:16px 0 0}
+.jobcard .role-note{color:#7c5e10;background:#f6ecd2;border-radius:10px;padding:9px 12px;font-size:.9rem;margin:14px 0 0}
+.see-more{background:none;border:0;border-bottom:1px solid var(--line);font:inherit;font-weight:650;color:var(--ink);padding:14px 2px;margin-top:18px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;width:100%}
+.role-grid[hidden]{display:none}
+.hire .role-grid{margin-top:16px}
+.hire-wheel{display:grid;justify-items:center;gap:10px}
+.wheel-btn{width:46px;height:46px;border-radius:50%;border:1px solid var(--line);background:var(--white);color:var(--ink);font-size:1rem;cursor:pointer;box-shadow:0 6px 18px #20271d14}
+.wheel-btn:disabled{opacity:.35;cursor:default}
+.wheel-view{height:300px;overflow:hidden;width:100%}
+.wheel-list{display:grid;justify-items:center;transition:transform .45s ease}
+.wheel-name{height:60px;display:flex;align-items:center;background:none;border:0;cursor:pointer;font-family:var(--serif);font-size:clamp(1.45rem,2.8vw,2.05rem);color:var(--ink);white-space:nowrap;transition:opacity .3s ease}
+.wheel-name[data-dist="0"]{opacity:1;font-weight:700}
+.wheel-name[data-dist="1"]{opacity:.42;font-style:italic}
+.wheel-name[data-dist="2"]{opacity:.2;font-style:italic}
+.wheel-name[data-dist="3"]{opacity:.07;font-style:italic}
+@media(max-width:860px){.hire{grid-template-columns:1fr}.wheel-view{height:260px}.wheel-name{height:52px}}
 </style>
 </head>
 <body>
@@ -175,8 +201,29 @@ header{position:sticky;top:0;z-index:5;background:#f8f6eef5;border-bottom:1px so
 <button type="button" class="btn demo-action" id="scene-action" hidden></button>
 <p class="status" id="scene-status" role="status"></p>
 </div></div></section>
-<section class="section roles" id="roles"><div class="wrap"><h2>Put your Pal to work.</h2><p class="intro">Pick a role to see what My Work Pal can take on for your business. Every role runs on the same rule: WorkPal drafts it, you approve it, then it goes out.</p><div class="role-nav" aria-label="Browse roles"><button type="button" class="btn alt" id="prev-role" aria-label="Previous role">←</button><button type="button" class="btn alt" id="next-role" aria-label="Next role">→</button><p id="role-count">Role 1 of 9</p></div><div class="role-grid" role="group" aria-label="Explore roles"><button class="role-choice" type="button" aria-pressed="true" aria-controls="role-display" data-role="0">Chief of Staff</button><button class="role-choice" type="button" aria-pressed="false" aria-controls="role-display" data-role="1">Inbox Manager</button><button class="role-choice" type="button" aria-pressed="false" aria-controls="role-display" data-role="2">Bookkeeper</button><button class="role-choice" type="button" aria-pressed="false" aria-controls="role-display" data-role="3">Account Manager</button><button class="role-choice" type="button" aria-pressed="false" aria-controls="role-display" data-role="4">Reporting Analyst</button><button class="role-choice" type="button" aria-pressed="false" aria-controls="role-display" data-role="5">Prospecting Lead</button><button class="role-choice" type="button" aria-pressed="false" aria-controls="role-display" data-role="6">Receptionist</button><button class="role-choice" type="button" aria-pressed="false" aria-controls="role-display" data-role="7">Social Media Manager</button><button class="role-choice" type="button" aria-pressed="false" aria-controls="role-display" data-role="8">SEO and Content Writer</button></div>
-<div class="role-display" id="role-display" aria-live="polite" aria-atomic="true"><div><span class="small">Role preview</span><h3 id="role-title">Chief of Staff</h3><p id="role-copy">I run your day before it runs you.</p></div><ul id="role-list"><li>Your morning brief, ready before you start</li><li>A short brief before every client meeting, from your pipeline and notes</li><li>Every proposal waits in your review queue for your yes</li></ul><p id="role-note" class="role-note" hidden></p></div>
+<section class="section roles" id="roles"><div class="wrap">
+<p class="hire-eyebrow">Experience</p>
+<h2>Hire WorkPal for every role you need.</h2>
+<p class="intro">Nine roles, one WorkPal, and most owners hand it several at once. Every role runs on the same rule: WorkPal drafts it, you approve it, then it goes out.</p>
+<div class="hire">
+<div class="hire-left">
+<article class="jobcard" id="role-display" aria-live="polite" aria-atomic="true">
+<div class="jobcard-top"><span id="role-count">Role 01 of 9</span><span>Job description</span></div>
+<h3 id="role-title">Chief of Staff</h3>
+<p id="role-copy">I run your day before it runs you.</p>
+<ul id="role-list"><li>Your morning brief, ready before you start</li><li>A short brief before every client meeting, from your pipeline and notes</li><li>Every proposal waits in your review queue for your yes</li></ul>
+<p class="jobcard-day" id="role-day">Every morning at 8:00, I brief you, and I name the one thing that needs you.</p>
+<p id="role-note" class="role-note" hidden></p>
+</article>
+<button type="button" class="see-more" id="see-more" aria-expanded="false" aria-controls="role-grid">See more roles <span aria-hidden="true">→</span></button>
+<div class="role-grid" id="role-grid" role="group" aria-label="All roles" hidden><button class="role-choice" type="button" aria-pressed="true" aria-controls="role-display" data-role="0">Chief of Staff</button><button class="role-choice" type="button" aria-pressed="false" aria-controls="role-display" data-role="1">Inbox Manager</button><button class="role-choice" type="button" aria-pressed="false" aria-controls="role-display" data-role="2">Bookkeeper</button><button class="role-choice" type="button" aria-pressed="false" aria-controls="role-display" data-role="3">Account Manager</button><button class="role-choice" type="button" aria-pressed="false" aria-controls="role-display" data-role="4">Reporting Analyst</button><button class="role-choice" type="button" aria-pressed="false" aria-controls="role-display" data-role="5">Prospecting Lead</button><button class="role-choice" type="button" aria-pressed="false" aria-controls="role-display" data-role="6">Receptionist</button><button class="role-choice" type="button" aria-pressed="false" aria-controls="role-display" data-role="7">Social Media Manager</button><button class="role-choice" type="button" aria-pressed="false" aria-controls="role-display" data-role="8">SEO and Content Writer</button></div>
+</div>
+<div class="hire-wheel">
+<button type="button" class="wheel-btn" id="prev-role" aria-label="Previous role" disabled>↑</button>
+<div class="wheel-view" id="wheel-view"><div class="wheel-list" id="wheel-list"><button class="wheel-name" type="button" data-role="0" data-dist="0" aria-pressed="true">Chief of Staff</button><button class="wheel-name" type="button" data-role="1" data-dist="1" aria-pressed="false">Inbox Manager</button><button class="wheel-name" type="button" data-role="2" data-dist="2" aria-pressed="false">Bookkeeper</button><button class="wheel-name" type="button" data-role="3" data-dist="3" aria-pressed="false">Account Manager</button><button class="wheel-name" type="button" data-role="4" data-dist="3" aria-pressed="false">Reporting Analyst</button><button class="wheel-name" type="button" data-role="5" data-dist="3" aria-pressed="false">Prospecting Lead</button><button class="wheel-name" type="button" data-role="6" data-dist="3" aria-pressed="false">Receptionist</button><button class="wheel-name" type="button" data-role="7" data-dist="3" aria-pressed="false">Social Media Manager</button><button class="wheel-name" type="button" data-role="8" data-dist="3" aria-pressed="false">SEO and Content Writer</button></div></div>
+<button type="button" class="wheel-btn" id="next-role" aria-label="Next role">↓</button>
+</div>
+</div>
 </div></section>
 <section class="section" id="work"><div class="wrap"><h2>Works where<br>you already work.</h2><p class="intro">Connect the tools where your business runs. My Work Pal pulls context across them, learns how you work, and starts preparing the recurring work as it comes up. Behind these sits an open connector hub with 778 integrations, so the tools you already use keep working for you.</p>
 <div class="tools-list" aria-label="Example channels and tools"><span class="tool-tile"><b aria-hidden="true">@</b>Email</span><span class="tool-tile"><b aria-hidden="true">▦</b>Calendar</span><span class="tool-tile"><b aria-hidden="true">#</b>Slack</span><span class="tool-tile"><b aria-hidden="true">✉</b>SMS</span><span class="tool-tile"><b aria-hidden="true">H</b>HubSpot</span><span class="tool-tile"><b aria-hidden="true">☎</b>Phone calls</span></div>
@@ -313,16 +360,51 @@ get('voice-picker').addEventListener('change', () => {
 get('last-cta').addEventListener('click', () => render('brief'));
 render('brief');
 
-const roleData = [["Chief of Staff", "I run your day before it runs you.", ["Your morning brief, ready before you start", "A short brief before every client meeting, from your pipeline and notes", "Every proposal waits in your review queue for your yes"]], ["Inbox Manager", "I read every email so you only read the ones that matter.", ["Every message classified as it lands", "Client mail unanswered past 48 hours comes back with a draft reply", "Newsletters and promos tidied away each morning"]], ["Bookkeeper", "I keep your books close enough that money stops leaking.", ["Invoices pulled out of email threads and checked for duplicates", "What you are owed and what you owe, in one view", "Overdue invoices get a chase draft for your approval"]], ["Account Manager", "I keep every client informed, and I tell you the moment one starts to slip.", ["Call recaps and next steps drafted after every meeting", "Client updates drafted in each client's own format", "Quiet clients rounded up with a check-in draft"]], ["Reporting Analyst", "I turn your week into a report a client will actually read.", ["Numbers taken from the records WorkPal already keeps", "What changed and why, in plain sentences", "Drafted for your approval, never sent on its own"]], ["Prospecting Lead", "I find the next client while you serve the current ones.", ["Fit companies watched for a reason to buy now", "Each account tiered, with the dated signal it rests on", "Outreach drafted per account, approved one by one"]], ["Receptionist", "I answer your line, so a ringing phone never interrupts your work.", ["A real phone line: +1 240 231 6158", "Briefs you on the call and takes your yes or hold by voice", "The same WorkPal inside the app, at no call cost"]], ["Social Media Manager", "I keep your content drafted ahead, from the work you already did.", ["Ideas mined from your real week, not a generic calendar", "Posts drafted in each client's voice, in batches", "Every draft waits for your approval"], "Drafting today. Channel connection, scheduling, and posting are not live yet."], ["SEO and Content Writer", "I watch how search sees you, and I draft the words that fix it.", ["Your site audited page by page, the fix next to each finding", "Keyword and local research from your services and your area", "Briefs and drafts grounded in cited research, for your approval"]]];
+const roleData = [["Chief of Staff", "I run your day before it runs you.", ["Your morning brief, ready before you start", "A short brief before every client meeting, from your pipeline and notes", "Every proposal waits in your review queue for your yes"], null, "Every morning at 8:00, I brief you, and I name the one thing that needs you."], ["Inbox Manager", "I read every email so you only read the ones that matter.", ["Every message classified as it lands", "Client mail unanswered past 48 hours comes back with a draft reply", "Newsletters and promos tidied away each morning"], null, "Every morning I tidy the inbox, and any client email waiting more than two days comes back with a draft reply."], ["Bookkeeper", "I keep your books close enough that money stops leaking.", ["Invoices pulled out of email threads and checked for duplicates", "What you are owed and what you owe, in one view", "Overdue invoices get a chase draft for your approval"], null, "Every Monday I chase overdue invoices, one draft per invoice, for your approval."], ["Account Manager", "I keep every client informed, and I tell you the moment one starts to slip.", ["Call recaps and next steps drafted after every meeting", "Client updates drafted in each client's own format", "Quiet clients rounded up with a check-in draft"], null, "Every Friday afternoon, I draft an update for each client, in their format, results first."], ["Reporting Analyst", "I turn your week into a report a client will actually read.", ["Numbers taken from the records WorkPal already keeps", "What changed and why, in plain sentences", "Drafted for your approval, never sent on its own"], null, "Every Friday I draft your weekly client report, numbers first, ready for your OK."], ["Prospecting Lead", "I find the next client while you serve the current ones.", ["Fit companies watched for a reason to buy now", "Each account tiered, with the dated signal it rests on", "Outreach drafted per account, approved one by one"], null, "Every Monday I bring you a ranked list of fit companies, with the reason each one might buy now."], ["Receptionist", "I answer your line, so a ringing phone never interrupts your work.", ["A real phone line: +1 240 231 6158", "Briefs you on the call and takes your yes or hold by voice", "The same WorkPal inside the app, at no call cost"], null, "All day, I answer your line, brief you when you call in, and take your approvals by voice."], ["Social Media Manager", "I keep your content drafted ahead, from the work you already did.", ["Ideas mined from your real week, not a generic calendar", "Posts drafted in each client's voice, in batches", "Every draft waits for your approval"], "Drafting today. Channel connection, scheduling, and posting are not live yet.", "Every Friday, I draft next week's posts from this week's calls and wins."], ["SEO and Content Writer", "I watch how search sees you, and I draft the words that fix it.", ["Your site audited page by page, the fix next to each finding", "Keyword and local research from your services and your area", "Briefs and drafts grounded in cited research, for your approval"], null, "This week, I audit your site and bring you the first content brief, inside your approved budget."]];
 const roleButtons = [...document.querySelectorAll('.role-choice')];
+const wheelButtons = [...document.querySelectorAll('.wheel-name')];
+const wheelList = get('wheel-list');
 let activeRole = 0;
-function stepRole(offset) {
-  const next = (activeRole + offset + roleButtons.length) % roleButtons.length;
-  roleButtons[next].click();
+function selectRole(i) {
+  activeRole = Math.max(0, Math.min(roleData.length - 1, i));
+  const [title, copy, tasks, note, day] = roleData[activeRole];
+  get('role-count').textContent = 'Role ' + String(activeRole + 1).padStart(2, '0') + ' of ' + roleData.length;
+  get('role-title').textContent = title;
+  get('role-copy').textContent = copy;
+  get('role-list').replaceChildren(...tasks.map(task => {
+    const item = document.createElement('li');
+    item.textContent = task;
+    return item;
+  }));
+  get('role-day').textContent = day;
+  const noteEl = get('role-note');
+  noteEl.hidden = !note;
+  noteEl.textContent = note || '';
+  roleButtons.forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.role) === activeRole)));
+  wheelButtons.forEach((b, j) => {
+    b.dataset.dist = String(Math.min(Math.abs(j - activeRole), 3));
+    b.setAttribute('aria-pressed', String(j === activeRole));
+  });
+  const itemH = (wheelButtons[0] && wheelButtons[0].offsetHeight) || 60;
+  const viewH = (get('wheel-view') && get('wheel-view').clientHeight) || 300;
+  wheelList.style.transform = 'translateY(' + (viewH / 2 - itemH / 2 - activeRole * itemH) + 'px)';
+  get('prev-role').disabled = activeRole === 0;
+  get('next-role').disabled = activeRole === roleData.length - 1;
 }
-get('prev-role').addEventListener('click', () => stepRole(-1));
-get('next-role').addEventListener('click', () => stepRole(1));
+roleButtons.forEach(b => b.addEventListener('click', () => selectRole(Number(b.dataset.role))));
+wheelButtons.forEach(b => b.addEventListener('click', () => selectRole(Number(b.dataset.role))));
+get('prev-role').addEventListener('click', () => selectRole(activeRole - 1));
+get('next-role').addEventListener('click', () => selectRole(activeRole + 1));
+get('see-more').addEventListener('click', () => {
+  const grid = get('role-grid');
+  const open = grid.hidden;
+  grid.hidden = !open;
+  get('see-more').setAttribute('aria-expanded', String(open));
+  get('see-more').firstChild.textContent = open ? 'See fewer roles ' : 'See more roles ';
+});
 get('approval-link').addEventListener('click', () => render('approval'));
+selectRole(0);
+
 const pickUp = get('pick-up');
 let phonePlaying = false;
 pickUp.addEventListener('click', () => {
@@ -350,24 +432,6 @@ signupForm.addEventListener('submit', event => {
   signupForm.hidden = true;
   get('signup-done').hidden = false;
 });
-for (const button of roleButtons) {
-  button.addEventListener('click', () => {
-    activeRole = Number(button.dataset.role);
-    get('role-count').textContent = 'Role ' + (activeRole + 1) + ' of ' + roleButtons.length;
-    const [title, copy, tasks, note] = roleData[activeRole];
-    roleButtons.forEach(option => option.setAttribute('aria-pressed', String(option === button)));
-    get('role-title').textContent = title;
-    get('role-copy').textContent = copy;
-    get('role-list').replaceChildren(...tasks.map(task => {
-      const item = document.createElement('li');
-      item.textContent = task;
-      return item;
-    }));
-    const noteEl = get('role-note');
-    noteEl.hidden = !note;
-    noteEl.textContent = note || '';
-  });
-}
 
 const briefLines = [
   '“Morning! Your 10 o’clock is confirmed.”',
