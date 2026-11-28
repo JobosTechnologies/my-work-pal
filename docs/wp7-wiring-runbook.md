@@ -114,6 +114,44 @@ if it cannot, that fix lands before anything else in this step);
 an empty or near-empty pilot inbox makes the brief trivially thin
 (acceptable for the pilot — the gate test matters more than content).
 
+## Step 3b [agent] — first-connect scan on the pilot account
+
+Spec: `workspace/my-work-pal-research/first-connect-scan.md`. This is
+the acceptance test that the suggestion engine works on real data: the
+pilot inbox is a real, messy inbox (the same one MyCo produced real
+cards from), so the detectors either fire with real figures or stay
+silent and we learn why.
+
+1. Run the email first-connect scan (passes E1–E7) against
+   jobostech@gmail.com over the standard scan window: the most recent
+   12 months plus all unread mail. The findings report must state the
+   window it actually scanned.
+2. Review the findings report: every suggestion card carries its
+   **Why this job** figures from the pilot inbox at run time (unread
+   total, top senders by volume, invoice-like mail, client threads
+   waiting, quiet quotes, unsigned/signature items, bounces).
+3. Hand-check the headline figures against the inbox (unread count,
+   top 3 senders, one named waiting thread, any invoice amounts).
+4. Prove the scan wrote nothing: sample message counts, labels, and
+   read state before and after; the scan's audit trail must show
+   reads only.
+5. Exercise the decision path on the scan's own cards: add one card
+   (its job appears in Jobs, nothing sent), dismiss one card, re-run
+   the scan — the dismissed card must not re-fire on the same
+   evidence.
+
+**Proves it worked:** the findings report exists and its cards carry
+real counts from the pilot inbox that match the hand-check; the
+before/after mailbox sample shows no writes performed by the scan;
+add and dismiss behave as specified across a re-run.
+
+**Could block it:** detectors whose data is not yet wired (1 and 3 in
+full bookkeeper/pipeline form) fire only in their email-evidence form
+here (Detector 2) — expected, not a failure; their full form is
+verified at Step 5 as each source connects, using the same
+first-connect passes. A scan pass that fires with figures that do not
+hand-check is a stop: fix the detector before Step 4.
+
 ## Step 4 [agent] — stand up Activepieces on the Railway host
 
 Activepieces is the connection layer for everything beyond Gmail and
