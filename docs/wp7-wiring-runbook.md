@@ -56,6 +56,16 @@ Prerequisites (already true as of Nov 28, 2026):
 `error` parameter, and the `state` value matches what the `url` command
 generated for this sitting.
 
+**Client (recorded Nov 28, 2026):** the "My Work Pal Web" OAuth client
+id is `405208189499-3q9gbpc4idggq2eq8bmupncvkk3hk6md.apps.googleusercontent.com`
+(Google Cloud project `my-work-pal-prod`, project number 405208189499).
+A client id is not a secret — it appears in every consent URL. The
+client *secret* stays in the Secure Vault and is referenced by env name
+only (`MWP_GOOGLE_OAUTH_CLIENT_ID` / `MWP_GOOGLE_OAUTH_CLIENT_SECRET`).
+Caution from the Nov 28 sitting: `764086051850-…` is the google-auth
+library's built-in Cloud SDK client id, NOT ours — a consent URL built
+with it fails with `redirect_uri_mismatch`.
+
 **Could block it:** signing in with the wrong Google account (the URL's
 `login_hint` pre-fills jobostech@gmail.com — the owner must not switch
 accounts); the consent screen leaving Testing mode or the test-user list
@@ -90,6 +100,30 @@ exchange fails with `invalid_client`, the vault value belongs to the
 other secret; resolve by capturing the currently-enabled secret again,
 never by guessing); consent screen changes since Nov 27.
 
+**Outcome — Nov 28, 2026 (Step 2 complete):** consent completed at the
+sitting; the code was exchanged and the token is stored at
+`~/.myworkpal/jobos/google-token.json` (`0o600`, refresh token inside);
+`connections.allow_live_probe: true` is set in the pilot owner's real
+connections file. The health report then stood at 6/7 with `live_probe`
+failing: the foundation's `google_api` provider shells out to a
+`google_api.py` CLI that did not exist anywhere. That gap is now closed
+— `shared/scripts/google_api.py` ships in the repo and implements the
+provider's full CLI surface against the real Gmail / Calendar / Drive /
+People APIs using the stored owner token (refreshing via
+`google_oauth` when the client env vars are present). Verified live,
+read-only, the same day: the provider's own `health_check()` returns
+True; `mail_search` returned the real jobostech inbox (5 most recent,
+including the Nov 28 "Security alert" and "Low Balance Warning"
+messages); `mail_list_tags` returned 14 labels; `calendar_list`
+returned 0 events for the next 7 and 30 days (the pilot calendar is
+genuinely empty). One environment note: in a shell where
+`MWP_GOOGLE_OAUTH_CLIENT_ID` / `MWP_GOOGLE_OAUTH_CLIENT_SECRET` are not
+set, `connection_health.py` reports the `oauth_client` check as not
+configured and skips its own probe — the env values are provided from
+the host's secret store at run time, never from config files; the
+stored access token carries all reads until it expires, and refresh
+needs those env vars.
+
 ## Step 3 [agent] — first real run, draft-only
 
 1. Run the morning brief against the REAL inbox and calendar for
@@ -106,13 +140,16 @@ inbox counts; the proposal sits in `requested` state until approved;
 the audit log shows proposal → approval → single execution; nothing
 left the mailbox before approval.
 
-**Could block it:** the `google_api` provider still needs its
-user-token execution path confirmed against this first real token
-(known wiring-day item from WP9: the provider historically executed via
-the service-account route — verify it acts as jobostech@gmail.com, and
-if it cannot, that fix lands before anything else in this step);
-an empty or near-empty pilot inbox makes the brief trivially thin
-(acceptable for the pilot — the gate test matters more than content).
+**Could block it:** an empty or near-empty pilot inbox makes the brief
+trivially thin (acceptable for the pilot — the gate test matters more
+than content). (The WP9 wiring-day item is resolved as of Nov 28, 2026:
+the provider's user-token execution path is confirmed — it acts as
+jobostech@gmail.com through the shipped `google_api.py`; see the Step 2
+outcome note. Granted-scope limits to remember in this step: the five
+consented scopes cover Gmail read/compose/send and Calendar
+read/events; `gmail modify` (archive/trash/label), Drive, and People
+(contacts) calls will 403 until those scopes are ever added — the
+brief and the draft-only proposal path do not need them.)
 
 ## Step 3b [agent] — first-connect scan on the pilot account
 

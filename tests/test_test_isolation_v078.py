@@ -87,7 +87,16 @@ def _assert_google_api_script_uses_sandbox_hermes(
         sys.path.insert(0, str(scripts))
     mod = importlib.import_module(module_name)
     importlib.reload(mod)
-    assert mod.google_api_script() == sandbox_script
+    resolved = mod.google_api_script()
+    # The isolation property: the Path.home()/.hermes decoy is never chosen.
+    assert resolved != decoy
+    # Since Nov 28, 2026 (WP7 wiring) google_api.py ships in shared/scripts
+    # and wins by design — the same search order as
+    # providers/google_workspace._find_google_api_script. When the shipped
+    # script exists it is the answer; otherwise resolution must fall
+    # through to the get_hermes_home() sandbox, never Path.home().
+    shipped = PLUGIN_ROOT / "shared" / "scripts" / "google_api.py"
+    assert resolved == (shipped if shipped.exists() else sandbox_script)
 
 
 def test_daily_briefing_google_api_script_uses_sandbox_hermes(tmp_path, monkeypatch):

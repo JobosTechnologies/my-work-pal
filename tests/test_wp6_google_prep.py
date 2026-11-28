@@ -176,9 +176,14 @@ def test_revoke_posts_to_google_and_removes_the_file(tmp_path):
 # ── Config-only shape check ───────────────────────────────────────────
 
 
-def test_pilot_template_shape_is_right_and_owner_state_is_pending(monkeypatch):
+def test_pilot_template_shape_is_right_and_owner_state_is_pending(monkeypatch, tmp_path):
     monkeypatch.delenv("MWP_GOOGLE_OAUTH_CLIENT_ID", raising=False)
     monkeypatch.delenv("MWP_GOOGLE_OAUTH_CLIENT_SECRET", raising=False)
+    # Isolate from the host's real ~/.myworkpal: the pilot token was stored
+    # at the Nov 28, 2026 sitting, so on the host the sign-in is no longer
+    # pending. Under a clean HOME the token is absent and the sitting
+    # outcome is reported pending, as this test asserts.
+    monkeypatch.setenv("HOME", str(tmp_path))
     config = yaml.safe_load(PILOT_TEMPLATE.read_text())
     report = connection_health.config_shape_report(config)
     assert report["mode"] == "config-only"
