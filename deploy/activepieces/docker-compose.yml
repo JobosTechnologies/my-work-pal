@@ -1,0 +1,65 @@
+# Activepieces — production topology for the My Work Pal connector hub.
+#
+# Self-hosted, MIT-licensed Activepieces, run by JobOS Labs on our own
+# infrastructure. Owners never see this service directly: they connect
+# apps inside My Work Pal, and the foundation's agent layer reaches the
+# connected pieces through this instance's per-project MCP server.
+#
+# Copy .env.example to .env, fill in real values on the host (never in
+# this repo), then:
+#
+#   docker compose up -d
+#   ./health-check.sh https://pieces.<our-domain>
+#
+# Pilot alternative (single container, embedded PGLite + in-memory
+# queue) is documented in README.md — do not use it for real owners.
+
+services:
+  activepieces:
+    image: activepieces/activepieces:latest
+    container_name: mwp-activepieces
+    restart: unless-stopped
+    depends_on:
+      - postgres
+      - redis
+    ports:
+      # Behind our reverse proxy in production; bind to localhost and
+      # let the proxy publish it on the JobOS Labs subdomain.
+      - "127.0.0.1:8080:80"
+    environment:
+      AP_FRONTEND_URL: ${AP_FRONTEND_URL}
+      AP_DB_TYPE: POSTGRES
+      AP_POSTGRES_HOST: postgres
+      AP_POSTGRES_PORT: 5432
+      AP_POSTGRES_USERNAME: ${AP_POSTGRES_USERNAME}
+      AP_POSTGRES_PASSWORD: ${AP_POSTGRES_PASSWORD}
+      AP_POSTGRES_DATABASE: ${AP_POSTGRES_DATABASE}
+      AP_REDIS_TYPE: REDIS
+      AP_REDIS_HOST: redis
+      AP_REDIS_PORT: 6379
+      AP_ENCRYPTION_KEY: ${AP_ENCRYPTION_KEY}
+      AP_JWT_SECRET: ${AP_JWT_SECRET}
+      AP_EXECUTION_MODE: UNSANDBOXED
+      AP_TELEMETRY_ENABLED: "false"
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: mwp-activepieces-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${AP_POSTGRES_USERNAME}
+      POSTGRES_PASSWORD: ${AP_POSTGRES_PASSWORD}
+      POSTGRES_DB: ${AP_POSTGRES_DATABASE}
+    volumes:
+      - ap-postgres-data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    container_name: mwp-activepieces-redis
+    restart: unless-stopped
+    volumes:
+      - ap-redis-data:/data
+
+volumes:
+  ap-postgres-data:
+  ap-redis-data:

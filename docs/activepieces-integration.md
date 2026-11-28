@@ -133,3 +133,27 @@ staff). Owners meet connections through our product UI and the
 third-party consent screens, which the steps above fully brand as
 My Work Pal / JobOS Labs — so the owner's hard rule holds where owners
 actually look.
+
+## Stand-up attempt, 2026-11-28 (connector-hub build)
+
+The deployment package now lives in `deploy/activepieces/`
+(compose topology, env template, health-check script, runbook). A
+live run was attempted in this sandbox, where podman 4.9.3 **is**
+present (the WP5 note above predates it):
+
+- `podman pull docker.io/activepieces/activepieces:latest` — the
+  registry manifest answered, then the image-config blob fetch from
+  Docker Hub's CDN (`production.cloudfront.docker.com`) failed with
+  a TLS handshake timeout through the sandbox egress proxy, on all
+  three retries (exit 125). No image landed.
+- Control test: `podman pull docker.io/library/hello-world:latest`
+  failed identically at the same CDN step. The block is the sandbox's
+  egress path to Docker Hub's blob CDN, not the Activepieces image.
+- RAM would have been the next wall anyway: ~1.2 GB available on the
+  shared VM against the ~2 GB the instance wants.
+
+**Conclusion:** the hub is packaged, not stood up. The single
+remaining step is a host that can pull the image and hold ~2 GB free
+RAM — any Docker host at JobOS Labs, or the Railway service shape in
+`deploy/activepieces/README.md`, which needs Ibrahim's Railway login
+to create the services. Nothing about the design changes either way.
