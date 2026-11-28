@@ -151,6 +151,43 @@ read/events; `gmail modify` (archive/trash/label), Drive, and People
 (contacts) calls will 403 until those scopes are ever added — the
 brief and the draft-only proposal path do not need them.)
 
+**Outcome — Nov 28, 2026 (Step 3 complete, draft-only variant):** the
+morning brief ran against the REAL jobostech inbox and calendar via
+the shipped `google_api.py` (pilot company config at
+`~/.myworkpal/jobos/company.yaml`). Brief for 2026-11-28: Urgent —
+none; Calendar 0 items (the pilot calendar is genuinely empty);
+Deadlines / Pipeline / Todos / Invoices 0 (fresh pilot stores); Gmail
+source ok with real counts — unread_priority 1 ("Updates to the Play
+Age Signals API…" — Google Play, Nov 19), unread_business 15 (top:
+"You shared some Google Account data with telnyx.com" and "Security
+alert", both Nov 28; "[JobOS Technologies] Low Balance Warning" —
+SignalWire, Nov 28; "Alert and pull request triggers for automations…"
+— Railway, Nov 27), recent_unread 20 (incl. "[JobosTechnologies/
+jobos-agent] Health check 2026-11-27: something needs a look" and a
+Sentry error alert, Nov 25). One review-queue proposal was created
+from a real thread and parked unapproved: action `9b3cee08-cd6`,
+`gmail.send` via `google_api`, to pulkit@tsenta.com, subject "Re: why
+haven't you applied yet?" — Pulkit's Nov 20 follow-up is a
+single-message thread with no reply after 8 days (verified by thread
+read). Per the wiring instruction for this run, the runbook's item-3
+test approval was NOT walked: nothing was approved, executed, or
+sent, and no Gmail draft was created (draft count 1 before and after,
+the pre-existing one; sent count 7 before and after). Gateway
+evidence: review queue lists exactly 1 item in state `requested`
+(risk high); `state.db` holds the single `pending_actions` row with
+no approver or execution timestamps; the workspace audit log holds
+exactly one record — the proposal's creation, status `requested`
+(2026-11-28T19:11:09Z, hash-chained). Two wiring-day findings:
+(1) `state_db` resolves a relative `paths.project_root` against the
+caller's CWD, not the config file's directory — the pilot config now
+uses an absolute project_root (`/home/hatch/.myworkpal/jobos`) and the
+state.db + .audit created by the first attempt were moved there from
+the repo root; (2) the pilot company.yaml sets
+`google.delegate_email` to the pilot address itself (the operator IS
+the mailbox owner; the bridge accepts `--as` and ignores it), which
+the brief's reply-awareness and `{delegate_email}` query templates
+need.
+
 ## Step 3b [agent] — first-connect scan on the pilot account
 
 Spec: `workspace/my-work-pal-research/first-connect-scan.md`. This is
@@ -188,6 +225,60 @@ here (Detector 2) — expected, not a failure; their full form is
 verified at Step 5 as each source connects, using the same
 first-connect passes. A scan pass that fires with figures that do not
 hand-check is a stop: fix the detector before Step 4.
+
+**Outcome — Nov 28, 2026 (Step 3b complete):** the E1–E7 passes ran
+read-only (GET list + metadata only; `gmail modify` was never called
+— it is outside the consented scopes, so any tidy/label/archive
+execution remains not-run by design) over the full pilot mailbox:
+516 inbox messages (mailbox history begins May 2026, inside the
+standard 12-month + all-unread window) and 7 sent. Findings:
+E1 — 416 unread of 516 inbox; Updates 433 (350 unread) + Promotions
+60 (53 unread) = 403 of 416 unread is bulk/notification mail; top
+sender notifications@jobos.us (110 in 90 days, 129 unread — the
+product's own notification firehose), then notifications@github.com
+(31), hello@notify.railway.app (14). The inbox-tidy card fires with
+these figures. E2 — 16 money-keyword hits, all receipts or payments
+received (Stripe receipts from Railway Corporation and Browserbase
+Inc, "Google: We've received your payment" $5.00, OpenAI funding
+$6.00) plus one payable-side alert: "[JobOS Technologies] Low Balance
+Warning" (SignalWire, Nov 28, unread). No client invoices and nothing
+overdue was found — Detector 2 fires in this weak form only, and
+Detector 1 stays silent until the books connect. E3 — the raw
+other-party-wrote-last count is 105 threads, but nearly all are
+vendor drip and notification mail; exactly 2 genuine person threads
+are waiting: pulkit@tsenta.com, "why haven't you applied yet?"
+(Nov 20, 8 days, unread — the Step 3 proposal covers it) and
+bailey@cal.com, "Quick question" (Jul 26, 126 days, unread). The
+thread-state join needs a bulk-sender exclusion before its counts are
+owner-presentable; that is a Step 5 email-triage refinement, recorded
+here rather than hidden. E4 — all 7 sent threads are unanswered,
+owner wrote last: the document send "Product Requirement Document
+and Market Analysis" (Jul 30, 121 days, no reply) plus five May 2026
+"You're invited to test Yve (Android internal beta)." invites and
+one self-addressed test. E5 — silent: 49 loose keyword hits were all
+"sign-in"/security false positives; a strict subject-level pass
+found 0 contracts or signature items waiting. E6 — 19 first-contact
+unread threads older than 48h, mostly vendor onboarding; two are
+genuine app pitches about Yve ("Request about Yve" —
+elenamanager@applance.pro, Aug 19; "Quick question about Yve" —
+send@mobile-stars.pro, Aug 31); no brand-pitch domain-mismatch scam
+signal was confirmed. E7 — 8 delivery-failure notices, none followed
+by a successful resend in Sent: 5× "Address not found" to
+ibrahim@jobos.us (Jul 25–26 — the address that is not a Google
+account), 1× to easylink@gmail.com (Aug 5), 2× temporary delays to
+sam@acme.io (Jul 26–27). Detector 13 fires. No-writes proof: mailbox
+sampled before and after the whole Step 3 + 3b run — every system
+label count identical except INBOX/UNREAD +1, which is a single
+inbound delivery during the run ("[JobosTechnologies/jobos-agent]
+Health check 2026-11-28: something needs a look", notifications@
+github.com, 19:11 UTC); all 19 overlapping sample messages kept
+identical label sets; draft ids and sent ids byte-identical. The
+scan's own trail is GET requests only. Not exercised in this run:
+the runbook's add-one-card / dismiss-one-card / re-run step (the
+suggestion-card store is not yet wired to these passes — the
+findings exist as this report, matching the spec's "detectors fire
+with real figures or stay silent and we learn why"); that decision
+path is exercised when the cards land in the Suggestions panel.
 
 ## Step 4 [agent] — stand up Activepieces on the Railway host
 
