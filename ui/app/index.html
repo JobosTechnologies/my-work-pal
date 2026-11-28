@@ -610,6 +610,9 @@ body[data-view="jobs"] .jobsview { display: block; }
    findings cards take the same quiet Add job treatment as the
    Suggestions rail. */
 .connect-card { margin-top: var(--space-6); }
+.connect-alt { margin: var(--space-3) 0 0; text-align: right; }
+.connect-alt__btn { background: none; border: 0; padding: 0; font: inherit; font-size: 13px; color: var(--ink-muted); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.connect-alt__btn:hover { color: var(--ink); }
 .scanview { display: none; }
 body[data-view="scan"] .homeview, body[data-view="scan"] .menuview { display: none; }
 body[data-view="scan"] .scanview { display: block; }
@@ -1201,8 +1204,9 @@ html:has(.mwp-theme-picker input[value="system"]:checked) {
           <p class="mwp-card__body">Connect Gmail and WorkPal takes a first look through your inbox — invoices waiting, clients waiting, junk piling up — and brings back what it finds, with a fix for each one.</p>
           <div class="mwp-card__foot">
             <span class="mwp-card__meta"><svg class="mwp-icon mwp-icon--sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>Takes a few minutes</span>
-            <button class="mwp-btn mwp-btn--secondary mwp-btn--pill" type="button" data-open-scan>Connect your email</button>
+            <button class="mwp-btn mwp-btn--secondary mwp-btn--pill" type="button" data-open-scan>Use my sign-up email</button>
           </div>
+          <p class="connect-alt"><button class="connect-alt__btn" type="button" data-open-scan>or connect a business email</button></p>
         </section>
       </div>
     </div>
