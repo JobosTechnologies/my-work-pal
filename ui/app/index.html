@@ -663,6 +663,66 @@ body[data-view="scan"] .scanview { display: block; }
   .scan-pass { padding: var(--space-4); }
 }
 
+/* ---- Connected apps view: what WorkPal is plugged into, what is
+   ready to connect, and what arrives through the connector hub.
+   Same body[data-view] switch as Settings, Jobs and the scan view.
+   Tokens only; the teal phone-line accent appears on the live
+   phone line and nowhere else, and no amber — nothing here waits
+   on an approval. States are honest: live, ready (demo), or not
+   connected. */
+.appsview { display: none; }
+body[data-view="apps"] .homeview, body[data-view="apps"] .menuview { display: none; }
+body[data-view="apps"] .appsview { display: block; }
+.apps-wrap { max-width: 680px; margin: 0 auto; padding: var(--space-12) var(--space-6) var(--space-8); }
+.apps-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--space-6); }
+.apps-back { margin-left: calc(var(--space-4) * -1); }
+.apps-title { margin: 0; font-family: var(--font-display); font-weight: 700; font-size: 32px; line-height: 38px; letter-spacing: -0.01em; color: var(--ink); }
+.apps-lede { margin: var(--space-2) 0 0; font: 400 15px/22px var(--font-sans); color: var(--ink-muted); }
+.apps-section { margin-top: var(--space-8); }
+.apps-note { margin: var(--space-3) 0 0; font: 400 13px/19px var(--font-sans); color: var(--ink-muted); }
+
+.app-list { display: flex; flex-direction: column; gap: var(--space-3); }
+.app-row {
+  display: flex; gap: var(--space-4); align-items: flex-start; flex-wrap: wrap;
+  padding: var(--space-4) var(--space-5);
+  background: var(--surface-200); border: 1px solid var(--border); border-radius: var(--radius-lg);
+}
+.app-row__icon {
+  flex: none; width: 40px; height: 40px; border-radius: var(--radius-md);
+  display: grid; place-items: center;
+  background: var(--surface-300); color: var(--ink-muted);
+}
+.app-row__icon .mwp-icon { width: 20px; height: 20px; }
+.app-row__icon--phone { background: var(--teal-surface); color: var(--live); }
+.app-row__main { flex: 1; min-width: 200px; }
+.app-row__name { display: block; font: 600 15px/21px var(--font-sans); color: var(--ink); }
+.app-row__desc { display: block; margin-top: 2px; font: 400 13px/19px var(--font-sans); color: var(--ink-muted); }
+.apps-phone-num { color: var(--live); font-weight: 600; white-space: nowrap; }
+.app-row__actions { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-2); margin-left: auto; }
+.app-row__hint { font: 400 12px/16px var(--font-sans); color: var(--ink-subtle); }
+.app-status { display: inline-flex; align-items: center; gap: 6px; flex: none; font: 600 12px/16px var(--font-sans); white-space: nowrap; padding-top: 3px; }
+.app-status__dot { width: 7px; height: 7px; border-radius: var(--radius-pill); background: currentColor; flex: none; }
+.app-status--live { color: var(--live); }
+.app-status--off { color: var(--ink-subtle); font-weight: 500; }
+
+.hub-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2); }
+.hub-item {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface-200); border: 1px solid var(--border); border-radius: var(--radius-md);
+}
+.hub-item__name { font: 600 14px/20px var(--font-sans); color: var(--ink); }
+.hub-item__state { font: 400 12px/16px var(--font-sans); color: var(--ink-subtle); white-space: nowrap; }
+.hub-signing { margin-top: var(--space-3); }
+
+@media (max-width: 760px) {
+  .apps-wrap { padding: var(--space-6) var(--space-4); }
+  .app-row { padding: var(--space-4); }
+}
+@media (max-width: 430px) {
+  .hub-grid { grid-template-columns: 1fr; }
+}
+
 /* The one thing that needs the owner, in one quiet line */
 .needs-line { margin: var(--space-4) 0 0; text-align: center; font: 500 14px/20px var(--font-sans); color: var(--ink-muted); }
 
@@ -1079,7 +1139,7 @@ html:has(.mwp-theme-picker input[value="system"]:checked) {
         <a class="mwp-nav__item" href="#jobs" data-open-jobs><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>Jobs</a>
         <a class="mwp-nav__item" href="#"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>Library</a>
         <a class="mwp-nav__item" href="#"><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>Client messages<span class="mwp-badge mwp-badge--count" data-approval-count aria-label="1 waiting">1</span></a>
-        <a class="mwp-nav__item" href="#"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>Connected apps</a>
+        <a class="mwp-nav__item" href="#apps" data-open-apps><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>Connected apps</a>
         <a class="mwp-nav__item" href="#"><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>Vault</a>
         <a class="mwp-nav__item" href="#"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Contacts</a>
       </nav>
@@ -1218,7 +1278,7 @@ html:has(.mwp-theme-picker input[value="system"]:checked) {
         <a class="mwp-nav__item" href="#jobs" data-open-jobs><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>Jobs</a>
         <a class="mwp-nav__item" href="#"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>Library</a>
         <a class="mwp-nav__item" href="#"><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>Client messages</a>
-        <a class="mwp-nav__item" href="#"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>Connected apps</a>
+        <a class="mwp-nav__item" href="#apps" data-open-apps><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>Connected apps</a>
         <a class="mwp-nav__item" href="#"><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>Vault</a>
         <a class="mwp-nav__item" href="#"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Contacts</a>
               <button class="mwp-nav__item" type="button" data-open-settings><svg class="mwp-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>Settings</button>
@@ -1678,6 +1738,116 @@ html:has(.mwp-theme-picker input[value="system"]:checked) {
             Your mail stays yours. Nothing in it was changed.
           </p>
         </div>
+      </div>
+    </div>
+
+    <!-- Connected apps view: what WorkPal is plugged into, what is
+         ready to connect, and what arrives through the connector
+         hub. Same body[data-view] switch as Settings, Jobs and the
+         scan view. Deep-linkable as #apps. States are honest: the
+         phone line is live, Google is built and waiting on the
+         owner (demo), and the hub apps are not connected — no
+         button here fakes a live sign-in. -->
+    <div class="appsview">
+      <div class="apps-wrap">
+        <div class="apps-head">
+          <button class="mwp-btn mwp-btn--ghost apps-back" type="button" data-close-apps>
+            <svg class="mwp-icon" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
+            Back
+          </button>
+          <span class="mwp-badge mwp-badge--sample">Sample data</span>
+        </div>
+        <h1 class="apps-title">Connected apps</h1>
+        <p class="apps-lede">WorkPal works inside the apps you already use. Connect one and it starts by looking, not changing.</p>
+
+        <section class="apps-section" aria-label="Connected">
+          <h2 class="mwp-section-title">
+            <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+            Connected
+          </h2>
+          <div class="app-list">
+            <article class="app-row">
+              <span class="app-row__icon app-row__icon--phone">
+                <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+              </span>
+              <div class="app-row__main">
+                <span class="app-row__name">Phone line</span>
+                <span class="app-row__desc">WorkPal answers this number: <span class="apps-phone-num">+1 240 231 6158</span>. Call it any time — the brief, your jobs, and the one thing that needs you.</span>
+              </div>
+              <span class="app-status app-status--live"><span class="app-status__dot"></span>Live</span>
+            </article>
+          </div>
+        </section>
+
+        <section class="apps-section" aria-label="Ready to connect">
+          <h2 class="mwp-section-title">
+            <svg class="mwp-icon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
+            Ready to connect
+          </h2>
+          <div class="app-list">
+            <article class="app-row">
+              <span class="app-row__icon">
+                <svg class="mwp-icon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
+              </span>
+              <div class="app-row__main">
+                <span class="app-row__name">Google email (Gmail)</span>
+                <span class="app-row__desc">Built and waiting on you. Connect and WorkPal takes a first look through your inbox — invoices waiting, clients waiting, junk piling up — and brings back what it finds.</span>
+              </div>
+              <div class="app-row__actions">
+                <button class="mwp-btn mwp-btn--secondary mwp-btn--pill mwp-btn--sm" type="button" data-open-scan>Use my sign-up email</button>
+                <button class="connect-alt__btn" type="button" data-open-scan>or connect a business email</button>
+              </div>
+            </article>
+
+            <article class="app-row">
+              <span class="app-row__icon">
+                <svg class="mwp-icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/></svg>
+              </span>
+              <div class="app-row__main">
+                <span class="app-row__name">Google Calendar</span>
+                <span class="app-row__desc">Built and waiting on you. Your morning brief and meeting prep read the day from here.</span>
+              </div>
+              <div class="app-row__actions">
+                <button class="mwp-btn mwp-btn--secondary mwp-btn--pill mwp-btn--sm" type="button" data-apps-demo>Connect</button>
+                <span class="app-row__hint">Demo</span>
+              </div>
+            </article>
+          </div>
+          <p class="apps-note" id="apps-demo-note" role="status">Demo — these connections are built and waiting on your one sign-in sitting. The email button opens WorkPal's first look, the same demo as the Home card.</p>
+        </section>
+
+        <section class="apps-section" aria-label="Connector hub">
+          <h2 class="mwp-section-title">
+            <svg class="mwp-icon" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+            More apps arrive through the connector hub
+          </h2>
+          <div class="hub-grid">
+            <div class="hub-item"><span class="hub-item__name">QuickBooks</span><span class="hub-item__state">Not connected</span></div>
+            <div class="hub-item"><span class="hub-item__name">Slack</span><span class="hub-item__state">Not connected</span></div>
+            <div class="hub-item"><span class="hub-item__name">Notion</span><span class="hub-item__state">Not connected</span></div>
+            <div class="hub-item"><span class="hub-item__name">Google Drive</span><span class="hub-item__state">Not connected</span></div>
+            <div class="hub-item"><span class="hub-item__name">Google Sheets</span><span class="hub-item__state">Not connected</span></div>
+            <div class="hub-item"><span class="hub-item__name">Dropbox</span><span class="hub-item__state">Not connected</span></div>
+            <div class="hub-item"><span class="hub-item__name">Zoho</span><span class="hub-item__state">Not connected</span></div>
+            <div class="hub-item"><span class="hub-item__name">HubSpot</span><span class="hub-item__state">Not connected</span></div>
+            <div class="hub-item"><span class="hub-item__name">Salesforce</span><span class="hub-item__state">Not connected</span></div>
+            <div class="hub-item"><span class="hub-item__name">Outlook</span><span class="hub-item__state">Not connected</span></div>
+          </div>
+          <p class="apps-note">One hub — Activepieces — carries 778 integrations. They switch on under the My Work Pal name as each account is set up.</p>
+
+          <div class="app-list hub-signing">
+            <article class="app-row">
+              <span class="app-row__icon">
+                <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+              </span>
+              <div class="app-row__main">
+                <span class="app-row__name">Documenso</span>
+                <span class="app-row__desc">Signing, through JobOS Labs. Contracts go out for signature and the signed copy files itself back.</span>
+              </div>
+              <span class="app-status app-status--off"><span class="app-status__dot"></span>Not connected</span>
+            </article>
+          </div>
+        </section>
       </div>
     </div>
   </main>
@@ -2265,6 +2435,48 @@ html:has(.mwp-theme-picker input[value="system"]:checked) {
     });
     if (location.hash === '#scan') openScan('scan');
     if (location.hash === '#findings') openScan('findings');
+  })();
+
+  // Connected apps view: opened from the sidebar or the mobile
+  // menu, through the same body[data-view] switch as the tabs and
+  // Settings, deep-linkable as #apps. The email Connect buttons
+  // reuse the shared [data-open-scan] handler, so they open the
+  // first-look demo exactly as the Home card does. The calendar
+  // Connect button is a demo and says so on screen — nothing in
+  // this view fakes a live sign-in.
+  (function(){
+    var note = document.getElementById('apps-demo-note');
+    function setTabs(view){
+      document.querySelectorAll('.tab[data-set-view]').forEach(function(t){
+        t.classList.toggle('active', t.dataset.setView === view);
+      });
+    }
+    function openApps(){
+      document.body.dataset.view = 'apps';
+      try { history.replaceState(null, '', '#apps'); } catch (e) {}
+      window.scrollTo(0, 0);
+    }
+    function closeApps(){
+      document.body.dataset.view = 'home';
+      setTabs('home');
+      try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+      window.scrollTo(0, 0);
+    }
+    document.querySelectorAll('[data-open-apps]').forEach(function(b){
+      b.addEventListener('click', function(e){
+        e.preventDefault();
+        openApps();
+      });
+    });
+    document.querySelectorAll('[data-close-apps]').forEach(function(b){
+      b.addEventListener('click', closeApps);
+    });
+    document.querySelectorAll('[data-apps-demo]').forEach(function(b){
+      b.addEventListener('click', function(){
+        if (note) note.textContent = 'Demo — Google Calendar connects at the same sitting as your email. Nothing was connected.';
+      });
+    });
+    if (location.hash === '#apps') openApps();
   })();
 </script>
 <script>
