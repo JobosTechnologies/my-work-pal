@@ -1112,6 +1112,136 @@ html:has(.mwp-theme-picker input[value="system"]:checked) {
   --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.45);
 }
 }
+
+<style>
+/* =====================================================================
+   Inside pass — Home (Finish setup, Suggested for you, Recents),
+   Routines, Meetings, Customize, and the brand-grid Connected Apps.
+   Same body[data-view] switch as every other view. Tokens only;
+   amber stays on waiting/approval, teal stays on the phone line.
+   ===================================================================== */
+
+/* Shared sub-view chrome (Routines / Meetings / Customize) */
+.subview { display: none; }
+body[data-view="routines"] .homeview, body[data-view="routines"] .menuview,
+body[data-view="meetings"] .homeview, body[data-view="meetings"] .menuview,
+body[data-view="customize"] .homeview, body[data-view="customize"] .menuview { display: none; }
+body[data-view="routines"] .routinesview,
+body[data-view="meetings"] .meetingsview,
+body[data-view="customize"] .customview { display: block; }
+.sub-wrap { max-width: 680px; margin: 0 auto; padding: var(--space-12) var(--space-6) var(--space-8); }
+.sub-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--space-6); }
+.sub-back { margin-left: calc(var(--space-4) * -1); }
+.sub-title { margin: 0; font-family: var(--font-display); font-weight: 700; font-size: 32px; line-height: 38px; letter-spacing: -0.01em; color: var(--ink); }
+.sub-lede { margin: var(--space-2) 0 0; font: 400 15px/22px var(--font-sans); color: var(--ink-muted); }
+.sub-section { margin-top: var(--space-8); }
+.mwp-section-title .mwp-badge { margin-left: auto; }
+
+/* The switch: one calm control for routines, meeting notes, skills.
+   On is the brand green; the phone routine's switch is teal, because
+   it belongs to the phone line and nowhere else. */
+.mwp-switch { position: relative; flex: none; width: 48px; height: 28px; padding: 0; border-radius: var(--radius-pill); border: 1px solid var(--border-strong); background: var(--surface-300); cursor: pointer; transition: background-color .15s ease, border-color .15s ease; }
+.mwp-switch__knob { position: absolute; top: 50%; left: 3px; width: 20px; height: 20px; border-radius: var(--radius-pill); background: var(--on-teal); box-shadow: 0 1px 3px rgba(0, 0, 0, .25); transform: translateY(-50%); transition: left .15s ease; }
+.mwp-switch[aria-checked="true"] { background: var(--green-text); border-color: var(--green-text); }
+.mwp-switch[aria-checked="true"] .mwp-switch__knob { left: 23px; }
+.mwp-switch--teal[aria-checked="true"] { background: var(--teal-700); border-color: var(--teal-border); }
+.mwp-switch:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+
+/* Finish setup card (Home) */
+.setup-card { margin-top: var(--space-6); }
+.setup-list { display: flex; flex-direction: column; margin-top: var(--space-2); }
+.setup-row { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-4) 0; border-top: 1px solid var(--border); }
+.setup-row:first-child { border-top: 0; }
+.setup-row__icon { flex: none; width: 40px; height: 40px; border-radius: var(--radius-md); display: grid; place-items: center; background: var(--surface-300); color: var(--ink-muted); }
+.setup-row__icon svg { width: 22px; height: 22px; }
+.setup-row__icon--phone { background: var(--teal-surface); color: var(--live); }
+.setup-row__main { flex: 1; min-width: 0; }
+.setup-row__name { display: block; font: 600 15px/21px var(--font-sans); color: var(--ink); }
+.setup-row__desc { display: block; margin-top: 2px; font: 400 13px/19px var(--font-sans); color: var(--ink-muted); }
+.setup-state { display: inline-flex; align-items: center; gap: 6px; flex: none; font: 600 12px/16px var(--font-sans); white-space: nowrap; color: var(--green-text); }
+.setup-state__dot { width: 7px; height: 7px; border-radius: var(--radius-pill); background: currentColor; flex: none; }
+
+/* Home sections: Suggested for you + Recents */
+.home-section { margin-top: var(--space-8); }
+.mwp-section-title--tight { margin-bottom: var(--space-2); }
+.home-note { margin: 0 0 var(--space-4); font: 400 13px/19px var(--font-sans); color: var(--ink-muted); }
+.suggest-list { display: flex; flex-direction: column; gap: var(--space-3); }
+.also-noticed { margin: var(--space-4) 0 0; font: 400 14px/20px var(--font-sans); color: var(--ink-muted); }
+.recent-list { display: flex; flex-direction: column; gap: var(--space-3); }
+.recent-row { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-4) var(--space-5); background: var(--surface-200); border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.recent-row__main { flex: 1; min-width: 0; }
+.recent-row__name { display: block; font: 600 15px/21px var(--font-sans); color: var(--ink); }
+.recent-row__desc { display: block; margin-top: 2px; font: 400 13px/19px var(--font-sans); color: var(--ink-muted); }
+.recent-state { flex: none; color: var(--green-text); border-color: var(--teal-border); }
+.recent-foot { margin-top: var(--space-4); }
+
+/* Routines */
+.routine-list { display: flex; flex-direction: column; gap: var(--space-3); }
+.routine-row { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-4) var(--space-5); background: var(--surface-200); border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.routine-row__icon { flex: none; width: 40px; height: 40px; border-radius: var(--radius-md); display: grid; place-items: center; background: var(--surface-300); color: var(--ink-muted); }
+.routine-row__icon--phone { background: var(--teal-surface); color: var(--live); }
+.routine-row__main { flex: 1; min-width: 0; }
+.routine-row__name { display: block; font: 600 15px/21px var(--font-sans); color: var(--ink); }
+.routine-row__desc { display: block; margin-top: 2px; font: 400 13px/19px var(--font-sans); color: var(--ink-muted); }
+.routine-note { margin-top: var(--space-6); }
+
+/* Meetings */
+.perm-card { text-align: center; padding: var(--space-8) var(--space-5); }
+.perm-card__icon { display: inline-grid; place-items: center; width: 48px; height: 48px; border-radius: var(--radius-pill); background: var(--surface-300); color: var(--ink-muted); margin-bottom: var(--space-4); }
+.perm-card__icon .mwp-icon { width: 24px; height: 24px; }
+.perm-card__body { margin: var(--space-2) auto 0; max-width: 440px; font: 400 14px/21px var(--font-sans); color: var(--ink-muted); }
+.perm-card__row { display: flex; align-items: center; justify-content: center; gap: var(--space-3); margin-top: var(--space-5); }
+.perm-state { font: 600 13px/18px var(--font-sans); color: var(--ink-muted); text-align: left; }
+.empty-card { text-align: center; padding: var(--space-8) var(--space-5); }
+.prep-rows { margin-top: var(--space-3); border-top: 1px solid var(--border); padding-top: var(--space-3); }
+.prep-row { display: flex; gap: var(--space-3); padding: var(--space-1) 0; font: 400 14px/20px var(--font-sans); color: var(--ink); }
+.prep-row__label { flex: none; width: 84px; font: 600 11px/20px var(--font-sans); letter-spacing: .08em; text-transform: uppercase; color: var(--ink-subtle); }
+
+/* Customize: skills grid + memory */
+.skill-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
+.skill-card { padding: var(--space-4) var(--space-5); background: var(--surface-200); border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.skill-card__head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
+.skill-card__name { font: 600 15px/21px var(--font-sans); color: var(--ink); }
+.skill-card__desc { margin: var(--space-1) 0 0; font: 400 13px/19px var(--font-sans); color: var(--ink-muted); }
+.skill-included { flex: none; color: var(--green-text); border-color: var(--teal-border); }
+.memory-block { margin-top: var(--space-6); }
+.memory-label { display: block; margin: 0 0 var(--space-1); font: 600 15px/21px var(--font-sans); color: var(--ink); }
+.memory-hint { margin: 0 0 var(--space-2); font: 400 13px/19px var(--font-sans); color: var(--ink-muted); }
+.memory-text { display: block; width: 100%; min-height: 84px; resize: vertical; padding: var(--space-3) var(--space-4); background: var(--surface-200); border: 1px solid var(--border); border-radius: var(--radius-md); color: var(--ink); font: 400 14px/21px var(--font-sans); }
+.memory-text:focus { border-color: var(--amber-border); box-shadow: var(--shadow-focus); outline: 0; }
+.memory-saved { margin: var(--space-3) 0 0; min-height: 18px; font: 400 12px/16px var(--font-sans); color: var(--ink-subtle); }
+
+/* Connected Apps: search + brand grid */
+.apps-search { position: relative; margin-top: var(--space-6); }
+.apps-search > .mwp-icon { position: absolute; left: var(--space-4); top: 50%; transform: translateY(-50%); width: 18px; height: 18px; color: var(--ink-subtle); pointer-events: none; }
+.apps-search input { width: 100%; height: 48px; padding: 0 var(--space-4) 0 46px; background: var(--surface-200); border: 1px solid var(--border-strong); border-radius: var(--radius-md); color: var(--ink); font: 400 15px/22px var(--font-sans); }
+.apps-search input:focus { border-color: var(--amber-border); box-shadow: var(--shadow-focus); outline: 0; }
+.apps-search input::placeholder { color: var(--ink-subtle); }
+.app-row__icon .brand-mark { width: 24px; height: 24px; }
+.brand-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--space-2); }
+.brand-tile { display: flex; align-items: center; gap: var(--space-3); min-width: 0; padding: var(--space-3) var(--space-4); background: var(--surface-200); border: 1px solid var(--border); border-radius: var(--radius-md); }
+.brand-tile[hidden] { display: none; }
+.brand-tile__mark { flex: none; width: 34px; height: 34px; border-radius: var(--radius-sm); background: var(--surface-300); display: grid; place-items: center; }
+.brand-tile__mark .brand-mark { width: 22px; height: 22px; }
+.brand-tile__name { flex: 1; min-width: 0; font: 600 14px/20px var(--font-sans); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.brand-tile__connect { flex: none; padding: 5px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-pill); background: var(--surface-300); color: var(--ink-muted); font: 600 12px/16px var(--font-sans); cursor: pointer; }
+.brand-tile__connect:hover { color: var(--ink); }
+
+@media (max-width: 760px) {
+  .sub-wrap { padding: var(--space-6) var(--space-4); }
+  .recent-row, .routine-row { padding: var(--space-4); }
+  .brand-grid { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 560px) {
+  .skill-grid { grid-template-columns: 1fr; }
+  .skill-card { padding: var(--space-4); }
+}
+@media (max-width: 380px) {
+  .brand-grid { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mwp-switch, .mwp-switch__knob { transition: none; }
+}
 </style>
 </head>
 <body data-view="home">
@@ -1137,9 +1267,12 @@ html:has(.mwp-theme-picker input[value="system"]:checked) {
       <nav class="mwp-nav" aria-label="Main">
         <a class="mwp-nav__item" href="#" aria-current="page"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>New</a>
         <a class="mwp-nav__item" href="#jobs" data-open-jobs><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>Jobs</a>
+        <a class="mwp-nav__item" href="#routines" data-open-routines><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>Routines</a>
+        <a class="mwp-nav__item" href="#meetings" data-open-meetings><svg class="mwp-icon" viewBox="0 0 24 24"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>Meetings</a>
         <a class="mwp-nav__item" href="#"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>Library</a>
         <a class="mwp-nav__item" href="#"><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>Client messages<span class="mwp-badge mwp-badge--count" data-approval-count aria-label="1 waiting">1</span></a>
         <a class="mwp-nav__item" href="#apps" data-open-apps><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>Connected apps</a>
+        <a class="mwp-nav__item" href="#customize" data-open-customize><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M21 4h-7"/><path d="M10 4H3"/><path d="M21 12h-9"/><path d="M8 12H3"/><path d="M21 20h-5"/><path d="M12 20H3"/><path d="M14 2v4"/><path d="M8 10v4"/><path d="M16 18v4"/></svg>Customize</a>
         <a class="mwp-nav__item" href="#"><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>Vault</a>
         <a class="mwp-nav__item" href="#"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Contacts</a>
       </nav>
@@ -1220,6 +1353,45 @@ html:has(.mwp-theme-picker input[value="system"]:checked) {
 
         <p class="needs-line">Just one thing needs you — one draft is waiting for your yes.</p>
 
+        <section class="mwp-card setup-card" aria-label="Finish setup">
+          <h2 class="mwp-card__title">Finish setup</h2>
+          <p class="mwp-card__body">Four connections run everything. Three are already on for the pilot business — the books are the last one.</p>
+          <div class="setup-list">
+            <div class="setup-row">
+              <span class="setup-row__icon setup-row__icon--phone"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg></span>
+              <div class="setup-row__main">
+                <span class="setup-row__name">Your phone number</span>
+                <span class="setup-row__desc">+1 240 231 6158 — WorkPal answers this line, and briefs you when you call in.</span>
+              </div>
+              <span class="setup-state"><span class="setup-state__dot"></span>Connected</span>
+            </div>
+            <div class="setup-row">
+              <span class="setup-row__icon"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M2.5 4h3v16h-3z"/><path fill="#34A853" d="M18.5 4h3v16h-3z"/><path fill="#EA4335" d="M2.5 4l9.5 6.8v-2.9L5.5 4z"/><path fill="#FBBC04" d="M21.5 4L12 10.8V7.9L18.5 4z"/></svg></span>
+              <div class="setup-row__main">
+                <span class="setup-row__name">Your email</span>
+                <span class="setup-row__desc">Gmail — jobostech@gmail.com, connected for the pilot. Your brief, your drafts, and the tidy read from here.</span>
+              </div>
+              <span class="setup-state"><span class="setup-state__dot"></span>Connected</span>
+            </div>
+            <div class="setup-row">
+              <span class="setup-row__icon"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="17" rx="2.5" fill="#fff" stroke="#b9c0c7" stroke-width="1.2"/><path fill="#4285F4" d="M3 7.2A2.7 2.7 0 0 1 5.7 4.5h12.6A2.7 2.7 0 0 1 21 7.2V9H3z"/><text x="12" y="18.6" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="8.5" font-weight="700" fill="#4285F4">31</text></svg></span>
+              <div class="setup-row__main">
+                <span class="setup-row__name">Your calendar</span>
+                <span class="setup-row__desc">Google Calendar, connected for the pilot. Meeting prep and the morning brief read the day from here.</span>
+              </div>
+              <span class="setup-state"><span class="setup-state__dot"></span>Connected</span>
+            </div>
+            <div class="setup-row">
+              <span class="setup-row__icon"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5" fill="#2CA01C"/><text x="12" y="16.2" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="8.5" font-weight="700" fill="#fff">qb</text></svg></span>
+              <div class="setup-row__main">
+                <span class="setup-row__name">Your books</span>
+                <span class="setup-row__desc">QuickBooks. Connect it and WorkPal keeps invoices and bills close — and can price what the scan finds.</span>
+              </div>
+              <button class="mwp-btn mwp-btn--secondary mwp-btn--pill mwp-btn--sm" type="button" data-open-apps>Connect</button>
+            </div>
+          </div>
+        </section>
+
         <div class="home-grid">
           <section class="mwp-card" aria-label="Today">
             <p class="mwp-eyebrow"><svg class="mwp-icon mwp-icon--sm" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>Today</p>
@@ -1258,15 +1430,120 @@ html:has(.mwp-theme-picker input[value="system"]:checked) {
           </section>
         </div>
 
-        <section class="mwp-card connect-card" aria-label="Connect your email">
-          <p class="mwp-eyebrow"><svg class="mwp-icon mwp-icon--sm" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>Connected apps</p>
-          <h3 class="mwp-card__title">Connect your email</h3>
-          <p class="mwp-card__body">Connect Gmail and WorkPal takes a first look through your inbox — invoices waiting, clients waiting, junk piling up — and brings back what it finds, with a fix for each one.</p>
+        <section class="mwp-card connect-card" aria-label="WorkPal's first look">
+          <p class="mwp-eyebrow"><svg class="mwp-icon mwp-icon--sm" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>First look</p>
+          <h3 class="mwp-card__title">WorkPal&rsquo;s first look at your inbox</h3>
+          <p class="mwp-card__body">When an email account connects, WorkPal takes one read-only look through it &mdash; invoices waiting, clients waiting, junk piling up &mdash; and brings back what it finds, with a fix for each one. The pilot&rsquo;s findings are under Suggested for you, below.</p>
           <div class="mwp-card__foot">
-            <span class="mwp-card__meta"><svg class="mwp-icon mwp-icon--sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>Takes a few minutes</span>
-            <button class="mwp-btn mwp-btn--secondary mwp-btn--pill" type="button" data-open-scan>Use my sign-up email</button>
+            <span class="mwp-card__meta"><svg class="mwp-icon mwp-icon--sm" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg>Read-only &middot; nothing is changed</span>
+            <button class="mwp-btn mwp-btn--secondary mwp-btn--pill" type="button" data-open-scan>Watch a first look</button>
           </div>
-          <p class="connect-alt"><button class="connect-alt__btn" type="button" data-open-scan>or connect a business email</button></p>
+        </section>
+        <section class="home-section" aria-label="Suggested for you">
+          <h2 class="mwp-section-title mwp-section-title--tight">
+            <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg>
+            Suggested for you <span class="mwp-badge">JobOS pilot</span>
+          </h2>
+          <p class="home-note">From WorkPal&rsquo;s first look through the pilot inbox on Nov 28 &mdash; real findings from a read-only scan. Nothing was changed, and nothing here sends on its own.</p>
+          <div class="suggest-list">
+            <article class="mwp-card" data-job-card>
+              <h3 class="mwp-card__title">Daily inbox tidy</h3>
+              <p class="mwp-card__body">Labels and files bulk mail each morning, so the mail from people stands out.</p>
+              <div class="mwp-why">
+                <p class="mwp-why__label"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg>Why this job</p>
+                <p class="mwp-why__text">416 of the 516 messages in the pilot inbox are unread, and 403 of them are bulk mail &mdash; updates and promotions from a handful of senders. Filing them away each morning leaves an inbox a person can actually read.</p>
+                <p class="mwp-based">Based on <span class="mwp-badge"><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>Gmail inbox</span></p>
+              </div>
+              <div class="mwp-card__foot">
+                <span class="mwp-card__meta"><svg class="mwp-icon mwp-icon--sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>Job &middot; Daily</span>
+                <span class="scan-card__actions">
+                  <button class="mwp-btn mwp-btn--ghost mwp-btn--sm" type="button" data-dismiss>Dismiss</button>
+                  <button class="mwp-btn mwp-btn--inverse mwp-btn--pill mwp-btn--sm" type="button" data-add>Add job</button>
+                </span>
+              </div>
+            </article>
+            <article class="mwp-card" data-job-card>
+              <h3 class="mwp-card__title">Reply to the two people waiting</h3>
+              <p class="mwp-card__body">Drafts the replies and parks them in your approval queue, ready for your yes.</p>
+              <div class="mwp-why">
+                <p class="mwp-why__label"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg>Why this job</p>
+                <p class="mwp-why__text">Two real emails are waiting on an answer. A follow-up from Tsenta has waited since Nov 20, and a quick question from Cal.com has sat unread since July. Both drafts can be sitting in your queue today.</p>
+                <p class="mwp-based">Based on <span class="mwp-badge"><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>Unanswered mail</span></p>
+              </div>
+              <div class="mwp-card__foot">
+                <span class="mwp-card__meta"><svg class="mwp-icon mwp-icon--sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>Job &middot; As needed</span>
+                <span class="scan-card__actions">
+                  <button class="mwp-btn mwp-btn--ghost mwp-btn--sm" type="button" data-dismiss>Dismiss</button>
+                  <button class="mwp-btn mwp-btn--inverse mwp-btn--pill mwp-btn--sm" type="button" data-add>Add job</button>
+                </span>
+              </div>
+            </article>
+            <article class="mwp-card" data-job-card>
+              <h3 class="mwp-card__title">Resend the mail that never arrived</h3>
+              <p class="mwp-card__body">Finds the emails that bounced, sorts out why, and drafts the resends for your yes.</p>
+              <div class="mwp-why">
+                <p class="mwp-why__label"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg>Why this job</p>
+                <p class="mwp-why__text">8 emails came back as undeliverable and were never resent. Five of them went to an address that does not exist, so nobody ever saw them.</p>
+                <p class="mwp-based">Based on <span class="mwp-badge"><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>Delivery notices</span></p>
+              </div>
+              <div class="mwp-card__foot">
+                <span class="mwp-card__meta"><svg class="mwp-icon mwp-icon--sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>Job &middot; Once</span>
+                <span class="scan-card__actions">
+                  <button class="mwp-btn mwp-btn--ghost mwp-btn--sm" type="button" data-dismiss>Dismiss</button>
+                  <button class="mwp-btn mwp-btn--inverse mwp-btn--pill mwp-btn--sm" type="button" data-add>Add job</button>
+                </span>
+              </div>
+            </article>
+            <article class="mwp-card" data-job-card>
+              <h3 class="mwp-card__title">Follow up on quiet threads</h3>
+              <p class="mwp-card__body">Drafts a gentle bump for each thread you started that went quiet.</p>
+              <div class="mwp-why">
+                <p class="mwp-why__label"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg>Why this job</p>
+                <p class="mwp-why__text">All 7 threads the pilot started by email went unanswered &mdash; including the product requirements document sent on Jul 30. A short bump, one per thread, waits for your yes.</p>
+                <p class="mwp-based">Based on <span class="mwp-badge"><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>Sent mail</span></p>
+              </div>
+              <div class="mwp-card__foot">
+                <span class="mwp-card__meta"><svg class="mwp-icon mwp-icon--sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>Job &middot; Weekly</span>
+                <span class="scan-card__actions">
+                  <button class="mwp-btn mwp-btn--ghost mwp-btn--sm" type="button" data-dismiss>Dismiss</button>
+                  <button class="mwp-btn mwp-btn--inverse mwp-btn--pill mwp-btn--sm" type="button" data-add>Add job</button>
+                </span>
+              </div>
+            </article>
+          </div>
+          <p class="also-noticed">Also noticed: one money alert &mdash; a low-balance warning from SignalWire, the phone carrier. Nothing is overdue, and no client invoice is outstanding in the inbox. When your books connect, WorkPal can put a price on findings like these.</p>
+        </section>
+
+        <section class="home-section" aria-label="Recents">
+          <h2 class="mwp-section-title mwp-section-title--tight">
+            <svg class="mwp-icon" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>
+            Recents
+          </h2>
+          <p class="home-note">The jobs you picked in onboarding, as a Small Business Owner. They are set up and waiting in Jobs.</p>
+          <div class="recent-list">
+            <div class="recent-row">
+              <div class="recent-row__main">
+                <span class="recent-row__name">Manage quotes, jobs and unpaid invoices</span>
+                <span class="recent-row__desc">Quotes followed up, invoices chased, and every draft waiting for your yes.</span>
+              </div>
+              <span class="mwp-badge recent-state">Set up in onboarding</span>
+            </div>
+            <div class="recent-row">
+              <div class="recent-row__main">
+                <span class="recent-row__name">Answer my calls and book appointments</span>
+                <span class="recent-row__desc">Your WorkPal line answers, books against your real calendar, and logs every call.</span>
+              </div>
+              <span class="mwp-badge recent-state">Set up in onboarding</span>
+            </div>
+            <div class="recent-row">
+              <div class="recent-row__main">
+                <span class="recent-row__name">Manage reviews and fix recurring complaints</span>
+                <span class="recent-row__desc">Reviews watched, replies drafted, and repeat complaints flagged with the pattern behind them.</span>
+              </div>
+              <span class="mwp-badge recent-state">Set up in onboarding</span>
+            </div>
+          </div>
+          <p class="recent-foot"><a class="mwp-btn mwp-btn--ghost mwp-btn--sm" href="#jobs" data-open-jobs>See them in Jobs</a></p>
         </section>
       </div>
     </div>
@@ -1276,9 +1553,12 @@ html:has(.mwp-theme-picker input[value="system"]:checked) {
       <nav class="mwp-nav" aria-label="Menu">
         <a class="mwp-nav__item" href="#" aria-current="page"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>New</a>
         <a class="mwp-nav__item" href="#jobs" data-open-jobs><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>Jobs</a>
+              <a class="mwp-nav__item" href="#routines" data-open-routines><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>Routines</a>
+              <a class="mwp-nav__item" href="#meetings" data-open-meetings><svg class="mwp-icon" viewBox="0 0 24 24"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>Meetings</a>
         <a class="mwp-nav__item" href="#"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>Library</a>
         <a class="mwp-nav__item" href="#"><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>Client messages</a>
         <a class="mwp-nav__item" href="#apps" data-open-apps><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>Connected apps</a>
+              <a class="mwp-nav__item" href="#customize" data-open-customize><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M21 4h-7"/><path d="M10 4H3"/><path d="M21 12h-9"/><path d="M8 12H3"/><path d="M21 20h-5"/><path d="M12 20H3"/><path d="M14 2v4"/><path d="M8 10v4"/><path d="M16 18v4"/></svg>Customize</a>
         <a class="mwp-nav__item" href="#"><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>Vault</a>
         <a class="mwp-nav__item" href="#"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Contacts</a>
               <button class="mwp-nav__item" type="button" data-open-settings><svg class="mwp-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>Settings</button>
@@ -1748,6 +2028,12 @@ html:has(.mwp-theme-picker input[value="system"]:checked) {
          phone line is live, Google is built and waiting on the
          owner (demo), and the hub apps are not connected — no
          button here fakes a live sign-in. -->
+    <!-- Connected apps view: what WorkPal is plugged into. The
+         phone line is live, and the Google pair is connected for
+         the JobOS pilot; everything else arrives through the
+         connector hub and is honestly not connected yet. Same
+         body[data-view] switch as Settings, Jobs and the scan
+         view. Deep-linkable as #apps. -->
     <div class="appsview">
       <div class="apps-wrap">
         <div class="apps-head">
@@ -1755,10 +2041,15 @@ html:has(.mwp-theme-picker input[value="system"]:checked) {
             <svg class="mwp-icon" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
             Back
           </button>
-          <span class="mwp-badge mwp-badge--sample">Sample data</span>
+          <span class="mwp-badge">JobOS pilot</span>
         </div>
         <h1 class="apps-title">Connected apps</h1>
         <p class="apps-lede">WorkPal works inside the apps you already use. Connect one and it starts by looking, not changing.</p>
+
+        <div class="apps-search">
+          <svg class="mwp-icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <input type="search" id="apps-search" placeholder="Search apps, like QuickBooks or Notion" aria-label="Search apps">
+        </div>
 
         <section class="apps-section" aria-label="Connected">
           <h2 class="mwp-section-title">
@@ -1776,64 +2067,66 @@ html:has(.mwp-theme-picker input[value="system"]:checked) {
               </div>
               <span class="app-status app-status--live"><span class="app-status__dot"></span>Live</span>
             </article>
-          </div>
-        </section>
 
-        <section class="apps-section" aria-label="Ready to connect">
-          <h2 class="mwp-section-title">
-            <svg class="mwp-icon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
-            Ready to connect
-          </h2>
-          <div class="app-list">
             <article class="app-row">
-              <span class="app-row__icon">
-                <svg class="mwp-icon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
-              </span>
+              <span class="app-row__icon"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M2.5 4h3v16h-3z"/><path fill="#34A853" d="M18.5 4h3v16h-3z"/><path fill="#EA4335" d="M2.5 4l9.5 6.8v-2.9L5.5 4z"/><path fill="#FBBC04" d="M21.5 4L12 10.8V7.9L18.5 4z"/></svg></span>
               <div class="app-row__main">
-                <span class="app-row__name">Google email (Gmail)</span>
-                <span class="app-row__desc">Built and waiting on you. Connect and WorkPal takes a first look through your inbox — invoices waiting, clients waiting, junk piling up — and brings back what it finds.</span>
+                <span class="app-row__name">Gmail</span>
+                <span class="app-row__desc">jobostech@gmail.com, connected for the pilot. Your brief, your drafts, and the inbox tidy read from here.</span>
               </div>
-              <div class="app-row__actions">
-                <button class="mwp-btn mwp-btn--secondary mwp-btn--pill mwp-btn--sm" type="button" data-open-scan>Use my sign-up email</button>
-                <button class="connect-alt__btn" type="button" data-open-scan>or connect a business email</button>
-              </div>
+              <span class="app-status app-status--live"><span class="app-status__dot"></span>Connected</span>
             </article>
 
             <article class="app-row">
-              <span class="app-row__icon">
-                <svg class="mwp-icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/></svg>
-              </span>
+              <span class="app-row__icon"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="17" rx="2.5" fill="#fff" stroke="#b9c0c7" stroke-width="1.2"/><path fill="#4285F4" d="M3 7.2A2.7 2.7 0 0 1 5.7 4.5h12.6A2.7 2.7 0 0 1 21 7.2V9H3z"/><text x="12" y="18.6" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="8.5" font-weight="700" fill="#4285F4">31</text></svg></span>
               <div class="app-row__main">
                 <span class="app-row__name">Google Calendar</span>
-                <span class="app-row__desc">Built and waiting on you. Your morning brief and meeting prep read the day from here.</span>
+                <span class="app-row__desc">Connected for the pilot. Your morning brief and meeting prep read the day from here.</span>
               </div>
-              <div class="app-row__actions">
-                <button class="mwp-btn mwp-btn--secondary mwp-btn--pill mwp-btn--sm" type="button" data-apps-demo>Connect</button>
-                <span class="app-row__hint">Demo</span>
-              </div>
+              <span class="app-status app-status--live"><span class="app-status__dot"></span>Connected</span>
             </article>
           </div>
-          <p class="apps-note" id="apps-demo-note" role="status">Demo — these connections are built and waiting on your one sign-in sitting. The email button opens WorkPal's first look, the same demo as the Home card.</p>
         </section>
 
-        <section class="apps-section" aria-label="Connector hub">
+        <section class="apps-section" aria-label="All apps">
           <h2 class="mwp-section-title">
             <svg class="mwp-icon" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
-            More apps arrive through the connector hub
+            All apps
           </h2>
-          <div class="hub-grid">
-            <div class="hub-item"><span class="hub-item__name">QuickBooks</span><span class="hub-item__state">Not connected</span></div>
-            <div class="hub-item"><span class="hub-item__name">Slack</span><span class="hub-item__state">Not connected</span></div>
-            <div class="hub-item"><span class="hub-item__name">Notion</span><span class="hub-item__state">Not connected</span></div>
-            <div class="hub-item"><span class="hub-item__name">Google Drive</span><span class="hub-item__state">Not connected</span></div>
-            <div class="hub-item"><span class="hub-item__name">Google Sheets</span><span class="hub-item__state">Not connected</span></div>
-            <div class="hub-item"><span class="hub-item__name">Dropbox</span><span class="hub-item__state">Not connected</span></div>
-            <div class="hub-item"><span class="hub-item__name">Zoho</span><span class="hub-item__state">Not connected</span></div>
-            <div class="hub-item"><span class="hub-item__name">HubSpot</span><span class="hub-item__state">Not connected</span></div>
-            <div class="hub-item"><span class="hub-item__name">Salesforce</span><span class="hub-item__state">Not connected</span></div>
-            <div class="hub-item"><span class="hub-item__name">Outlook</span><span class="hub-item__state">Not connected</span></div>
+          <div class="brand-grid">
+            <div class="brand-tile" data-app-tile data-name="google sheets"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="2.5" width="15" height="19" rx="2" fill="#34A853"/><path stroke="#fff" stroke-width="1.6" d="M4.5 9.2h15M4.5 14.6h15M12 9.2V21"/></svg></span><span class="brand-tile__name">Google Sheets</span><button class="brand-tile__connect" type="button" data-apps-connect="Google Sheets">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="google docs"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="2.5" width="15" height="19" rx="2" fill="#4285F4"/><path stroke="#fff" stroke-width="1.7" d="M8 8.5h8M8 12.5h8M8 16.5h5"/></svg></span><span class="brand-tile__name">Google Docs</span><button class="brand-tile__connect" type="button" data-apps-connect="Google Docs">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="google drive"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#34A853" d="M8.6 3.5h3.4L6.4 15.5H2.9z"/><path fill="#FBBC04" d="M12 3.5h3.4l5.7 12h-3.5z"/><path fill="#4285F4" d="M2.9 15.5h18.2l-2.8 5H5.7z"/></svg></span><span class="brand-tile__name">Google Drive</span><button class="brand-tile__connect" type="button" data-apps-connect="Google Drive">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="slack"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.2" y="9.6" width="7.2" height="3.3" rx="1.65" fill="#36C5F0"/><rect x="13.6" y="11.1" width="7.2" height="3.3" rx="1.65" fill="#2EB67D"/><rect x="9.6" y="3.2" width="3.3" height="7.2" rx="1.65" fill="#E01E5A"/><rect x="11.1" y="13.6" width="3.3" height="7.2" rx="1.65" fill="#ECB22E"/></svg></span><span class="brand-tile__name">Slack</span><button class="brand-tile__connect" type="button" data-apps-connect="Slack">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="microsoft teams"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="3.5" width="17" height="17" rx="4" fill="#5059C9"/><circle cx="17.6" cy="7.4" r="2.7" fill="#7B83EB"/><path fill="#fff" d="M6.8 8h9v2.6h-3.1v7h-2.6v-7H6.8z"/></svg></span><span class="brand-tile__name">Microsoft Teams</span><button class="brand-tile__connect" type="button" data-apps-connect="Microsoft Teams">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="zoom"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="5" width="19" height="14" rx="4" fill="#2D8CFF"/><path fill="#fff" d="M7 9.2A1.8 1.8 0 0 1 8.8 7.4h4A1.8 1.8 0 0 1 14.6 9.2v5.6a1.8 1.8 0 0 1-1.8 1.8h-4A1.8 1.8 0 0 1 7 14.8z"/><path fill="#fff" d="M15.9 10.9l3.9-2.3v6.8l-3.9-2.3z"/></svg></span><span class="brand-tile__name">Zoom</span><button class="brand-tile__connect" type="button" data-apps-connect="Zoom">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="whatsapp"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#25D366" d="M12.1 2.2a9.8 9.8 0 0 0-8.4 15.1L2.2 22l4.9-1.4A9.8 9.8 0 1 0 12.1 2.2z"/><path fill="#fff" d="M9.4 7c-.2-.4-.4-.5-.6-.5h-.6c-.2 0-.5.1-.8.4-.2.3-.9.9-.9 2.2s.9 2.5 1.1 2.7c.1.2 1.9 3 4.7 4.1.6.3 1.1.4 1.5.5.6.2 1.2.2 1.6.1.5-.1 1.5-.6 1.7-1.2.2-.6.2-1.1.2-1.2-.1-.1-.2-.2-.5-.3l-1.9-.9c-.3-.1-.5-.2-.7.1l-.8 1a7.6 7.6 0 0 1-3.7-3.2l.9-.9c.2-.2.3-.4.2-.7z"/></svg></span><span class="brand-tile__name">WhatsApp</span><button class="brand-tile__connect" type="button" data-apps-connect="WhatsApp">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="notion"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="2" fill="#fff" stroke="#111111" stroke-width="1.5"/><text x="12" y="17.8" text-anchor="middle" font-family="Georgia,serif" font-size="12.5" font-weight="700" fill="#111111">N</text></svg></span><span class="brand-tile__name">Notion</span><button class="brand-tile__connect" type="button" data-apps-connect="Notion">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="dropbox"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#0061FF" d="M7.6 3.6L12 6.4 8.2 9.7 3.8 6.9zM16.4 3.6l3.8 3.3L16.4 9.7 12 6.4zM8.2 10.7L12 13.4l-4.4 2.9-3.8-3.3zM15.8 10.7l3.8 3.3-4.4 2.9L12 13.4zM12 14.7l3 2-3 2.1-3-2.1z"/></svg></span><span class="brand-tile__name">Dropbox</span><button class="brand-tile__connect" type="button" data-apps-connect="Dropbox">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="outlook"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="2.5" fill="#0F6CBD"/><text x="10" y="16.9" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="11" font-weight="700" fill="#fff">O</text><path fill="#4FB0F5" d="M15.5 8.8l6 3.4-6 3.4z"/></svg></span><span class="brand-tile__name">Outlook</span><button class="brand-tile__connect" type="button" data-apps-connect="Outlook">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="quickbooks"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5" fill="#2CA01C"/><text x="12" y="16.2" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="8.5" font-weight="700" fill="#fff">qb</text></svg></span><span class="brand-tile__name">QuickBooks</span><button class="brand-tile__connect" type="button" data-apps-connect="QuickBooks">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="hubspot"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="#FF7A59" stroke-width="1.9"><circle cx="12" cy="13.2" r="5"/><path d="M12 8.2V5M15.8 9.9l2.3-1.6M8.2 9.9 5.9 8.3"/></g><circle cx="12" cy="3.4" r="1.8" fill="#FF7A59"/><circle cx="19.4" cy="7.2" r="1.8" fill="#FF7A59"/><circle cx="4.6" cy="7.2" r="1.8" fill="#FF7A59"/></svg></span><span class="brand-tile__name">HubSpot</span><button class="brand-tile__connect" type="button" data-apps-connect="HubSpot">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="salesforce"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#00A1E0" d="M8.9 18.6a4.9 4.9 0 0 1-.8-9.7 6.3 6.3 0 0 1 12.1 1.4 4.4 4.4 0 0 1-.9 8.6H9.6a4.9 4.9 0 0 1-.7-.3z"/></svg></span><span class="brand-tile__name">Salesforce</span><button class="brand-tile__connect" type="button" data-apps-connect="Salesforce">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="zoho"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3.5" fill="#E42527"/><path fill="#fff" d="M8 8.4h8.2l-5 6.1h5V17H7.8l5.1-6.1H8z"/></svg></span><span class="brand-tile__name">Zoho</span><button class="brand-tile__connect" type="button" data-apps-connect="Zoho">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="stripe"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="4" fill="#635BFF"/><text x="12" y="16.9" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="12" font-weight="700" fill="#fff">S</text></svg></span><span class="brand-tile__name">Stripe</span><button class="brand-tile__connect" type="button" data-apps-connect="Stripe">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="shopify"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#95BF47" d="M8.1 7.6C8.1 5 9.9 3 12 3s3.9 2 3.9 4.6h3.3l1 13.4H3.8l1-13.4z"/><path fill="#5E8E3E" d="M12 4.6c-1.2 0-2.2 1.3-2.2 3H8.1C8.1 5 9.9 3 12 3s3.9 2 3.9 4.6h-1.7c0-1.7-1-3-2.2-3z"/><text x="12" y="16.6" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="8" font-weight="700" fill="#fff">S</text></svg></span><span class="brand-tile__name">Shopify</span><button class="brand-tile__connect" type="button" data-apps-connect="Shopify">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="calendly"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.4" fill="#006BFF"/><path fill="none" stroke="#fff" stroke-width="2.2" d="M17.6 8.1a6.1 6.1 0 1 0 0 7.8"/><path stroke="#fff" stroke-width="2" stroke-linecap="round" d="M12 8.8V12l2.5 1.6"/></svg></span><span class="brand-tile__name">Calendly</span><button class="brand-tile__connect" type="button" data-apps-connect="Calendly">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="trello"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3" fill="#0079BF"/><rect x="6.8" y="6.8" width="4" height="10.4" rx="1" fill="#fff"/><rect x="13.2" y="6.8" width="4" height="6.4" rx="1" fill="#fff"/></svg></span><span class="brand-tile__name">Trello</span><button class="brand-tile__connect" type="button" data-apps-connect="Trello">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="airtable"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#F82B60" d="M13.3 4.1L3.5 8l2.9 1.2 9.9-3.9z"/><path fill="#FFBF00" d="M17.6 9.3l-8.2 3.2 2.9 1.2 8.2-3.2z"/><path fill="#2D7FF9" d="M13.3 14.5l-2.9-1.2-1.1 6.1 3-1.2z"/></svg></span><span class="brand-tile__name">Airtable</span><button class="brand-tile__connect" type="button" data-apps-connect="Airtable">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="asana"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="6.9" r="3.1" fill="#FB636B"/><circle cx="6.9" cy="15.6" r="3.1" fill="#FB636B"/><circle cx="17.1" cy="15.6" r="3.1" fill="#FB636B"/></svg></span><span class="brand-tile__name">Asana</span><button class="brand-tile__connect" type="button" data-apps-connect="Asana">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="monday"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6.4" cy="15.2" r="2.6" fill="#FF3D57"/><rect x="10.2" y="5.8" width="3.4" height="11.5" rx="1.7" transform="rotate(24 11.9 11.5)" fill="#FFCC00"/><rect x="15.8" y="5.8" width="3.4" height="11.5" rx="1.7" transform="rotate(24 17.5 11.5)" fill="#00CA72"/></svg></span><span class="brand-tile__name">Monday</span><button class="brand-tile__connect" type="button" data-apps-connect="Monday">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="clickup"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#7B68EE" d="M12 3.8l7.6 8.7h-4.5L12 9.1l-3.1 3.4H4.4z"/><rect x="7" y="15.6" width="10" height="3.4" rx="1.7" fill="#FD71AF"/></svg></span><span class="brand-tile__name">ClickUp</span><button class="brand-tile__connect" type="button" data-apps-connect="ClickUp">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="todoist"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.6" fill="#E44332"/><path stroke="#fff" stroke-width="2.1" stroke-linecap="round" d="M7.6 8.9l6.6 3.5M7.6 13.3l6.6 3.5"/></svg></span><span class="brand-tile__name">Todoist</span><button class="brand-tile__connect" type="button" data-apps-connect="Todoist">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="xero"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.6" fill="#13B5EA"/><text x="12" y="15.3" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="6.8" font-weight="700" fill="#fff">xero</text></svg></span><span class="brand-tile__name">Xero</span><button class="brand-tile__connect" type="button" data-apps-connect="Xero">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="wordpress"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.6" fill="#21759B"/><text x="12" y="17.4" text-anchor="middle" font-family="Georgia,serif" font-size="12.5" font-weight="700" fill="#fff">W</text></svg></span><span class="brand-tile__name">WordPress</span><button class="brand-tile__connect" type="button" data-apps-connect="WordPress">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="mailchimp"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="4" fill="#FFE01B"/><text x="12" y="16.9" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="11.5" font-weight="700" fill="#241C15">M</text></svg></span><span class="brand-tile__name">Mailchimp</span><button class="brand-tile__connect" type="button" data-apps-connect="Mailchimp">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="linkedin"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="2.5" width="19" height="19" rx="3" fill="#0A66C2"/><text x="12" y="16.9" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="10.5" font-weight="700" fill="#fff">in</text></svg></span><span class="brand-tile__name">LinkedIn</span><button class="brand-tile__connect" type="button" data-apps-connect="LinkedIn">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="facebook"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.6" fill="#1877F2"/><text x="12.9" y="17.8" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="13.5" font-weight="700" fill="#fff">f</text></svg></span><span class="brand-tile__name">Facebook</span><button class="brand-tile__connect" type="button" data-apps-connect="Facebook">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="instagram"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="igGrad" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#FEDA75"/><stop offset=".5" stop-color="#D62976"/><stop offset="1" stop-color="#4F5BD5"/></linearGradient></defs><rect x="3" y="3" width="18" height="18" rx="5.2" fill="url(#igGrad)"/><circle cx="12" cy="12" r="4.1" fill="none" stroke="#fff" stroke-width="1.8"/><circle cx="17.1" cy="6.9" r="1.25" fill="#fff"/></svg></span><span class="brand-tile__name">Instagram</span><button class="brand-tile__connect" type="button" data-apps-connect="Instagram">Connect</button></div>
+            <div class="brand-tile" data-app-tile data-name="youtube"><span class="brand-tile__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5.5" width="20" height="13" rx="3.5" fill="#FF0000"/><path fill="#fff" d="M10.2 9.3l4.8 2.7-4.8 2.7z"/></svg></span><span class="brand-tile__name">YouTube</span><button class="brand-tile__connect" type="button" data-apps-connect="YouTube">Connect</button></div>
           </div>
-          <p class="apps-note">One hub — Activepieces — carries 778 integrations. They switch on under the My Work Pal name as each account is set up.</p>
+          <p class="apps-note" id="apps-no-match" hidden>No apps match that search.</p>
+          <p class="apps-note" id="apps-demo-note" role="status">Demo — connections switch on one at a time, under the My Work Pal name, and each one is checked live before WorkPal uses it. The hub behind them, Activepieces, carries 778 integrations.</p>
 
           <div class="app-list hub-signing">
             <article class="app-row">
@@ -1847,6 +2140,303 @@ html:has(.mwp-theme-picker input[value="system"]:checked) {
               <span class="app-status app-status--off"><span class="app-status__dot"></span>Not connected</span>
             </article>
           </div>
+        </section>
+      </div>
+    </div>
+
+    <!-- Routines view: the built-in jobs, each with one calm
+         switch. Switches persist through the page's state store.
+         Same body[data-view] switch as Settings and Jobs.
+         Deep-linkable as #routines. -->
+    <div class="subview routinesview">
+      <div class="sub-wrap">
+        <div class="sub-head">
+          <button class="mwp-btn mwp-btn--ghost sub-back" type="button" data-close-view>
+            <svg class="mwp-icon" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
+            Back
+          </button>
+          <span class="mwp-badge mwp-badge--sample">Sample data</span>
+        </div>
+        <h1 class="sub-title">Routines</h1>
+        <p class="sub-lede">The built-in jobs. Switch one off and WorkPal stops running it. Switch it back on any time.</p>
+
+        <p class="mwp-assurance routine-note">
+          <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg>
+          Routines run inside your business. Anything that would leave it &mdash; an email, a chase, a post &mdash; is drafted and waits for your yes. A routine never sends on its own.
+        </p>
+
+        <section class="sub-section" aria-label="Your routines">
+          <div class="routine-list">
+            <div class="routine-row">
+              <span class="routine-row__icon routine-row__icon--phone"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg></span>
+              <div class="routine-row__main">
+                <span class="routine-row__name">Morning brief by phone call</span>
+                <span class="routine-row__desc">Your brief at 8:00 AM &mdash; your meetings, the mail that matters, and the one thing that needs you. Hear it here in the app, or call your line and WorkPal reads it to you.</span>
+              </div>
+              <button class="mwp-switch mwp-switch--teal" type="button" role="switch" aria-checked="true" aria-label="Morning brief by phone call" data-switch data-switch-group="routines" data-switch-key="morning-brief"><span class="mwp-switch__knob"></span></button>
+            </div>
+            <div class="routine-row">
+              <span class="routine-row__icon"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg></span>
+              <div class="routine-row__main">
+                <span class="routine-row__name">Email drafting</span>
+                <span class="routine-row__desc">Replies and follow-ups drafted as mail lands, waiting in your approval queue for your yes.</span>
+              </div>
+              <button class="mwp-switch" type="button" role="switch" aria-checked="true" aria-label="Email drafting" data-switch data-switch-group="routines" data-switch-key="email-drafting"><span class="mwp-switch__knob"></span></button>
+            </div>
+            <div class="routine-row">
+              <span class="routine-row__icon"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/></svg></span>
+              <div class="routine-row__main">
+                <span class="routine-row__name">Inbox labelling and tidy</span>
+                <span class="routine-row__desc">Newsletters and promos labelled and filed each morning, so real mail stands out.</span>
+              </div>
+              <button class="mwp-switch" type="button" role="switch" aria-checked="true" aria-label="Inbox labelling and tidy" data-switch data-switch-group="routines" data-switch-key="inbox-tidy"><span class="mwp-switch__knob"></span></button>
+            </div>
+            <div class="routine-row">
+              <span class="routine-row__icon"><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg></span>
+              <div class="routine-row__main">
+                <span class="routine-row__name">Follow-up bumps</span>
+                <span class="routine-row__desc">When a client goes quiet on a thread, a gentle bump is drafted for your yes.</span>
+              </div>
+              <button class="mwp-switch" type="button" role="switch" aria-checked="true" aria-label="Follow-up bumps" data-switch data-switch-group="routines" data-switch-key="follow-up-bumps"><span class="mwp-switch__knob"></span></button>
+            </div>
+            <div class="routine-row">
+              <span class="routine-row__icon"><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></span>
+              <div class="routine-row__main">
+                <span class="routine-row__name">Meeting prep</span>
+                <span class="routine-row__desc">A short brief before every meeting: who is coming, and what is still open with them.</span>
+              </div>
+              <button class="mwp-switch" type="button" role="switch" aria-checked="true" aria-label="Meeting prep" data-switch data-switch-group="routines" data-switch-key="meeting-prep"><span class="mwp-switch__knob"></span></button>
+            </div>
+            <div class="routine-row">
+              <span class="routine-row__icon"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 7h8"/><path d="M8 11h8"/><path d="M8 15h5"/></svg></span>
+              <div class="routine-row__main">
+                <span class="routine-row__name">Invoice chasing</span>
+                <span class="routine-row__desc">Overdue invoices get a polite chase draft, with the amount and the days late on it.</span>
+              </div>
+              <button class="mwp-switch" type="button" role="switch" aria-checked="true" aria-label="Invoice chasing" data-switch data-switch-group="routines" data-switch-key="invoice-chasing"><span class="mwp-switch__knob"></span></button>
+            </div>
+            <div class="routine-row">
+              <span class="routine-row__icon"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 13h6"/><path d="M9 17h6"/></svg></span>
+              <div class="routine-row__main">
+                <span class="routine-row__name">Quote follow-ups</span>
+                <span class="routine-row__desc">Quotes that go quiet get a follow-up draft after the number of days you set.</span>
+              </div>
+              <button class="mwp-switch" type="button" role="switch" aria-checked="true" aria-label="Quote follow-ups" data-switch data-switch-group="routines" data-switch-key="quote-follow-ups"><span class="mwp-switch__knob"></span></button>
+            </div>
+            <div class="routine-row">
+              <span class="routine-row__icon"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M7 14v3"/><path d="M12 9v8"/><path d="M17 5v12"/></svg></span>
+              <div class="routine-row__main">
+                <span class="routine-row__name">Weekly report</span>
+                <span class="routine-row__desc">Friday&rsquo;s report: what moved, what was paid, what is still open. Drafted, never sent.</span>
+              </div>
+              <button class="mwp-switch" type="button" role="switch" aria-checked="false" aria-label="Weekly report" data-switch data-switch-group="routines" data-switch-key="weekly-report"><span class="mwp-switch__knob"></span></button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <!-- Meetings view: one plain permission ask, then what is
+         coming up. The pilot calendar is empty, and the view says
+         so plainly; a labelled sample shows the prep card each
+         meeting will get. No compliance claims anywhere.
+         Deep-linkable as #meetings. -->
+    <div class="subview meetingsview">
+      <div class="sub-wrap">
+        <div class="sub-head">
+          <button class="mwp-btn mwp-btn--ghost sub-back" type="button" data-close-view>
+            <svg class="mwp-icon" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
+            Back
+          </button>
+          <span class="mwp-badge">JobOS pilot</span>
+        </div>
+        <h1 class="sub-title">Meetings</h1>
+        <p class="sub-lede">WorkPal can sit in on your calls and take the notes, so you can stay in the conversation.</p>
+
+        <section class="sub-section" aria-label="Meeting notes permission">
+          <article class="mwp-card perm-card">
+            <span class="perm-card__icon"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg></span>
+            <h2 class="mwp-card__title">Let WorkPal take meeting notes</h2>
+            <p class="perm-card__body">WorkPal can join your calls and take notes. It always says it is there. Nothing is recorded without this on.</p>
+            <div class="perm-card__row">
+              <button class="mwp-switch" type="button" role="switch" aria-checked="false" aria-label="Let WorkPal take meeting notes" data-switch data-switch-group="meetings" data-switch-key="notes"><span class="mwp-switch__knob"></span></button>
+              <span class="perm-state" id="meeting-notes-state" role="status">Off &mdash; WorkPal stays out of your meetings.</span>
+            </div>
+          </article>
+        </section>
+
+        <section class="sub-section" aria-label="Upcoming meetings">
+          <h2 class="mwp-section-title">
+            <svg class="mwp-icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+            Upcoming meetings
+          </h2>
+          <article class="mwp-card empty-card">
+            <h3 class="mwp-card__title">No meetings on the pilot calendar yet</h3>
+            <p class="mwp-card__body">The pilot calendar is empty today. When a meeting is booked, it shows up here with its prep card: the agenda, who is coming, and what is still open with them.</p>
+          </article>
+        </section>
+
+        <section class="sub-section" aria-label="What a prep card looks like">
+          <h2 class="mwp-section-title">
+            <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 13h6"/><path d="M9 17h6"/></svg>
+            What a prep card looks like <span class="mwp-badge mwp-badge--sample">Sample</span>
+          </h2>
+          <article class="mwp-card">
+            <h3 class="mwp-card__title">Acme Corp procurement sync</h3>
+            <p class="mwp-card__body">Today &middot; 10:00 AM &middot; 1 hour &middot; Video call</p>
+            <div class="prep-rows">
+              <p class="prep-row"><span class="prep-row__label">Agenda</span><span>Walk through the proposal, and close the NDA question.</span></p>
+              <p class="prep-row"><span class="prep-row__label">Who</span><span>John Tan, Acme Corp.</span></p>
+              <p class="prep-row"><span class="prep-row__label">Open items</span><span>The NDA countersignature is still with their team.</span></p>
+            </div>
+          </article>
+        </section>
+      </div>
+    </div>
+
+    <!-- Customize view: the foundation's skills, and WorkPal's
+         memory in three plain sections the owner can read and
+         edit in place. Both persist through the page's state
+         store. Deep-linkable as #customize. -->
+    <div class="subview customview">
+      <div class="sub-wrap">
+        <div class="sub-head">
+          <button class="mwp-btn mwp-btn--ghost sub-back" type="button" data-close-view>
+            <svg class="mwp-icon" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
+            Back
+          </button>
+          <span class="mwp-badge">JobOS pilot</span>
+        </div>
+        <h1 class="sub-title">Customize</h1>
+        <p class="sub-lede">What WorkPal knows how to do, and what it remembers about your business.</p>
+
+        <section class="sub-section" aria-label="Skills">
+          <h2 class="mwp-section-title">
+            <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M21 4h-7"/><path d="M10 4H3"/><path d="M21 12h-9"/><path d="M8 12H3"/><path d="M21 20h-5"/><path d="M12 20H3"/><path d="M14 2v4"/><path d="M8 10v4"/><path d="M16 18v4"/></svg>
+            Skills
+          </h2>
+          <p class="home-note">The core skills are part of the foundation and always on. The rest are yours to switch.</p>
+          <div class="skill-grid">
+            <article class="skill-card">
+              <div class="skill-card__head">
+                <span class="skill-card__name">Daily operations</span>
+                <span class="mwp-badge skill-included">Included</span>
+              </div>
+              <p class="skill-card__desc">Your brief, your tasks, and your deadlines, kept in one list &mdash; and nothing expires quietly.</p>
+            </article>
+            <article class="skill-card">
+              <div class="skill-card__head">
+                <span class="skill-card__name">Email</span>
+                <span class="mwp-badge skill-included">Included</span>
+              </div>
+              <p class="skill-card__desc">Every message classified as it lands. Client mail that waits too long comes back to you with a draft reply.</p>
+            </article>
+            <article class="skill-card">
+              <div class="skill-card__head">
+                <span class="skill-card__name">Calendar and meetings</span>
+                <span class="mwp-badge skill-included">Included</span>
+              </div>
+              <p class="skill-card__desc">Your day kept honest: clashes flagged, join links surfaced, and a brief built before every meeting.</p>
+            </article>
+            <article class="skill-card">
+              <div class="skill-card__head">
+                <span class="skill-card__name">Bookkeeping</span>
+                <span class="mwp-badge skill-included">Included</span>
+              </div>
+              <p class="skill-card__desc">Invoices pulled out of email, checked field by field and again for duplicates, then chased with your yes.</p>
+            </article>
+            <article class="skill-card">
+              <div class="skill-card__head">
+                <span class="skill-card__name">Documents and signing</span>
+                <span class="mwp-badge skill-included">Included</span>
+              </div>
+              <p class="skill-card__desc">Contracts go out for signature through Documenso, and the signed copy files itself back.</p>
+            </article>
+            <article class="skill-card">
+              <div class="skill-card__head">
+                <span class="skill-card__name">Knowledge base</span>
+                <span class="mwp-badge skill-included">Included</span>
+              </div>
+              <p class="skill-card__desc">Your business facts, kept in plain files WorkPal reads before it writes anything.</p>
+            </article>
+            <article class="skill-card">
+              <div class="skill-card__head">
+                <span class="skill-card__name">Workflows</span>
+                <span class="mwp-badge skill-included">Included</span>
+              </div>
+              <p class="skill-card__desc">The steps you repeat, written down once and run the same way every time.</p>
+            </article>
+            <article class="skill-card">
+              <div class="skill-card__head">
+                <span class="skill-card__name">Clients and pipeline</span>
+                <button class="mwp-switch" type="button" role="switch" aria-checked="true" aria-label="Clients and pipeline" data-switch data-switch-group="skills" data-switch-key="clients-pipeline"><span class="mwp-switch__knob"></span></button>
+              </div>
+              <p class="skill-card__desc">Quiet clients rounded up with a check-in draft, and the open item on every account kept visible.</p>
+            </article>
+            <article class="skill-card">
+              <div class="skill-card__head">
+                <span class="skill-card__name">Research</span>
+                <button class="mwp-switch" type="button" role="switch" aria-checked="true" aria-label="Research" data-switch data-switch-group="skills" data-switch-key="research"><span class="mwp-switch__knob"></span></button>
+              </div>
+              <p class="skill-card__desc">Questions answered from sources WorkPal can show you, not from thin air.</p>
+            </article>
+            <article class="skill-card">
+              <div class="skill-card__head">
+                <span class="skill-card__name">Prospecting</span>
+                <button class="mwp-switch" type="button" role="switch" aria-checked="false" aria-label="Prospecting" data-switch data-switch-group="skills" data-switch-key="prospecting"><span class="mwp-switch__knob"></span></button>
+              </div>
+              <p class="skill-card__desc">Companies like your best clients, watched for a reason to buy now. Runs inside a budget you approve first.</p>
+            </article>
+            <article class="skill-card">
+              <div class="skill-card__head">
+                <span class="skill-card__name">SEO and content</span>
+                <button class="mwp-switch" type="button" role="switch" aria-checked="false" aria-label="SEO and content" data-switch data-switch-group="skills" data-switch-key="seo-content"><span class="mwp-switch__knob"></span></button>
+              </div>
+              <p class="skill-card__desc">Your site audited page by page, and content drafted from the findings. Research runs inside a budget you approve.</p>
+            </article>
+            <article class="skill-card">
+              <div class="skill-card__head">
+                <span class="skill-card__name">Market watch</span>
+                <button class="mwp-switch" type="button" role="switch" aria-checked="true" aria-label="Market watch" data-switch data-switch-group="skills" data-switch-key="market-watch"><span class="mwp-switch__knob"></span></button>
+              </div>
+              <p class="skill-card__desc">Competitor pages checked on a schedule. What changed lands in your brief.</p>
+            </article>
+            <article class="skill-card">
+              <div class="skill-card__head">
+                <span class="skill-card__name">Spend control</span>
+                <button class="mwp-switch" type="button" role="switch" aria-checked="true" aria-label="Spend control" data-switch data-switch-group="skills" data-switch-key="spend-control"><span class="mwp-switch__knob"></span></button>
+              </div>
+              <p class="skill-card__desc">Every paid lookup tracked against the budget you set, and reported in your brief.</p>
+            </article>
+          </div>
+        </section>
+
+        <section class="sub-section" aria-label="Memory">
+          <h2 class="mwp-section-title">
+            <svg class="mwp-icon" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>
+            Memory
+          </h2>
+          <p class="home-note">WorkPal keeps this in plain files you can read any time. Nothing hidden. Edit any of it, and WorkPal reads it from there.</p>
+
+          <div class="memory-block">
+            <label class="memory-label" for="memory-about">About you</label>
+            <p class="memory-hint">Your business name, your name, and what the business does.</p>
+            <textarea class="memory-text" id="memory-about" data-memory="about" rows="3">JobOS Technologies, the pilot business. We build AI and automation tools for small businesses. The owner is Ibrahim, based in Somerset, New Jersey. WorkPal answers the business line, +1 240 231 6158.</textarea>
+          </div>
+
+          <div class="memory-block">
+            <label class="memory-label" for="memory-instructions">Instructions</label>
+            <p class="memory-hint">How WorkPal should write and act, in your words.</p>
+            <textarea class="memory-text" id="memory-instructions" data-memory="instructions" rows="3">Write plainly, in short sentences, the way a person talks. Read every draft back before it goes anywhere. Nothing leaves the business without my yes. When you are unsure, ask. Do not guess.</textarea>
+          </div>
+
+          <div class="memory-block">
+            <label class="memory-label" for="memory-events">Past events</label>
+            <p class="memory-hint">Things WorkPal has learned along the way, so it does not ask twice.</p>
+            <textarea class="memory-text" id="memory-events" data-memory="events" rows="3">Nov 28, 2026: Gmail and Calendar connected, and the first scan ran. 416 unread of 516 messages, two people waiting on a reply, eight emails that never arrived. The follow-up draft to Tsenta is on hold until the owner says go.</textarea>
+          </div>
+
+          <p class="memory-saved" id="memory-saved" role="status"></p>
         </section>
       </div>
     </div>
@@ -2477,6 +3067,188 @@ html:has(.mwp-theme-picker input[value="system"]:checked) {
       });
     });
     if (location.hash === '#apps') openApps();
+  })();
+</script>
+<script>
+  // Inside pass: Routines, Meetings, Customize, and the Connected
+  // Apps search — plus the small state store behind every switch
+  // and memory field in the app.
+  //
+  // The store prefers the widget state bridge (window.hatchWidget,
+  // the same bridge the hosted preview shell provides) and falls
+  // back to localStorage where there is no bridge, so a switch
+  // holds either way. It is deliberately separate from the theme
+  // script below: neither can break the other.
+  (function(){
+    var DEFAULTS = {
+      "routines": {
+            "morning-brief": true,
+            "email-drafting": true,
+            "inbox-tidy": true,
+            "follow-up-bumps": true,
+            "meeting-prep": true,
+            "invoice-chasing": true,
+            "quote-follow-ups": true,
+            "weekly-report": false
+      },
+      "skills": {
+            "clients-pipeline": true,
+            "research": true,
+            "prospecting": false,
+            "seo-content": false,
+            "market-watch": true,
+            "spend-control": true
+      },
+      "meetings": {
+            "notes": false
+      },
+      "memory": {
+            "about": "JobOS Technologies, the pilot business. We build AI and automation tools for small businesses. The owner is Ibrahim, based in Somerset, New Jersey. WorkPal answers the business line, +1 240 231 6158.",
+            "instructions": "Write plainly, in short sentences, the way a person talks. Read every draft back before it goes anywhere. Nothing leaves the business without my yes. When you are unsure, ask. Do not guess.",
+            "events": "Nov 28, 2026: Gmail and Calendar connected, and the first scan ran. 416 unread of 516 messages, two people waiting on a reply, eight emails that never arrived. The follow-up draft to Tsenta is on hold until the owner says go."
+      }
+};
+    var LS_KEY = 'mwp-inside-v1';
+    var bridge = (typeof window !== 'undefined' && window.hatchWidget &&
+                  typeof window.hatchWidget.getState === 'function' &&
+                  typeof window.hatchWidget.setState === 'function')
+                 ? window.hatchWidget : null;
+
+    function clone(o){ return JSON.parse(JSON.stringify(o)); }
+    function merge(base, over){
+      var out = clone(base);
+      if (!over || typeof over !== 'object') return out;
+      Object.keys(base).forEach(function(k){
+        if (!(k in over)) return;
+        if (base[k] && typeof base[k] === 'object' && over[k] && typeof over[k] === 'object'){
+          Object.keys(base[k]).forEach(function(kk){ if (kk in over[k]) out[k][kk] = over[k][kk]; });
+        } else {
+          out[k] = over[k];
+        }
+      });
+      return out;
+    }
+
+    var state = clone(DEFAULTS);
+    if (bridge){
+      try { state = merge(DEFAULTS, bridge.getState(clone(DEFAULTS))); } catch (e) {}
+    } else {
+      var raw = null;
+      try { raw = JSON.parse(localStorage.getItem(LS_KEY) || 'null'); } catch (e) {}
+      state = merge(DEFAULTS, raw);
+    }
+    function save(){
+      if (bridge){ try { bridge.setState(state); } catch (e) {} }
+      try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch (e) {}
+    }
+
+    // ---- Switches (routines, meeting notes, skills) ----
+    function syncMeetingState(on){
+      var t = document.getElementById('meeting-notes-state');
+      if (t) t.textContent = on
+        ? 'On \u2014 WorkPal will join your calls and take notes.'
+        : 'Off \u2014 WorkPal stays out of your meetings.';
+    }
+    function applySwitch(el){
+      var group = el.getAttribute('data-switch-group');
+      var key = el.getAttribute('data-switch-key');
+      var on = !!(state[group] && state[group][key]);
+      el.setAttribute('aria-checked', on ? 'true' : 'false');
+      if (group === 'meetings' && key === 'notes') syncMeetingState(on);
+    }
+    document.querySelectorAll('[data-switch]').forEach(function(el){
+      applySwitch(el);
+      el.addEventListener('click', function(){
+        var group = el.getAttribute('data-switch-group');
+        var key = el.getAttribute('data-switch-key');
+        if (!state[group]) state[group] = {};
+        state[group][key] = !(state[group] && state[group][key]);
+        applySwitch(el);
+        save();
+      });
+    });
+
+    // ---- Memory fields ----
+    document.querySelectorAll('[data-memory]').forEach(function(f){
+      var key = f.getAttribute('data-memory');
+      if (state.memory && typeof state.memory[key] === 'string') f.value = state.memory[key];
+      f.addEventListener('input', function(){
+        if (!state.memory) state.memory = {};
+        state.memory[key] = f.value;
+        save();
+        var s = document.getElementById('memory-saved');
+        if (s) s.textContent = 'Saved \u2014 WorkPal reads it from here.';
+      });
+    });
+
+    // A newer state arriving from the bridge (another surface, a
+    // replay) repaints switches and any memory field not being edited.
+    window.addEventListener('hatch-widget-state', function(e){
+      if (!e || !e.detail || !e.detail.state) return;
+      state = merge(DEFAULTS, e.detail.state);
+      document.querySelectorAll('[data-switch]').forEach(applySwitch);
+      document.querySelectorAll('[data-memory]').forEach(function(f){
+        if (document.activeElement === f) return;
+        var key = f.getAttribute('data-memory');
+        if (state.memory && typeof state.memory[key] === 'string') f.value = state.memory[key];
+      });
+    });
+
+    // ---- View navigation: Routines / Meetings / Customize ----
+    function setTabs(view){
+      document.querySelectorAll('.tab[data-set-view]').forEach(function(t){
+        t.classList.toggle('active', t.dataset.setView === view);
+      });
+    }
+    function openView(name){
+      document.body.dataset.view = name;
+      try { history.replaceState(null, '', '#' + name); } catch (e) {}
+      window.scrollTo(0, 0);
+    }
+    function closeView(){
+      document.body.dataset.view = 'home';
+      setTabs('home');
+      try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+      window.scrollTo(0, 0);
+    }
+    [['routines', 'data-open-routines'], ['meetings', 'data-open-meetings'], ['customize', 'data-open-customize']].forEach(function(pair){
+      document.querySelectorAll('[' + pair[1] + ']').forEach(function(b){
+        b.addEventListener('click', function(e){
+          e.preventDefault();
+          openView(pair[0]);
+        });
+      });
+    });
+    document.querySelectorAll('[data-close-view]').forEach(function(b){
+      b.addEventListener('click', closeView);
+    });
+    if (location.hash === '#routines') openView('routines');
+    if (location.hash === '#meetings') openView('meetings');
+    if (location.hash === '#customize') openView('customize');
+
+    // ---- Connected Apps: search filter + honest connect notes ----
+    var search = document.getElementById('apps-search');
+    var tiles = Array.prototype.slice.call(document.querySelectorAll('[data-app-tile]'));
+    var noMatch = document.getElementById('apps-no-match');
+    if (search){
+      search.addEventListener('input', function(){
+        var q = search.value.trim().toLowerCase();
+        var shown = 0;
+        tiles.forEach(function(t){
+          var hit = !q || (t.getAttribute('data-name') || '').indexOf(q) >= 0;
+          t.hidden = !hit;
+          if (hit) shown++;
+        });
+        if (noMatch) noMatch.hidden = shown > 0;
+      });
+    }
+    var note = document.getElementById('apps-demo-note');
+    document.querySelectorAll('[data-apps-connect]').forEach(function(b){
+      b.addEventListener('click', function(){
+        if (note) note.textContent = 'Demo \u2014 ' + b.getAttribute('data-apps-connect') +
+          ' connects through the hub at your sign-in sitting, under the My Work Pal name. Nothing was connected.';
+      });
+    });
   })();
 </script>
 <script>
