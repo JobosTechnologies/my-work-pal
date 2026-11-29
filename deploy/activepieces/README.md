@@ -26,7 +26,7 @@ docker run -d --name mwp-activepieces-pilot \
   -e AP_DB_TYPE=PGLITE \
   -e AP_REDIS_TYPE=MEMORY \
   -e AP_FRONTEND_URL=https://pieces.<our-domain> \
-  -e AP_ENCRYPTION_KEY=<64 hex chars> \
+  -e AP_ENCRYPTION_KEY=<32 hex chars> \
   -e AP_JWT_SECRET=<64 hex chars> \
   activepieces/activepieces:latest
 ./health-check.sh https://pieces.<our-domain>
@@ -56,7 +56,7 @@ Railway cannot run this compose file as-is; mirror it as three
 services in the project: (1) the `activepieces/activepieces` image with
 the env vars from `.env.example` plus `AP_DB_TYPE=POSTGRES`,
 `AP_POSTGRES_*` pointing at (2) a Railway PostgreSQL service, and
-`AP_REDIS_TYPE=REDIS` with `AP_REDIS_HOST` pointing at (3) a Railway
+`AP_REDIS_TYPE=STANDALONE` with `AP_REDIS_HOST` pointing at (3) a Railway
 Redis service. Set `AP_FRONTEND_URL` to the service's public domain.
 Creating services needs the workspace owner's Railway login — that is
 the one step that cannot be done from the build sandbox.
@@ -79,3 +79,29 @@ see the stand-up log in `docs/activepieces-integration.md`. The
 remaining step for a public instance is a host with Docker and ~2 GB
 free RAM (or the Railway services above, which need Ibrahim's Railway
 login).
+
+## Live deployment notes (verified 2026-11-28)
+
+The hub is LIVE on Railway (project "my-work-pal", service "connector-hub"):
+https://connector-hub-production.up.railway.app — Postgres + Redis are
+Railway built-in services, wired by reference variables. The operator
+admin account has been created by the owner (hub flags report
+USER_CREATED: true). Corrections proven against the live instance,
+superseding the package defaults above:
+
+- AP_REDIS_TYPE must be STANDALONE (the latest image rejects REDIS;
+  valid values are SENTINEL / MEMORY / STANDALONE).
+- AP_ENCRYPTION_KEY must be a 32-character hex string (64 is refused).
+  AP_JWT_SECRET stays 64 hex.
+- AP_REDIS_PASSWORD is required: Railway Redis demands auth, and the
+  app fails with NOAUTH without it.
+- The generated Railway domain needs its target port set to 80 before
+  the app page loads.
+- Both instance secrets were generated with Railway's secret()
+  function; no secret values are recorded in this repo.
+
+Next steps inside the hub (owner's signed-in admin session): create
+the per-owner pilot project (JobOS), issue its MCP token into the
+owner config by env reference (MWP_ACTIVEPIECES_MCP_TOKEN), and
+register the JobOS Labs platform OAuth apps (Google first) so owner
+consent screens say My Work Pal.
