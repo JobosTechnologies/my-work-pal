@@ -1277,8 +1277,25 @@ body[data-view="customize"] .customview { display: block; }
 .brand-grid.app-card-grid { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
 .app-card--connected { flex-direction: column; align-items: stretch; gap: var(--space-2); }
 .app-card__head { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
-.app-card__head .app-card__name { flex: 1; min-width: 0; }
+.app-card__head .app-card__titles { flex: 1; min-width: 0; }
 .app-card__head .app-status { padding-top: 0; }
+/* Gemini card anatomy (approved Nov 28): every shelf card stacks a
+   head row (icon tile, bold title with a muted scope line under it,
+   status pill at the right), the plain description at full width,
+   and a bottom row whose left side states the app's guardrail in
+   amber — the one amber element on the card, because the guardrail
+   is the approval rule — with the Connect pill at the right on
+   available apps. Shelf cards are columns; the missing-tool card
+   and the channel rows keep their existing shapes. */
+.app-card-grid .app-card { flex-direction: column; align-items: stretch; gap: var(--space-2); }
+.app-card-grid .app-card__name { font: 700 15px/21px var(--font-sans); }
+.app-card__titles { display: block; min-width: 0; }
+.app-card__sub { display: block; margin-top: 1px; font: 400 12px/17px var(--font-sans); color: var(--ink-subtle); }
+.app-card__foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin-top: var(--space-1); }
+.app-card__guard { display: inline-flex; align-items: center; gap: 6px; min-width: 0; font: 600 12px/17px var(--font-sans); color: var(--amber-text); }
+.app-card__guard .mwp-icon { width: 13px; height: 13px; }
+.app-card__connect { flex: none; padding: 6px 14px; border: 1px solid var(--border-strong); border-radius: var(--radius-pill); background: var(--surface-300); color: var(--ink); font: 600 13px/18px var(--font-sans); }
+.app-card:hover .app-card__connect { border-color: var(--ink-subtle); }
 .app-dialog-backdrop { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; padding: var(--space-4); background: rgba(0, 0, 0, .5); }
 .app-dialog-backdrop[hidden] { display: none; }
 .app-dialog { position: relative; width: 100%; max-width: 460px; max-height: calc(100vh - var(--space-8)); overflow-y: auto; padding: var(--space-6); background: var(--surface-200); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); box-shadow: 0 16px 40px rgba(0, 0, 0, .25); }
@@ -2137,26 +2154,44 @@ body[data-view="customize"] .customview { display: block; }
             <article class="app-card app-card--connected" data-app-tile data-app-key="phone" data-name="phone line call calls number" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Phone line details" data-app-connected="Live">
               <div class="app-card__head">
                 <span class="app-card__mark app-card__mark--phone"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg></span>
-                <span class="app-card__name">Phone line</span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Phone line</span>
+                  <span class="app-card__sub">+1 240 231 6158 &middot; your business line</span>
+                </div>
                 <span class="app-status app-status--live"><span class="app-status__dot"></span>Live</span>
               </div>
               <span class="app-card__use">WorkPal answers this number: <span class="apps-phone-num">+1 240 231 6158</span>. Call it any time for the brief, your jobs, and the one thing that needs you.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Live line &middot; answers as WorkPal</span>
+              </div>
             </article>
             <article class="app-card app-card--connected" data-app-tile data-app-key="gmail" data-name="gmail email mail google inbox" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Gmail details" data-app-connected="Connected">
               <div class="app-card__head">
                 <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M2.5 4h3v16h-3z"/><path fill="#34A853" d="M18.5 4h3v16h-3z"/><path fill="#EA4335" d="M2.5 4l9.5 6.8v-2.9L5.5 4z"/><path fill="#FBBC04" d="M21.5 4L12 10.8V7.9L18.5 4z"/></svg></span>
-                <span class="app-card__name">Gmail</span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Gmail</span>
+                  <span class="app-card__sub">Connected for the pilot &middot; jobostech@gmail.com</span>
+                </div>
                 <span class="app-status app-status--live"><span class="app-status__dot"></span>Connected</span>
               </div>
               <span class="app-card__use">Connected for the pilot, jobostech@gmail.com. Your brief, your drafts, and the inbox tidy read from here.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+              </div>
             </article>
             <article class="app-card app-card--connected" data-app-tile data-app-key="gcal" data-name="google calendar schedule meetings day" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Google Calendar details" data-app-connected="Connected">
               <div class="app-card__head">
                 <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="17" rx="2.5" fill="#fff" stroke="#b9c0c7" stroke-width="1.2"/><path fill="#4285F4" d="M3 7.2A2.7 2.7 0 0 1 5.7 4.5h12.6A2.7 2.7 0 0 1 21 7.2V9H3z"/><text x="12" y="18.6" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="8.5" font-weight="700" fill="#4285F4">31</text></svg></span>
-                <span class="app-card__name">Google Calendar</span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Google Calendar</span>
+                  <span class="app-card__sub">Connected for the pilot</span>
+                </div>
                 <span class="app-status app-status--live"><span class="app-status__dot"></span>Connected</span>
               </div>
               <span class="app-card__use">Connected for the pilot. Your morning brief and meeting prep read the day from here.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+              </div>
             </article>
           </div>
         </section>
@@ -2167,12 +2202,19 @@ body[data-view="customize"] .customview { display: block; }
             <h3 class="apps-cat-title">Email &amp; calendar</h3>
             <div class="brand-grid app-card-grid">
             <article class="app-card" data-app-tile data-app-key="outlook" data-name="outlook email mail microsoft" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Outlook details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="2.5" fill="#0F6CBD"/><text x="10" y="16.9" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="11" font-weight="700" fill="#fff">O</text><path fill="#4FB0F5" d="M15.5 8.8l6 3.4-6 3.4z"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Outlook</span>
-                <span class="app-card__use">WorkPal reads your Outlook mail for the brief and drafts replies for your yes.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="2.5" fill="#0F6CBD"/><text x="10" y="16.9" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="11" font-weight="700" fill="#fff">O</text><path fill="#4FB0F5" d="M15.5 8.8l6 3.4-6 3.4z"/></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Outlook</span>
+                  <span class="app-card__sub">Mail and calendar</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal reads your Outlook mail for the brief and drafts replies for your yes.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             </div>
           </div>
@@ -2180,28 +2222,49 @@ body[data-view="customize"] .customview { display: block; }
             <h3 class="apps-cat-title">Clients &amp; CRM</h3>
             <div class="brand-grid app-card-grid">
             <article class="app-card" data-app-tile data-app-key="hubspot" data-name="hubspot crm deals clients pipeline" tabindex="0" role="button" aria-haspopup="dialog" aria-label="HubSpot details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="#FF7A59" stroke-width="1.9"><circle cx="12" cy="13.2" r="5"/><path d="M12 8.2V5M15.8 9.9l2.3-1.6M8.2 9.9 5.9 8.3"/></g><circle cx="12" cy="3.4" r="1.8" fill="#FF7A59"/><circle cx="19.4" cy="7.2" r="1.8" fill="#FF7A59"/><circle cx="4.6" cy="7.2" r="1.8" fill="#FF7A59"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">HubSpot</span>
-                <span class="app-card__use">WorkPal keeps deals moving and drafts the follow-ups.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="#FF7A59" stroke-width="1.9"><circle cx="12" cy="13.2" r="5"/><path d="M12 8.2V5M15.8 9.9l2.3-1.6M8.2 9.9 5.9 8.3"/></g><circle cx="12" cy="3.4" r="1.8" fill="#FF7A59"/><circle cx="19.4" cy="7.2" r="1.8" fill="#FF7A59"/><circle cx="4.6" cy="7.2" r="1.8" fill="#FF7A59"/></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">HubSpot</span>
+                  <span class="app-card__sub">Deals, contacts and companies</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal keeps deals moving and drafts the follow-ups.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             <article class="app-card" data-app-tile data-app-key="salesforce" data-name="salesforce crm records clients" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Salesforce details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#00A1E0" d="M8.9 18.6a4.9 4.9 0 0 1-.8-9.7 6.3 6.3 0 0 1 12.1 1.4 4.4 4.4 0 0 1-.9 8.6H9.6a4.9 4.9 0 0 1-.7-.3z"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Salesforce</span>
-                <span class="app-card__use">WorkPal updates records and drafts follow-ups after calls.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#00A1E0" d="M8.9 18.6a4.9 4.9 0 0 1-.8-9.7 6.3 6.3 0 0 1 12.1 1.4 4.4 4.4 0 0 1-.9 8.6H9.6a4.9 4.9 0 0 1-.7-.3z"/></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Salesforce</span>
+                  <span class="app-card__sub">Leads, accounts and records</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal updates records and drafts follow-ups after calls.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             <article class="app-card" data-app-tile data-app-key="zoho" data-name="zoho crm clients" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Zoho details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3.5" fill="#E42527"/><path fill="#fff" d="M8 8.4h8.2l-5 6.1h5V17H7.8l5.1-6.1H8z"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Zoho</span>
-                <span class="app-card__use">WorkPal keeps your Zoho clients current and drafts follow-ups.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3.5" fill="#E42527"/><path fill="#fff" d="M8 8.4h8.2l-5 6.1h5V17H7.8l5.1-6.1H8z"/></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Zoho</span>
+                  <span class="app-card__sub">Leads, contacts and deals</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal keeps your Zoho clients current and drafts follow-ups.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             </div>
           </div>
@@ -2209,44 +2272,79 @@ body[data-view="customize"] .customview { display: block; }
             <h3 class="apps-cat-title">Docs &amp; files</h3>
             <div class="brand-grid app-card-grid">
             <article class="app-card" data-app-tile data-app-key="gsheets" data-name="google sheets spreadsheets lists numbers" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Google Sheets details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="2.5" width="15" height="19" rx="2" fill="#34A853"/><path stroke="#fff" stroke-width="1.6" d="M4.5 9.2h15M4.5 14.6h15M12 9.2V21"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Google Sheets</span>
-                <span class="app-card__use">WorkPal keeps your lists and trackers updated, and reads the numbers for your reports.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="2.5" width="15" height="19" rx="2" fill="#34A853"/><path stroke="#fff" stroke-width="1.6" d="M4.5 9.2h15M4.5 14.6h15M12 9.2V21"/></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Google Sheets</span>
+                  <span class="app-card__sub">Spreadsheets and lists</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal keeps your lists and trackers updated, and reads the numbers for your reports.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             <article class="app-card" data-app-tile data-app-key="gdocs" data-name="google docs documents writing" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Google Docs details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="2.5" width="15" height="19" rx="2" fill="#4285F4"/><path stroke="#fff" stroke-width="1.7" d="M8 8.5h8M8 12.5h8M8 16.5h5"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Google Docs</span>
-                <span class="app-card__use">WorkPal drafts documents from your notes and files them where they belong.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="2.5" width="15" height="19" rx="2" fill="#4285F4"/><path stroke="#fff" stroke-width="1.7" d="M8 8.5h8M8 12.5h8M8 16.5h5"/></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Google Docs</span>
+                  <span class="app-card__sub">Documents and drafts</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal drafts documents from your notes and files them where they belong.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             <article class="app-card" data-app-tile data-app-key="gdrive" data-name="google drive files storage" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Google Drive details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#34A853" d="M8.6 3.5h3.4L6.4 15.5H2.9z"/><path fill="#FBBC04" d="M12 3.5h3.4l5.7 12h-3.5z"/><path fill="#4285F4" d="M2.9 15.5h18.2l-2.8 5H5.7z"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Google Drive</span>
-                <span class="app-card__use">WorkPal finds your files, files new ones, and pulls what a job needs.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#34A853" d="M8.6 3.5h3.4L6.4 15.5H2.9z"/><path fill="#FBBC04" d="M12 3.5h3.4l5.7 12h-3.5z"/><path fill="#4285F4" d="M2.9 15.5h18.2l-2.8 5H5.7z"/></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Google Drive</span>
+                  <span class="app-card__sub">Files and folders</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal finds your files, files new ones, and pulls what a job needs.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             <article class="app-card" data-app-tile data-app-key="notion" data-name="notion pages notes wiki" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Notion details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="2" fill="#fff" stroke="#111111" stroke-width="1.5"/><text x="12" y="17.8" text-anchor="middle" font-family="Georgia,serif" font-size="12.5" font-weight="700" fill="#111111">N</text></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Notion</span>
-                <span class="app-card__use">WorkPal keeps your pages updated and drafts new ones from your meetings and mail.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="2" fill="#fff" stroke="#111111" stroke-width="1.5"/><text x="12" y="17.8" text-anchor="middle" font-family="Georgia,serif" font-size="12.5" font-weight="700" fill="#111111">N</text></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Notion</span>
+                  <span class="app-card__sub">Pages and notes</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal keeps your pages updated and drafts new ones from your meetings and mail.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             <article class="app-card" data-app-tile data-app-key="dropbox" data-name="dropbox files storage" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Dropbox details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#0061FF" d="M7.6 3.6L12 6.4 8.2 9.7 3.8 6.9zM16.4 3.6l3.8 3.3L16.4 9.7 12 6.4zM8.2 10.7L12 13.4l-4.4 2.9-3.8-3.3zM15.8 10.7l3.8 3.3-4.4 2.9L12 13.4zM12 14.7l3 2-3 2.1-3-2.1z"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Dropbox</span>
-                <span class="app-card__use">WorkPal files signed contracts and pulls the documents a job needs.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#0061FF" d="M7.6 3.6L12 6.4 8.2 9.7 3.8 6.9zM16.4 3.6l3.8 3.3L16.4 9.7 12 6.4zM8.2 10.7L12 13.4l-4.4 2.9-3.8-3.3zM15.8 10.7l3.8 3.3-4.4 2.9L12 13.4zM12 14.7l3 2-3 2.1-3-2.1z"/></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Dropbox</span>
+                  <span class="app-card__sub">File storage and sharing</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal files signed contracts and pulls the documents a job needs.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             </div>
           </div>
@@ -2254,36 +2352,64 @@ body[data-view="customize"] .customview { display: block; }
             <h3 class="apps-cat-title">Messaging</h3>
             <div class="brand-grid app-card-grid">
             <article class="app-card" data-app-tile data-app-key="slack" data-name="slack channels chat mention" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Slack details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.2" y="9.6" width="7.2" height="3.3" rx="1.65" fill="#36C5F0"/><rect x="13.6" y="11.1" width="7.2" height="3.3" rx="1.65" fill="#2EB67D"/><rect x="9.6" y="3.2" width="3.3" height="7.2" rx="1.65" fill="#E01E5A"/><rect x="11.1" y="13.6" width="3.3" height="7.2" rx="1.65" fill="#ECB22E"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Slack</span>
-                <span class="app-card__use">WorkPal answers in your channels and drafts replies from your inbox and calendar.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.2" y="9.6" width="7.2" height="3.3" rx="1.65" fill="#36C5F0"/><rect x="13.6" y="11.1" width="7.2" height="3.3" rx="1.65" fill="#2EB67D"/><rect x="9.6" y="3.2" width="3.3" height="7.2" rx="1.65" fill="#E01E5A"/><rect x="11.1" y="13.6" width="3.3" height="7.2" rx="1.65" fill="#ECB22E"/></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Slack</span>
+                  <span class="app-card__sub">Channels and direct messages</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal answers in your channels and drafts replies from your inbox and calendar.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             <article class="app-card" data-app-tile data-app-key="teams" data-name="microsoft teams channels chat meetings" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Microsoft Teams details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="3.5" width="17" height="17" rx="4" fill="#5059C9"/><circle cx="17.6" cy="7.4" r="2.7" fill="#7B83EB"/><path fill="#fff" d="M6.8 8h9v2.6h-3.1v7h-2.6v-7H6.8z"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Microsoft Teams</span>
-                <span class="app-card__use">WorkPal answers in your Teams channels and takes notes in your Teams meetings.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="3.5" width="17" height="17" rx="4" fill="#5059C9"/><circle cx="17.6" cy="7.4" r="2.7" fill="#7B83EB"/><path fill="#fff" d="M6.8 8h9v2.6h-3.1v7h-2.6v-7H6.8z"/></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Microsoft Teams</span>
+                  <span class="app-card__sub">Team channels and chats</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal answers in your Teams channels and takes notes in your Teams meetings.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             <article class="app-card" data-app-tile data-app-key="whatsapp" data-name="whatsapp messages chat customers" tabindex="0" role="button" aria-haspopup="dialog" aria-label="WhatsApp details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#25D366" d="M12.1 2.2a9.8 9.8 0 0 0-8.4 15.1L2.2 22l4.9-1.4A9.8 9.8 0 1 0 12.1 2.2z"/><path fill="#fff" d="M9.4 7c-.2-.4-.4-.5-.6-.5h-.6c-.2 0-.5.1-.8.4-.2.3-.9.9-.9 2.2s.9 2.5 1.1 2.7c.1.2 1.9 3 4.7 4.1.6.3 1.1.4 1.5.5.6.2 1.2.2 1.6.1.5-.1 1.5-.6 1.7-1.2.2-.6.2-1.1.2-1.2-.1-.1-.2-.2-.5-.3l-1.9-.9c-.3-.1-.5-.2-.7.1l-.8 1a7.6 7.6 0 0 1-3.7-3.2l.9-.9c.2-.2.3-.4.2-.7z"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">WhatsApp</span>
-                <span class="app-card__use">WorkPal answers customer WhatsApp messages and drafts the replies for your yes.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#25D366" d="M12.1 2.2a9.8 9.8 0 0 0-8.4 15.1L2.2 22l4.9-1.4A9.8 9.8 0 1 0 12.1 2.2z"/><path fill="#fff" d="M9.4 7c-.2-.4-.4-.5-.6-.5h-.6c-.2 0-.5.1-.8.4-.2.3-.9.9-.9 2.2s.9 2.5 1.1 2.7c.1.2 1.9 3 4.7 4.1.6.3 1.1.4 1.5.5.6.2 1.2.2 1.6.1.5-.1 1.5-.6 1.7-1.2.2-.6.2-1.1.2-1.2-.1-.1-.2-.2-.5-.3l-1.9-.9c-.3-.1-.5-.2-.7.1l-.8 1a7.6 7.6 0 0 1-3.7-3.2l.9-.9c.2-.2.3-.4.2-.7z"/></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">WhatsApp</span>
+                  <span class="app-card__sub">Customer messages</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal answers customer WhatsApp messages and drafts the replies for your yes.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             <article class="app-card" data-app-tile data-app-key="sms" data-name="sms text messages phone" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Text messages (SMS) details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="3.5" width="19" height="17" rx="4" fill="#5F7161"/><path fill="#fff" d="M6.5 8h11M6.5 11.5h11M6.5 15h6.5" stroke="#fff" stroke-width="1.9" stroke-linecap="round"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Text messages (SMS)</span>
-                <span class="app-card__use">WorkPal texts you the one thing that needs you, and customers can text your number.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="3.5" width="19" height="17" rx="4" fill="#5F7161"/><path fill="#fff" d="M6.5 8h11M6.5 11.5h11M6.5 15h6.5" stroke="#fff" stroke-width="1.9" stroke-linecap="round"/></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Text messages (SMS)</span>
+                  <span class="app-card__sub">Text messages</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal texts you the one thing that needs you, and customers can text your number.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             </div>
           </div>
@@ -2291,52 +2417,94 @@ body[data-view="customize"] .customview { display: block; }
             <h3 class="apps-cat-title">Tasks &amp; projects</h3>
             <div class="brand-grid app-card-grid">
             <article class="app-card" data-app-tile data-app-key="trello" data-name="trello boards cards tasks" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Trello details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3" fill="#0079BF"/><rect x="6.8" y="6.8" width="4" height="10.4" rx="1" fill="#fff"/><rect x="13.2" y="6.8" width="4" height="6.4" rx="1" fill="#fff"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Trello</span>
-                <span class="app-card__use">WorkPal moves cards along as work finishes and flags what is stuck.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3" fill="#0079BF"/><rect x="6.8" y="6.8" width="4" height="10.4" rx="1" fill="#fff"/><rect x="13.2" y="6.8" width="4" height="6.4" rx="1" fill="#fff"/></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Trello</span>
+                  <span class="app-card__sub">Boards, lists and cards</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal moves cards along as work finishes and flags what is stuck.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             <article class="app-card" data-app-tile data-app-key="asana" data-name="asana tasks projects" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Asana details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="6.9" r="3.1" fill="#FB636B"/><circle cx="6.9" cy="15.6" r="3.1" fill="#FB636B"/><circle cx="17.1" cy="15.6" r="3.1" fill="#FB636B"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Asana</span>
-                <span class="app-card__use">WorkPal keeps tasks updated and chases the ones going quiet.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="6.9" r="3.1" fill="#FB636B"/><circle cx="6.9" cy="15.6" r="3.1" fill="#FB636B"/><circle cx="17.1" cy="15.6" r="3.1" fill="#FB636B"/></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Asana</span>
+                  <span class="app-card__sub">Tasks and projects</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal keeps tasks updated and chases the ones going quiet.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             <article class="app-card" data-app-tile data-app-key="monday" data-name="monday boards work" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Monday details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6.4" cy="15.2" r="2.6" fill="#FF3D57"/><rect x="10.2" y="5.8" width="3.4" height="11.5" rx="1.7" transform="rotate(24 11.9 11.5)" fill="#FFCC00"/><rect x="15.8" y="5.8" width="3.4" height="11.5" rx="1.7" transform="rotate(24 17.5 11.5)" fill="#00CA72"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Monday</span>
-                <span class="app-card__use">WorkPal updates your boards and flags the rows that need you.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6.4" cy="15.2" r="2.6" fill="#FF3D57"/><rect x="10.2" y="5.8" width="3.4" height="11.5" rx="1.7" transform="rotate(24 11.9 11.5)" fill="#FFCC00"/><rect x="15.8" y="5.8" width="3.4" height="11.5" rx="1.7" transform="rotate(24 17.5 11.5)" fill="#00CA72"/></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Monday</span>
+                  <span class="app-card__sub">Boards and items</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal updates your boards and flags the rows that need you.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             <article class="app-card" data-app-tile data-app-key="clickup" data-name="clickup tasks lists" tabindex="0" role="button" aria-haspopup="dialog" aria-label="ClickUp details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#7B68EE" d="M12 3.8l7.6 8.7h-4.5L12 9.1l-3.1 3.4H4.4z"/><rect x="7" y="15.6" width="10" height="3.4" rx="1.7" fill="#FD71AF"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">ClickUp</span>
-                <span class="app-card__use">WorkPal keeps tasks and lists current, and flags what is overdue.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#7B68EE" d="M12 3.8l7.6 8.7h-4.5L12 9.1l-3.1 3.4H4.4z"/><rect x="7" y="15.6" width="10" height="3.4" rx="1.7" fill="#FD71AF"/></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">ClickUp</span>
+                  <span class="app-card__sub">Tasks and lists</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal keeps tasks and lists current, and flags what is overdue.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             <article class="app-card" data-app-tile data-app-key="todoist" data-name="todoist tasks personal list" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Todoist details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.6" fill="#E44332"/><path stroke="#fff" stroke-width="2.1" stroke-linecap="round" d="M7.6 8.9l6.6 3.5M7.6 13.3l6.6 3.5"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Todoist</span>
-                <span class="app-card__use">WorkPal keeps your personal list in step with your jobs.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.6" fill="#E44332"/><path stroke="#fff" stroke-width="2.1" stroke-linecap="round" d="M7.6 8.9l6.6 3.5M7.6 13.3l6.6 3.5"/></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Todoist</span>
+                  <span class="app-card__sub">Your personal to-do list</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal keeps your personal list in step with your jobs.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             <article class="app-card" data-app-tile data-app-key="airtable" data-name="airtable tables records database" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Airtable details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#F82B60" d="M13.3 4.1L3.5 8l2.9 1.2 9.9-3.9z"/><path fill="#FFBF00" d="M17.6 9.3l-8.2 3.2 2.9 1.2 8.2-3.2z"/><path fill="#2D7FF9" d="M13.3 14.5l-2.9-1.2-1.1 6.1 3-1.2z"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Airtable</span>
-                <span class="app-card__use">WorkPal reads and updates your tables, like client lists and stock.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#F82B60" d="M13.3 4.1L3.5 8l2.9 1.2 9.9-3.9z"/><path fill="#FFBF00" d="M17.6 9.3l-8.2 3.2 2.9 1.2 8.2-3.2z"/><path fill="#2D7FF9" d="M13.3 14.5l-2.9-1.2-1.1 6.1 3-1.2z"/></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Airtable</span>
+                  <span class="app-card__sub">Tables and records</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal reads and updates your tables, like client lists and stock.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             </div>
           </div>
@@ -2344,12 +2512,19 @@ body[data-view="customize"] .customview { display: block; }
             <h3 class="apps-cat-title">Meeting notes</h3>
             <div class="brand-grid app-card-grid">
             <article class="app-card" data-app-tile data-app-key="zoom" data-name="zoom meetings video calls" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Zoom details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="5" width="19" height="14" rx="4" fill="#2D8CFF"/><path fill="#fff" d="M7 9.2A1.8 1.8 0 0 1 8.8 7.4h4A1.8 1.8 0 0 1 14.6 9.2v5.6a1.8 1.8 0 0 1-1.8 1.8h-4A1.8 1.8 0 0 1 7 14.8z"/><path fill="#fff" d="M15.9 10.9l3.9-2.3v6.8l-3.9-2.3z"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Zoom</span>
-                <span class="app-card__use">WorkPal joins your Zoom meetings as a named guest and takes the notes.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="5" width="19" height="14" rx="4" fill="#2D8CFF"/><path fill="#fff" d="M7 9.2A1.8 1.8 0 0 1 8.8 7.4h4A1.8 1.8 0 0 1 14.6 9.2v5.6a1.8 1.8 0 0 1-1.8 1.8h-4A1.8 1.8 0 0 1 7 14.8z"/><path fill="#fff" d="M15.9 10.9l3.9-2.3v6.8l-3.9-2.3z"/></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Zoom</span>
+                  <span class="app-card__sub">Video meetings</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal joins your Zoom meetings as a named guest and takes the notes.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             </div>
           </div>
@@ -2357,36 +2532,64 @@ body[data-view="customize"] .customview { display: block; }
             <h3 class="apps-cat-title">Finance</h3>
             <div class="brand-grid app-card-grid">
             <article class="app-card" data-app-tile data-app-key="quickbooks" data-name="quickbooks invoices books accounting payments" tabindex="0" role="button" aria-haspopup="dialog" aria-label="QuickBooks details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5" fill="#2CA01C"/><text x="12" y="16.2" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="8.5" font-weight="700" fill="#fff">qb</text></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">QuickBooks</span>
-                <span class="app-card__use">WorkPal watches for unpaid invoices and drafts the chase.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5" fill="#2CA01C"/><text x="12" y="16.2" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="8.5" font-weight="700" fill="#fff">qb</text></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">QuickBooks</span>
+                  <span class="app-card__sub">Books, invoices and bills</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal watches for unpaid invoices and drafts the chase.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             <article class="app-card" data-app-tile data-app-key="stripe" data-name="stripe payments cards charges" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Stripe details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="4" fill="#635BFF"/><text x="12" y="16.9" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="12" font-weight="700" fill="#fff">S</text></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Stripe</span>
-                <span class="app-card__use">WorkPal watches payments come in and flags the ones that fail.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="4" fill="#635BFF"/><text x="12" y="16.9" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="12" font-weight="700" fill="#fff">S</text></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Stripe</span>
+                  <span class="app-card__sub">Payments and payouts</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal watches payments come in and flags the ones that fail.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Read only &middot; WorkPal never changes this</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             <article class="app-card" data-app-tile data-app-key="xero" data-name="xero invoices books accounting" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Xero details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.6" fill="#13B5EA"/><text x="12" y="15.3" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="6.8" font-weight="700" fill="#fff">xero</text></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Xero</span>
-                <span class="app-card__use">WorkPal watches unpaid invoices in Xero and drafts the chase.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.6" fill="#13B5EA"/><text x="12" y="15.3" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="6.8" font-weight="700" fill="#fff">xero</text></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Xero</span>
+                  <span class="app-card__sub">Books and invoicing</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal watches unpaid invoices in Xero and drafts the chase.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             <article class="app-card" data-app-tile data-app-key="shopify" data-name="shopify orders shop store customers" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Shopify details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#95BF47" d="M8.1 7.6C8.1 5 9.9 3 12 3s3.9 2 3.9 4.6h3.3l1 13.4H3.8l1-13.4z"/><path fill="#5E8E3E" d="M12 4.6c-1.2 0-2.2 1.3-2.2 3H8.1C8.1 5 9.9 3 12 3s3.9 2 3.9 4.6h-1.7c0-1.7-1-3-2.2-3z"/><text x="12" y="16.6" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="8" font-weight="700" fill="#fff">S</text></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Shopify</span>
-                <span class="app-card__use">WorkPal watches orders and flags customers waiting on a reply.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#95BF47" d="M8.1 7.6C8.1 5 9.9 3 12 3s3.9 2 3.9 4.6h3.3l1 13.4H3.8l1-13.4z"/><path fill="#5E8E3E" d="M12 4.6c-1.2 0-2.2 1.3-2.2 3H8.1C8.1 5 9.9 3 12 3s3.9 2 3.9 4.6h-1.7c0-1.7-1-3-2.2-3z"/><text x="12" y="16.6" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="8" font-weight="700" fill="#fff">S</text></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Shopify</span>
+                  <span class="app-card__sub">Orders, products and customers</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal watches orders and flags customers waiting on a reply.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             </div>
           </div>
@@ -2394,60 +2597,109 @@ body[data-view="customize"] .customview { display: block; }
             <h3 class="apps-cat-title">Marketing &amp; social</h3>
             <div class="brand-grid app-card-grid">
             <article class="app-card" data-app-tile data-app-key="facebook" data-name="facebook page posts messages comments" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Facebook details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.6" fill="#1877F2"/><text x="12.9" y="17.8" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="13.5" font-weight="700" fill="#fff">f</text></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Facebook</span>
-                <span class="app-card__use">WorkPal drafts replies to your page messages and comments for your yes.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.6" fill="#1877F2"/><text x="12.9" y="17.8" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="13.5" font-weight="700" fill="#fff">f</text></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Facebook</span>
+                  <span class="app-card__sub">Page posts and messages</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal drafts replies to your page messages and comments for your yes.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             <article class="app-card" data-app-tile data-app-key="instagram" data-name="instagram posts messages comments" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Instagram details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="igGrad" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#FEDA75"/><stop offset=".5" stop-color="#D62976"/><stop offset="1" stop-color="#4F5BD5"/></linearGradient></defs><rect x="3" y="3" width="18" height="18" rx="5.2" fill="url(#igGrad)"/><circle cx="12" cy="12" r="4.1" fill="none" stroke="#fff" stroke-width="1.8"/><circle cx="17.1" cy="6.9" r="1.25" fill="#fff"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Instagram</span>
-                <span class="app-card__use">WorkPal drafts replies to your Instagram messages and comments for your yes.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="igGrad" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#FEDA75"/><stop offset=".5" stop-color="#D62976"/><stop offset="1" stop-color="#4F5BD5"/></linearGradient></defs><rect x="3" y="3" width="18" height="18" rx="5.2" fill="url(#igGrad)"/><circle cx="12" cy="12" r="4.1" fill="none" stroke="#fff" stroke-width="1.8"/><circle cx="17.1" cy="6.9" r="1.25" fill="#fff"/></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Instagram</span>
+                  <span class="app-card__sub">Posts, messages and comments</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal drafts replies to your Instagram messages and comments for your yes.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             <article class="app-card" data-app-tile data-app-key="linkedin" data-name="linkedin posts professional network" tabindex="0" role="button" aria-haspopup="dialog" aria-label="LinkedIn details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="2.5" width="19" height="19" rx="3" fill="#0A66C2"/><text x="12" y="16.9" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="10.5" font-weight="700" fill="#fff">in</text></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">LinkedIn</span>
-                <span class="app-card__use">WorkPal drafts posts and replies from your work, and waits for your yes.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="2.5" width="19" height="19" rx="3" fill="#0A66C2"/><text x="12" y="16.9" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="10.5" font-weight="700" fill="#fff">in</text></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">LinkedIn</span>
+                  <span class="app-card__sub">Profile and posts</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal drafts posts and replies from your work, and waits for your yes.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             <article class="app-card" data-app-tile data-app-key="youtube" data-name="youtube videos comments channel" tabindex="0" role="button" aria-haspopup="dialog" aria-label="YouTube details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5.5" width="20" height="13" rx="3.5" fill="#FF0000"/><path fill="#fff" d="M10.2 9.3l4.8 2.7-4.8 2.7z"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">YouTube</span>
-                <span class="app-card__use">WorkPal drafts replies to comments on your videos for your yes.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5.5" width="20" height="13" rx="3.5" fill="#FF0000"/><path fill="#fff" d="M10.2 9.3l4.8 2.7-4.8 2.7z"/></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">YouTube</span>
+                  <span class="app-card__sub">Videos and comments</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal drafts replies to comments on your videos for your yes.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             <article class="app-card" data-app-tile data-app-key="x" data-name="x twitter posts tweets" tabindex="0" role="button" aria-haspopup="dialog" aria-label="X (Twitter) details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="2.5" width="19" height="19" rx="4" fill="#000000"/><text x="12" y="17" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="12" font-weight="700" fill="#fff">X</text></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">X (Twitter)</span>
-                <span class="app-card__use">WorkPal drafts posts and replies on X for your yes.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="2.5" width="19" height="19" rx="4" fill="#000000"/><text x="12" y="17" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="12" font-weight="700" fill="#fff">X</text></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">X (Twitter)</span>
+                  <span class="app-card__sub">Posts and mentions</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal drafts posts and replies on X for your yes.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             <article class="app-card" data-app-tile data-app-key="mailchimp" data-name="mailchimp newsletters email campaigns" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Mailchimp details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="4" fill="#FFE01B"/><text x="12" y="16.9" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="11.5" font-weight="700" fill="#241C15">M</text></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Mailchimp</span>
-                <span class="app-card__use">WorkPal drafts your newsletters from your week's work, for your yes.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="4" fill="#FFE01B"/><text x="12" y="16.9" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="11.5" font-weight="700" fill="#241C15">M</text></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Mailchimp</span>
+                  <span class="app-card__sub">Email campaigns and audiences</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal drafts your newsletters from your week's work, for your yes.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             <article class="app-card" data-app-tile data-app-key="wordpress" data-name="wordpress site blog posts website" tabindex="0" role="button" aria-haspopup="dialog" aria-label="WordPress details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.6" fill="#21759B"/><text x="12" y="17.4" text-anchor="middle" font-family="Georgia,serif" font-size="12.5" font-weight="700" fill="#fff">W</text></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">WordPress</span>
-                <span class="app-card__use">WorkPal drafts posts for your site and waits for your yes.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.6" fill="#21759B"/><text x="12" y="17.4" text-anchor="middle" font-family="Georgia,serif" font-size="12.5" font-weight="700" fill="#fff">W</text></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">WordPress</span>
+                  <span class="app-card__sub">Site posts and pages</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal drafts posts for your site and waits for your yes.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             </div>
           </div>
@@ -2455,12 +2707,19 @@ body[data-view="customize"] .customview { display: block; }
             <h3 class="apps-cat-title">Scheduling</h3>
             <div class="brand-grid app-card-grid">
             <article class="app-card" data-app-tile data-app-key="calendly" data-name="calendly bookings appointments scheduling" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Calendly details">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.4" fill="#006BFF"/><path fill="none" stroke="#fff" stroke-width="2.2" d="M17.6 8.1a6.1 6.1 0 1 0 0 7.8"/><path stroke="#fff" stroke-width="2" stroke-linecap="round" d="M12 8.8V12l2.5 1.6"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Calendly</span>
-                <span class="app-card__use">WorkPal reads new bookings into your day and preps each one.</span>
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.4" fill="#006BFF"/><path fill="none" stroke="#fff" stroke-width="2.2" d="M17.6 8.1a6.1 6.1 0 1 0 0 7.8"/><path stroke="#fff" stroke-width="2" stroke-linecap="round" d="M12 8.8V12l2.5 1.6"/></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Calendly</span>
+                  <span class="app-card__sub">Bookings and appointments</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__add" aria-hidden="true">+</span>
+              <span class="app-card__use">WorkPal reads new bookings into your day and preps each one.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Read only &middot; WorkPal never changes this</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
             </article>
             </div>
           </div>
