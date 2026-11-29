@@ -250,6 +250,45 @@ class _FreeAgent:
         return MyWorkPalFreeAgent()
 
 
+def outbound_wait_target(metadata: str | None) -> str | None:
+    """The participant identity an outbound job must wait for, else None.
+
+    ``place_outbound_call`` dispatches the agent with metadata
+    ``{"direction": "outbound", "to": <number>, ...}`` and dials the SIP
+    participant ``sip-<number>`` into the same room. Anything else —
+    inbound dispatches, hand-made dispatches, malformed metadata — means
+    there is nobody to wait for and the agent may speak at once.
+    """
+    if not metadata:
+        return None
+    try:
+        meta = json.loads(metadata)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(meta, dict) or meta.get("direction") != "outbound":
+        return None
+    to = meta.get("to")
+    if not to:
+        return None
+    return f"sip-{to}"
+
+
+async def _await_callee(ctx: Any) -> None:
+    """On an outbound job, wait until the person called has joined.
+
+    The dial path dispatches the agent first and dials second, so without
+    this wait the agent starts the session and speaks its greeting into
+    an empty room; the owner then picks up to silence or misses the
+    opening entirely (build plan, section 2, cause 4). The SIP
+    participant joins the room when the call is answered, so waiting for
+    it is waiting for the answer. Inbound jobs return at once: the caller
+    is already in the room when the agent is dispatched to them.
+    """
+    identity = outbound_wait_target(getattr(ctx.job, "metadata", None))
+    if identity is not None:
+        await ctx.wait_for_participant(identity=identity)
+
+
 async def _entrypoint(ctx: Any) -> None:
     from livekit import agents
     from livekit.agents import AgentSession
@@ -273,6 +312,7 @@ async def _entrypoint(ctx: Any) -> None:
         pass  # VAD is an enhancement; the session still runs without it.
     session = AgentSession(**session_kwargs)
     await ctx.connect()
+    await _await_callee(ctx)
     if resolve_conversation_mode() == "free":
         state = FreeCallState(bridge, owner_name=owner_name)
 
@@ -310,7 +350,9 @@ async def _entrypoint(ctx: Any) -> None:
 # ring the owner's phone through the LiveKit SIP API and put this worker's
 # agent ("my-work-pal") in the room, so the call that answers is the same
 # assistant as an inbound call. Nothing here decides *whether* to call;
-# the worker dials only when told.
+# the worker dials only when told. The manual trigger is dial.py
+# (``python -m mwp_voice.dial``); a scheduler driver can call the same
+# place_outbound_call when it consumes a "place" decision.
 # ---------------------------------------------------------------------------
 
 AGENT_NAME = "my-work-pal"
