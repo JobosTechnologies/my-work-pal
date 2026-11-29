@@ -15,6 +15,11 @@ the docs all agree:
   walks the call) or ``free`` (a real LLM converses, with the foundation
   bridge as tools; see free_conversation.py). Unknown values fall back to
   ``scripted``: a typo must never silently change how a live call behaves.
+* ``MWP_OWNER_PIN_HASH`` — the salted hash of the owner's call PIN
+  (WP19, see pin_gate.py). Only the hash is ever configured; the PIN
+  itself is set with ``python -m mwp_voice.pin_gate`` and exists nowhere
+  on disk. Unset means no PIN step: critical approvals proceed on a
+  clear yes alone, with the gap audit-logged.
 * ``MWP_LLM_MODEL`` — the LiveKit Inference LLM string used in free mode.
 * Outbound calling (WP7) — ``MWP_OUTBOUND_TRUNK_ID`` (a SIP outbound
   trunk that already exists in the LiveKit project), or the carrier SIP
@@ -94,6 +99,19 @@ def resolve_llm_model(env: Mapping[str, str] | None = None) -> str:
     """The LiveKit Inference LLM model string for free mode."""
     env = os.environ if env is None else env
     return (env.get("MWP_LLM_MODEL") or "").strip() or DEFAULT_LLM_MODEL
+
+
+def resolve_owner_pin_hash(env: Mapping[str, str] | None = None) -> str | None:
+    """The stored hash of the owner's call PIN, or None when unset.
+
+    This is a hash, never the PIN: ``python -m mwp_voice.pin_gate``
+    produces it (see pin_gate.py for the gate it feeds). Empty or
+    whitespace counts as unset — the not-configured path, in which
+    critical approvals proceed on a clear yes with the gap on the
+    audit record.
+    """
+    env = os.environ if env is None else env
+    return (env.get("MWP_OWNER_PIN_HASH") or "").strip() or None
 
 
 # The name the worker gives the outbound trunk it creates in the LiveKit

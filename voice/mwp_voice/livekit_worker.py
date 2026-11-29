@@ -18,7 +18,10 @@ voice/requirements-voice.txt:
   worker code reading the owner's transcribed words
   (free_conversation.py). Either way this module holds the bridge's
   gateway (the human-channel side of the worker); the conversation
-  layer never sees it.
+  layer never sees it. This module also builds the PIN gate
+  (pin_gate.py, WP19) and hands it to both modes: for a critical
+  approval, the gateway is reached only after the owner's spoken PIN
+  verifies — or, with no PIN configured, with that gap audit-logged.
 * Speech is the latency dial: by default the session uses LiveKit's hosted
   inference speech models (fast, for judging call feel); the local setting
   (faster-whisper + Kokoro) attaches behind the same session shape in a
@@ -55,12 +58,14 @@ from typing import Any
 from .conversation import ConversationEngine
 from .foundation_bridge import VoiceBridge
 from .free_conversation import FreeCallState, build_instructions
+from .pin_gate import PinGate
 from .voice_config import (
     OUTBOUND_TRUNK_NAME,
     OutboundConfig,
     resolve_conversation_mode,
     resolve_llm_model,
     resolve_outbound_config,
+    resolve_owner_pin_hash,
     resolve_tts,
 )
 
@@ -297,6 +302,11 @@ async def _entrypoint(ctx: Any) -> None:
     assistant_name = os.environ.get("MWP_ASSISTANT_NAME", "Pal")
     business_name = os.environ.get("MWP_BUSINESS_NAME", "Sample Co")
     owner_name = os.environ.get("MWP_OWNER_NAME", "the owner")
+    # The PIN gate for critical approvals (WP19): built here, on the
+    # worker's human-channel side, with the bridge as its audit road.
+    # With no MWP_OWNER_PIN_HASH configured it is the not-configured
+    # gate: approvals proceed on a clear yes, with the gap audit-logged.
+    pin_gate = PinGate(resolve_owner_pin_hash(), audit=bridge.note_pin_audit)
     session_kwargs: dict[str, Any] = {}
     # Hosted inference speech (the dial's fast setting) when configured.
     if os.environ.get("MWP_STT_MODEL"):
@@ -314,7 +324,7 @@ async def _entrypoint(ctx: Any) -> None:
     await ctx.connect()
     await _await_callee(ctx)
     if resolve_conversation_mode() == "free":
-        state = FreeCallState(bridge, owner_name=owner_name)
+        state = FreeCallState(bridge, owner_name=owner_name, pin_gate=pin_gate)
 
         def _on_owner_words(event: Any) -> None:
             # The one road from speech to the gateway in free mode: the
@@ -337,6 +347,7 @@ async def _entrypoint(ctx: Any) -> None:
             assistant_name=assistant_name,
             business_name=business_name,
             owner_name=owner_name,
+            pin_gate=pin_gate,
         )
         agent = _EngineAgent.build(bridge, engine)
     await session.start(agent, room=ctx.room)

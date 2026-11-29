@@ -21,7 +21,8 @@ provisioned yet; see "What remains for real telephony" below.
 | `mwp_voice/scheduler.py` | Outbound logic on the foundation's cron store: owner-set morning call time, quiet hours (held and logged, wake-up exception), the 10/30-minute retry pattern, the urgent-call daily limit, bad-time notes. Every decision is logged. It decides; it does not dial. |
 | `mwp_voice/livekit_worker.py` | The LiveKit Agents worker (written against livekit-agents 1.9): session, barge-in, and speech around the same engine the mock suite proves. |
 | `mwp_voice/free_conversation.py` | Free conversation mode: a real LLM talks, with the bridge as tools. Approval still reaches the gateway only through worker code classifying the owner's transcribed words — never through a tool. |
-| `mwp_voice/voice_config.py` | The settings, resolved in one place: `MWP_TTS_MODEL` / `MWP_TTS_VOICE` (which hosted voice speaks), `MWP_CONVERSATION_MODE` (`scripted` / `free`), `MWP_LLM_MODEL`. |
+| `mwp_voice/pin_gate.py` | The call PIN gate (WP19): for a critical approval (foundation risk `high`), a clear yes must be followed by the owner's spoken PIN before the decision reaches the gateway. Holds only a salted hash; three failed attempts hold the item, audit-logged. |
+| `mwp_voice/voice_config.py` | The settings, resolved in one place: `MWP_TTS_MODEL` / `MWP_TTS_VOICE` (which hosted voice speaks), `MWP_CONVERSATION_MODE` (`scripted` / `free`), `MWP_LLM_MODEL`, `MWP_OWNER_PIN_HASH`. |
 | `mwp_voice/demo_call.py` | Two scripted calls, printed with checks: the full loop, and stop-the-task. |
 | `mwp_voice/local_speech_check.py` | Exercises the local speech setting once: Kokoro speaks a line, faster-whisper transcribes it back, timings printed. |
 
@@ -42,6 +43,39 @@ shape exactly:
    creates nothing; "stop the task" kills a pending item so it can never
    run later; an unclear reply is asked again, then held open — never
    guessed into an approval.
+
+## The call PIN for critical approvals (WP19)
+
+One more proof sits inside that separation for the items that matter
+most. A **critical** approval — foundation risk level `high`, the
+actions whose execution sends something outside the business or changes
+external state (sending email is the pilot case) — needs the owner's
+call PIN as well as the clear yes, in both conversation modes:
+
+1. The owner says yes to the read-back, as always.
+2. The assistant asks for the PIN. The owner says the digits (figures
+   or number words; "oh" works for zero).
+3. Only when the PIN verifies does the decision reach the gateway.
+   Three failed attempts hold the approval instead: the item stays in
+   the queue, unsent, and the hold is in the audit log. A clear no at
+   the PIN step declines the item, same as a no at the decision step.
+
+The PIN is a spoken shared secret, not a signature: the gateway still
+signs, the engine still cannot approve, and the gate can only delay or
+hold a decision, never create one.
+
+**Setting a PIN.** Run `python -m mwp_voice.pin_gate` (with
+`PYTHONPATH=voice`): it prompts without echo, twice, and prints one
+line, `MWP_OWNER_PIN_HASH=<salted hash>`, for the worker's environment.
+Only the salted hash (PBKDF2-HMAC-SHA256) is ever stored. The PIN
+itself is never stored, logged, or printed — not even a wrong guess is
+written down; the audit records carry attempt counts and outcomes only
+(`pin_requested`, `pin_verified`, `pin_failed`, `pin_hold`).
+
+**No PIN set.** The pilot is not blocked: critical approvals proceed on
+the clear yes alone, and the audit log records `pin_not_configured` for
+each one, so the gap is visible rather than silent. Set a PIN before
+any real owner's money or mail depends on a call.
 
 ## Conversation modes and the speaking voice
 
@@ -74,7 +108,7 @@ PYTHONPATH=voice .venv/bin/python -m mwp_voice.demo_call
 PYTHONPATH=voice .venv/bin/python -m pytest tests/test_voice_bridge.py \
     tests/test_voice_conversation.py tests/test_voice_scheduler.py \
     tests/test_voice_speech.py tests/test_voice_livekit.py \
-    tests/test_voice_free_mode.py
+    tests/test_voice_free_mode.py tests/test_voice_pin.py
 ```
 
 `tests/test_voice_livekit.py` additionally drives the engine through a real

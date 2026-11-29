@@ -18,6 +18,13 @@ Hard rules, from the Phase 1 plan (WP3 and WP4):
   different question is not a yes: the engine asks again, and after two
   unclear replies it leaves the item open in the queue and moves on. Nothing
   is ever approved from a guess.
+* A critical item (foundation risk ``high``: it sends or changes something
+  outside the business) needs one more proof when the owner has set a call
+  PIN: after the clear yes, the engine asks for the PIN and the decision
+  event is emitted only when the PIN gate verifies it. Three failed
+  attempts hold the item open, unsent, on the record. With no PIN set, the
+  yes alone proceeds and the gate puts that on the audit record. The gate
+  is not the gateway: verifying a PIN signs nothing (see pin_gate.py).
 * "Say that again" repeats the last thing said: same words, shorter
   sentences, nothing added or changed.
 * "The other one" offers the other waiting item and starts its read-back
@@ -33,6 +40,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .foundation_bridge import SpokenPreview, VoiceBridge
+from .pin_gate import PinGate, is_critical_risk
 
 # -- spoken decision vocabulary -------------------------------------------
 # Deliberately small. A decision phrase must be the whole utterance or
@@ -150,18 +158,25 @@ class ConversationEngine:
         assistant_name: str = "Pal",
         business_name: str = "the business",
         owner_name: str = "the owner",
+        pin_gate: PinGate | None = None,
     ) -> None:
         self._bridge = bridge
         self.assistant_name = assistant_name
         self.business_name = business_name
         self.owner_name = owner_name
-        self.state = "new"  # new -> await_owner_confirm | brief -> queue -> await_decision -> done
+        # The PIN gate, when the call's owner channel supplies one. It
+        # can only delay or hold a decision event; it holds no approval
+        # power either (test_engine_holds_no_approval_power still holds:
+        # there is no gateway or signer here).
+        self._pin_gate = pin_gate
+        self.state = "new"  # new -> await_owner_confirm | brief -> queue -> await_decision -> await_pin -> done
         self.transcript: list[tuple[str, str]] = []
         self.pending_say: list[str] = []
         self._last_say: list[str] = []
         self._items: list[SpokenPreview] = []
         self._index = 0
         self._decision_attempts = 0
+        self._pin_action_id: str | None = None
         self._unknown_streak = 0
         self._last_executed: SpokenPreview | None = None
         self._ended = False
@@ -216,6 +231,8 @@ class ConversationEngine:
             return self._emit(self._handle_owner_confirm(text, result))
         if self.state == "await_decision":
             return self._emit(self._handle_decision(text, result))
+        if self.state == "await_pin":
+            return self._emit(self._handle_pin(text, result))
         if (
             self.state == "done"
             and self._last_executed is not None
@@ -304,18 +321,28 @@ class ConversationEngine:
         if decision == "clear_yes":
             self._decision_attempts = 0
             self._unknown_streak = 0
-            result.say = ["Thank you. Recording your approval now."]
-            result.events.append(
-                Event(
-                    "decision_made",
-                    {
-                        "action_id": item.action_id,
-                        "decision": "clear_yes",
-                        "approver": self.owner_name,
-                    },
-                )
-            )
-            return result
+            if self._pin_gate is not None and is_critical_risk(item.risk_level):
+                if self._pin_gate.configured:
+                    # Critical, and the owner set a PIN: the yes opens
+                    # the PIN step; the decision event waits for it.
+                    self._pin_gate.begin(item.action_id)
+                    self._pin_action_id = item.action_id
+                    self.state = "await_pin"
+                    result.say = [
+                        "Thank you. This one reaches outside the business, "
+                        "so I need your PIN before it goes out. "
+                        "Please say your PIN digits."
+                    ]
+                    result.events.append(
+                        Event("pin_requested", {"action_id": item.action_id})
+                    )
+                    return result
+                # No PIN set: the yes proceeds on its own, and the gate
+                # puts that on the audit record rather than letting the
+                # gap pass silently.
+                self._pin_gate.record_unconfigured_critical(item.action_id)
+                return self._emit_yes(result, item, pin="not_configured")
+            return self._emit_yes(result, item)
         if decision == "clear_no":
             self._decision_attempts = 0
             result.say = [
@@ -347,6 +374,108 @@ class ConversationEngine:
             "I want to be sure I heard you right. That was not a clear yes "
             "or no. " + item.readback() + " Say yes to approve, or no to leave it."
         ]
+        return result
+
+    def _emit_yes(
+        self,
+        result: TurnResult,
+        item: SpokenPreview,
+        *,
+        say: str = "Thank you. Recording your approval now.",
+        pin: str | None = None,
+    ) -> TurnResult:
+        """The clear-yes decision event: the engine's only approval-shaped act.
+
+        It is still only an event. The driver hands it to the gateway,
+        which signs or refuses; nothing in this layer approves anything.
+        ``pin`` records how the PIN gate figured in this decision
+        ("verified", or "not_configured" when a critical item proceeded
+        on the yes alone) for the driver's record.
+        """
+        result.say = [say]
+        data: dict[str, Any] = {
+            "action_id": item.action_id,
+            "decision": "clear_yes",
+            "approver": self.owner_name,
+        }
+        if pin is not None:
+            data["pin"] = pin
+        result.events.append(Event("decision_made", data))
+        return result
+
+    def _handle_pin(self, text: str, result: TurnResult) -> TurnResult:
+        """The PIN step for a critical item whose owner already said yes.
+
+        The yes is on the record; what is decided here is only whether
+        the decision event may be emitted. A correct PIN emits it. A
+        clear no declines the item, exactly as a no at the decision step
+        does. Anything else is one failed attempt; three hold the item
+        open in the queue, unsent, with the hold audit-logged by the
+        gate.
+        """
+        item = self._current()
+        gate = self._pin_gate
+        if (
+            item is None
+            or gate is None
+            or item.action_id != self._pin_action_id
+            or self._bridge.action_state(item.action_id) != "requested"
+        ):
+            # The ground moved (the item was stopped, or the owner
+            # switched items): the PIN wait is over, so judge the words
+            # as a fresh decision on whatever is current.
+            self._pin_action_id = None
+            self.state = "await_decision" if item is not None else "queue"
+            return self._handle_decision(text, result)
+        if classify_decision(text) == "clear_no":
+            self._pin_action_id = None
+            self.state = "await_decision"
+            result.say = ["Understood. That one stays in your queue, unsent."]
+            result.events.append(
+                Event(
+                    "decision_made",
+                    {"action_id": item.action_id, "decision": "clear_no"},
+                )
+            )
+            result.say.extend(self._advance_lines())
+            return result
+        check = gate.check(item.action_id, text)
+        if check.verified:
+            self._pin_action_id = None
+            self.state = "await_decision"
+            return self._emit_yes(
+                result,
+                item,
+                say="PIN confirmed. Recording your approval now.",
+                pin="verified",
+            )
+        if check.held:
+            self._pin_action_id = None
+            result.say = [
+                "That is three attempts that did not match, so I am "
+                "holding this one. It stays in your queue, unsent, and "
+                "the hold is on the record."
+            ]
+            result.events.append(
+                Event(
+                    "held_open",
+                    {"action_id": item.action_id, "reason": "pin_attempts_exceeded"},
+                )
+            )
+            result.say.extend(self._advance_lines())
+            return result
+        tries = "attempt" if check.attempts_left == 1 else "attempts"
+        if check.heard_digits:
+            result.say = [
+                "That PIN did not match. Please say your PIN again. "
+                f"You have {check.attempts_left} {tries} left."
+            ]
+        else:
+            result.say = [
+                "I did not hear PIN digits in that. Please say just "
+                "your PIN digits, one at a time. "
+                f"You have {check.attempts_left} {tries} left."
+            ]
         return result
 
     def _handle_stop(self, result: TurnResult) -> TurnResult:
