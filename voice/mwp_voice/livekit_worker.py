@@ -18,7 +18,10 @@ voice/requirements-voice.txt:
   worker code reading the owner's transcribed words
   (free_conversation.py). Either way this module holds the bridge's
   gateway (the human-channel side of the worker); the conversation
-  layer never sees it.
+  layer never sees it. This module also builds the PIN gate
+  (pin_gate.py, WP19) and hands it to both modes: for a critical
+  approval, the gateway is reached only after the owner's spoken PIN
+  verifies — or, with no PIN configured, with that gap audit-logged.
 * Speech is the latency dial: by default the session uses LiveKit's hosted
   inference speech models (fast, for judging call feel); the local setting
   (faster-whisper + Kokoro) attaches behind the same session shape in a
@@ -27,7 +30,11 @@ voice/requirements-voice.txt:
   resolved from ``MWP_TTS_MODEL`` / ``MWP_TTS_VOICE`` by voice_config.py —
   see docs/voice-options.md. The turn-detection model is LiveKit's own and
   sits under the separate LiveKit Model License, not Apache-2.0 — see
-  voice/README.md.
+  voice/README.md. Turn timing is part of the same dial (WP19): the
+  session's endpointing and interruption values come from
+  voice_config.resolve_turn_timing, tuned shorter than the framework
+  defaults after the live tests found a robotic pause before replies
+  and talking-over when the owner jumped in.
 
 Outbound calling (WP7): the scheduler (scheduler.py) still owns every
 decision — when a call may be placed, quiet hours, retries, the urgent
@@ -55,13 +62,16 @@ from typing import Any
 from .conversation import ConversationEngine
 from .foundation_bridge import VoiceBridge
 from .free_conversation import FreeCallState, build_instructions
+from .pin_gate import PinGate
 from .voice_config import (
     OUTBOUND_TRUNK_NAME,
     OutboundConfig,
     resolve_conversation_mode,
     resolve_llm_model,
     resolve_outbound_config,
+    resolve_owner_pin_hash,
     resolve_tts,
+    resolve_turn_timing,
 )
 
 
@@ -250,6 +260,45 @@ class _FreeAgent:
         return MyWorkPalFreeAgent()
 
 
+def outbound_wait_target(metadata: str | None) -> str | None:
+    """The participant identity an outbound job must wait for, else None.
+
+    ``place_outbound_call`` dispatches the agent with metadata
+    ``{"direction": "outbound", "to": <number>, ...}`` and dials the SIP
+    participant ``sip-<number>`` into the same room. Anything else —
+    inbound dispatches, hand-made dispatches, malformed metadata — means
+    there is nobody to wait for and the agent may speak at once.
+    """
+    if not metadata:
+        return None
+    try:
+        meta = json.loads(metadata)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(meta, dict) or meta.get("direction") != "outbound":
+        return None
+    to = meta.get("to")
+    if not to:
+        return None
+    return f"sip-{to}"
+
+
+async def _await_callee(ctx: Any) -> None:
+    """On an outbound job, wait until the person called has joined.
+
+    The dial path dispatches the agent first and dials second, so without
+    this wait the agent starts the session and speaks its greeting into
+    an empty room; the owner then picks up to silence or misses the
+    opening entirely (build plan, section 2, cause 4). The SIP
+    participant joins the room when the call is answered, so waiting for
+    it is waiting for the answer. Inbound jobs return at once: the caller
+    is already in the room when the agent is dispatched to them.
+    """
+    identity = outbound_wait_target(getattr(ctx.job, "metadata", None))
+    if identity is not None:
+        await ctx.wait_for_participant(identity=identity)
+
+
 async def _entrypoint(ctx: Any) -> None:
     from livekit import agents
     from livekit.agents import AgentSession
@@ -258,7 +307,17 @@ async def _entrypoint(ctx: Any) -> None:
     assistant_name = os.environ.get("MWP_ASSISTANT_NAME", "Pal")
     business_name = os.environ.get("MWP_BUSINESS_NAME", "Sample Co")
     owner_name = os.environ.get("MWP_OWNER_NAME", "the owner")
+    # The PIN gate for critical approvals (WP19): built here, on the
+    # worker's human-channel side, with the bridge as its audit road.
+    # With no MWP_OWNER_PIN_HASH configured it is the not-configured
+    # gate: approvals proceed on a clear yes, with the gap audit-logged.
+    pin_gate = PinGate(resolve_owner_pin_hash(), audit=bridge.note_pin_audit)
     session_kwargs: dict[str, Any] = {}
+    # Turn timing (WP19): how long the session waits before answering,
+    # and how quickly it yields when the owner speaks. The framework
+    # defaults were the robotic pause and the talking-over of the live
+    # tests; the tuned values live in voice_config.resolve_turn_timing.
+    session_kwargs["turn_handling"] = resolve_turn_timing().session_turn_handling()
     # Hosted inference speech (the dial's fast setting) when configured.
     if os.environ.get("MWP_STT_MODEL"):
         session_kwargs["stt"] = os.environ["MWP_STT_MODEL"]
@@ -273,8 +332,9 @@ async def _entrypoint(ctx: Any) -> None:
         pass  # VAD is an enhancement; the session still runs without it.
     session = AgentSession(**session_kwargs)
     await ctx.connect()
+    await _await_callee(ctx)
     if resolve_conversation_mode() == "free":
-        state = FreeCallState(bridge, owner_name=owner_name)
+        state = FreeCallState(bridge, owner_name=owner_name, pin_gate=pin_gate)
 
         def _on_owner_words(event: Any) -> None:
             # The one road from speech to the gateway in free mode: the
@@ -297,6 +357,7 @@ async def _entrypoint(ctx: Any) -> None:
             assistant_name=assistant_name,
             business_name=business_name,
             owner_name=owner_name,
+            pin_gate=pin_gate,
         )
         agent = _EngineAgent.build(bridge, engine)
     await session.start(agent, room=ctx.room)
@@ -310,7 +371,9 @@ async def _entrypoint(ctx: Any) -> None:
 # ring the owner's phone through the LiveKit SIP API and put this worker's
 # agent ("my-work-pal") in the room, so the call that answers is the same
 # assistant as an inbound call. Nothing here decides *whether* to call;
-# the worker dials only when told.
+# the worker dials only when told. The manual trigger is dial.py
+# (``python -m mwp_voice.dial``); a scheduler driver can call the same
+# place_outbound_call when it consumes a "place" decision.
 # ---------------------------------------------------------------------------
 
 AGENT_NAME = "my-work-pal"

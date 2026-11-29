@@ -15,6 +15,20 @@ the docs all agree:
   walks the call) or ``free`` (a real LLM converses, with the foundation
   bridge as tools; see free_conversation.py). Unknown values fall back to
   ``scripted``: a typo must never silently change how a live call behaves.
+* ``MWP_OWNER_PIN_HASH`` — the salted hash of the owner's call PIN
+  (WP19, see pin_gate.py). Only the hash is ever configured; the PIN
+  itself is set with ``python -m mwp_voice.pin_gate`` and exists nowhere
+  on disk. Unset means no PIN step: critical approvals proceed on a
+  clear yes alone, with the gap audit-logged.
+* Turn timing (WP19) — ``MWP_MIN_ENDPOINTING_DELAY`` /
+  ``MWP_MAX_ENDPOINTING_DELAY`` (how long the session waits after the
+  owner stops speaking before the turn counts as ended) and
+  ``MWP_MIN_INTERRUPTION_DURATION`` / ``MWP_MIN_INTERRUPTION_WORDS``
+  (how much owner speech it takes to stop the assistant mid-line).
+  Resolved by :func:`resolve_turn_timing` into the session's
+  ``turn_handling``, with the tuned defaults and their reasons recorded
+  there. A bad value falls back to the default: a typo must never
+  silently change how a live call feels.
 * ``MWP_LLM_MODEL`` — the LiveKit Inference LLM string used in free mode.
 * Outbound calling (WP7) — ``MWP_OUTBOUND_TRUNK_ID`` (a SIP outbound
   trunk that already exists in the LiveKit project), or the carrier SIP
@@ -32,7 +46,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Mapping
+from typing import Any, Mapping
 
 # Cartesia Sonic 3 library voice "Jacqueline" — confident, young American
 # adult female (LiveKit docs, Cartesia TTS page). Chosen 2026-11-27 after
@@ -94,6 +108,131 @@ def resolve_llm_model(env: Mapping[str, str] | None = None) -> str:
     """The LiveKit Inference LLM model string for free mode."""
     env = os.environ if env is None else env
     return (env.get("MWP_LLM_MODEL") or "").strip() or DEFAULT_LLM_MODEL
+
+
+def resolve_owner_pin_hash(env: Mapping[str, str] | None = None) -> str | None:
+    """The stored hash of the owner's call PIN, or None when unset.
+
+    This is a hash, never the PIN: ``python -m mwp_voice.pin_gate``
+    produces it (see pin_gate.py for the gate it feeds). Empty or
+    whitespace counts as unset — the not-configured path, in which
+    critical approvals proceed on a clear yes with the gap on the
+    audit record.
+    """
+    env = os.environ if env is None else env
+    return (env.get("MWP_OWNER_PIN_HASH") or "").strip() or None
+
+
+# -- turn timing (WP19) -------------------------------------------------------
+# The conversational feel of a call, in one place. The LiveKit Agents
+# 1.9 framework defaults (endpointing min 0.5s / max 3.0s, interruption
+# min 0.5s) are what the Nov 27, 2026 live tests judged: the assistant
+# paused a beat too long before replying, and kept talking a beat too
+# long when the owner jumped in. The values below are the tune:
+#
+# * min_endpointing_delay 0.3s — once the owner has been silent this
+#   long, the turn counts as ended and the assistant answers. Shorter
+#   feels responsive; much shorter would cut in on natural pauses.
+# * max_endpointing_delay 2.0s — the cap when endpointing is unsure the
+#   owner finished (a trailing word, a noisy line). The framework's
+#   3.0s cap was the robotic gap.
+# * min_interruption_duration 0.3s — this much owner speech stops the
+#   assistant mid-line and gives them the floor. Shorter yields sooner;
+#   with resume_false_interruption on, a cough that produces no words
+#   still lets the assistant pick its sentence back up.
+# * min_interruption_words 0 — no word-count gate on top of the
+#   duration: waiting for transcribed words would delay the yield by
+#   exactly the speech-recognition lag the tune is removing.
+#
+# Endpointing stays VAD-based (silero, loaded by the worker): the
+# LiveKit turn-detection model is a separate licensing decision
+# (requirements-voice.txt) and is not assumed here. If it is adopted,
+# it plugs into the same turn_handling shape.
+
+DEFAULT_MIN_ENDPOINTING_DELAY = 0.3
+DEFAULT_MAX_ENDPOINTING_DELAY = 2.0
+DEFAULT_MIN_INTERRUPTION_DURATION = 0.3
+DEFAULT_MIN_INTERRUPTION_WORDS = 0
+
+
+@dataclass(frozen=True)
+class TurnTiming:
+    """The session's turn-taking values, resolved from the environment."""
+
+    min_endpointing_delay: float = DEFAULT_MIN_ENDPOINTING_DELAY
+    max_endpointing_delay: float = DEFAULT_MAX_ENDPOINTING_DELAY
+    min_interruption_duration: float = DEFAULT_MIN_INTERRUPTION_DURATION
+    min_interruption_words: int = DEFAULT_MIN_INTERRUPTION_WORDS
+    resume_false_interruption: bool = True
+
+    def session_turn_handling(self) -> dict[str, Any]:
+        """The ``turn_handling`` value for the AgentSession (Agents 1.9).
+
+        Plain dicts in the framework's TurnHandlingOptions shape, so
+        this module stays free of any livekit import and the values are
+        testable in the plain suite.
+        """
+        return {
+            "endpointing": {
+                "min_delay": self.min_endpointing_delay,
+                "max_delay": self.max_endpointing_delay,
+            },
+            "interruption": {
+                "min_duration": self.min_interruption_duration,
+                "min_words": self.min_interruption_words,
+                "resume_false_interruption": self.resume_false_interruption,
+            },
+        }
+
+
+def _seconds_setting(env: Mapping[str, str], name: str, default: float) -> float:
+    """A positive number of seconds from the environment, else the default."""
+    raw = (env.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def _words_setting(env: Mapping[str, str], name: str, default: int) -> int:
+    """A non-negative word count from the environment, else the default."""
+    raw = (env.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return value if value >= 0 else default
+
+
+def resolve_turn_timing(env: Mapping[str, str] | None = None) -> TurnTiming:
+    """Resolve the turn timing; unusable values fall back to the defaults.
+
+    ``max_endpointing_delay`` is never left below the min: an inverted
+    pair from the environment is clamped to the min rather than handed
+    to the session to reject (or worse, to honour) mid-call.
+    """
+    env = os.environ if env is None else env
+    min_delay = _seconds_setting(
+        env, "MWP_MIN_ENDPOINTING_DELAY", DEFAULT_MIN_ENDPOINTING_DELAY
+    )
+    max_delay = _seconds_setting(
+        env, "MWP_MAX_ENDPOINTING_DELAY", DEFAULT_MAX_ENDPOINTING_DELAY
+    )
+    return TurnTiming(
+        min_endpointing_delay=min_delay,
+        max_endpointing_delay=max(max_delay, min_delay),
+        min_interruption_duration=_seconds_setting(
+            env, "MWP_MIN_INTERRUPTION_DURATION", DEFAULT_MIN_INTERRUPTION_DURATION
+        ),
+        min_interruption_words=_words_setting(
+            env, "MWP_MIN_INTERRUPTION_WORDS", DEFAULT_MIN_INTERRUPTION_WORDS
+        ),
+    )
 
 
 # The name the worker gives the outbound trunk it creates in the LiveKit

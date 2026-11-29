@@ -228,6 +228,49 @@ class VoiceBridge:
         action = state_db.get_pending_action(self._config, action_id)
         return None if action is None else str(action.get("state"))
 
+    def risk_level(self, action_id: str) -> str | None:
+        """The foundation's risk level for one action, or None if unknown.
+
+        The PIN gate (pin_gate.py) treats ``high`` as critical: those
+        are the actions whose execution reaches outside the business.
+        """
+        import state_db
+        from action_risk import get_action_risk
+
+        action = state_db.get_pending_action(self._config, action_id)
+        if action is None:
+            return None
+        action_type = str(action.get("type") or action.get("action_type") or "")
+        return get_action_risk(action_type)
+
+    def note_pin_audit(self, action_id: str, status: str, detail: str = "") -> None:
+        """Append one PIN-gate record to the foundation audit log.
+
+        Same log, same shape as the action records state_db writes, so
+        a PIN request, verification, failure, hold, or the
+        not-configured path shows up in :meth:`audit_trail` alongside
+        requested/approved/executed. Best-effort, like the foundation's
+        own audit writes: a logging failure must never break a call.
+        The detail carries counts and outcomes only — never digits.
+        """
+        import state_db
+
+        try:
+            from workspace_audit import audit_workspace_action
+
+            action = state_db.get_pending_action(self._config, action_id) or {}
+            audit_workspace_action(
+                self._config,
+                str(action.get("provider", "")),
+                str(action.get("type") or action.get("action_type") or ""),
+                "voice",
+                target=str(action.get("target", "")),
+                status=status,
+                extra={"action_id": action_id, "detail": detail},
+            )
+        except Exception:
+            pass
+
     def audit_trail(self, action_id: str) -> list[dict[str, Any]]:
         """This action's entries from the foundation audit log, in order."""
         log = self._root / ".audit" / "workspace.log"

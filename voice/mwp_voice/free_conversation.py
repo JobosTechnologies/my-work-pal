@@ -19,6 +19,13 @@ good behaviour:
   scripted engine (:func:`conversation.classify_decision`), and only a
   clear yes, spoken while a read-back is outstanding, is handed to the
   gateway. The LLM cannot call it, name it, or fake its input.
+* A critical item (foundation risk ``high``) with an owner PIN set adds
+  the PIN step on the same road (WP19, pin_gate.py): the clear yes opens
+  the step, and the gateway is handed the decision only after the hook
+  verifies the owner's spoken PIN. Three failed attempts hold the
+  approval, audit-logged; no PIN configured means the yes proceeds with
+  the gap on the audit record. The LLM's part is only to ask for the
+  PIN and wait — verification is worker code, like the yes itself.
 * The system prompt carries the conduct (confirm the owner before sharing
   anything, read back recipient + subject before any send, a clear yes or
   it does not count) as how the assistant carries itself — guidance for
@@ -31,6 +38,7 @@ from typing import Any
 
 from .conversation import classify_decision
 from .foundation_bridge import ApprovalRefused, SpokenPreview, VoiceBridge
+from .pin_gate import PinGate, is_critical_risk
 
 
 def build_instructions(
@@ -61,6 +69,12 @@ subject, and what it says. Then ask plainly whether to send it. Only a \
 clear yes counts. If the answer is vague, unclear, or about something \
 else, it is not a yes: ask again, simply. If they say no, leave the item \
 waiting and move on.
+- Some items are critical (sending an email is one). For those, a clear \
+yes may not be the last step: if the owner has set a call PIN, ask them \
+to say their PIN digits after the yes, and wait for them to say it. The \
+PIN is checked outside your tools, and until it checks out the action \
+is not approved and the execute tool will refuse. Do not argue with a \
+refusal and do not retry blindly: ask for the PIN, or ask again.
 - After a clear yes, call the execute tool for that action. If the tool \
 says the action is not approved, do not argue and do not retry: tell the \
 caller it has not gone out, and ask again.
@@ -81,21 +95,42 @@ class FreeCallState:
     tool and is unreachable from the LLM.
     """
 
-    def __init__(self, bridge: VoiceBridge, *, owner_name: str = "the owner") -> None:
+    def __init__(
+        self,
+        bridge: VoiceBridge,
+        *,
+        owner_name: str = "the owner",
+        pin_gate: PinGate | None = None,
+    ) -> None:
         self._bridge = bridge
         self.owner_name = owner_name
         self.pending_readback_id: str | None = None
+        # The PIN gate (WP19), when the worker supplies one: after a
+        # clear yes on a critical item, this holds the action whose
+        # approval is waiting on its PIN step.
+        self._pin_gate = pin_gate
+        self._pin_pending_id: str | None = None
+
+    @property
+    def pin_pending_id(self) -> str | None:
+        """The action waiting on its PIN step, if any (read-only view)."""
+        return self._pin_pending_id
 
     # -- the approval hook (worker code only; never a tool) ----------------
 
     def note_owner_utterance(self, text: str) -> str | None:
         """Feed one transcribed owner utterance to the approval path.
 
-        Returns the approved action's id when the utterance is a clear yes
-        to the outstanding read-back (the gateway has signed it and the
-        action is now ``approved``); otherwise returns None. A clear no
-        clears the outstanding read-back and leaves the item waiting.
+        Returns the approved action's id when the utterance completes an
+        approval (the gateway has signed it and the action is now
+        ``approved``); otherwise returns None. A clear no clears the
+        outstanding read-back and leaves the item waiting. For a
+        critical item with a PIN set, the clear yes only opens the PIN
+        step: the id is returned by the later utterance that speaks the
+        correct PIN.
         """
+        if self._pin_pending_id is not None:
+            return self._note_pin_utterance(self._pin_pending_id, text)
         action_id = self.pending_readback_id
         if action_id is None:
             return None
@@ -105,6 +140,43 @@ class FreeCallState:
             return None
         if decision != "clear_yes":
             return None
+        gate = self._pin_gate
+        if gate is not None and is_critical_risk(self._bridge.risk_level(action_id)):
+            if gate.configured:
+                gate.begin(action_id)
+                self._pin_pending_id = action_id
+                return None
+            # No PIN set: the yes proceeds, with the gap on the record.
+            gate.record_unconfigured_critical(action_id)
+        return self._confirm(action_id)
+
+    def _note_pin_utterance(self, action_id: str, text: str) -> str | None:
+        """Judge one utterance while an approval waits on its PIN step.
+
+        Every utterance is a PIN attempt (a clear no declines instead),
+        counted by the gate: three failures hold the approval and clear
+        the read-back, so the item simply stays waiting. A verified PIN
+        hands the already-given yes to the gateway.
+        """
+        gate = self._pin_gate
+        if gate is None:  # defensive: pin pending implies a gate exists
+            self._pin_pending_id = None
+            return None
+        if classify_decision(text) == "clear_no":
+            self._pin_pending_id = None
+            self.pending_readback_id = None
+            return None
+        check = gate.check(action_id, text)
+        if check.verified:
+            self._pin_pending_id = None
+            return self._confirm(action_id)
+        if check.held:
+            self._pin_pending_id = None
+            self.pending_readback_id = None
+        return None
+
+    def _confirm(self, action_id: str) -> str | None:
+        """Hand a completed decision to the gateway and report the outcome."""
         try:
             self._bridge.gateway.confirm(action_id, "clear_yes", self.owner_name)
         except ApprovalRefused:
@@ -172,6 +244,8 @@ class FreeCallState:
     def cancel(self, action_id: str) -> str:
         if self.pending_readback_id == action_id:
             self.pending_readback_id = None
+        if self._pin_pending_id == action_id:
+            self._pin_pending_id = None
         if self._bridge.cancel(action_id):
             return f"Action {action_id} is cancelled. It can never be sent now."
         state = self._bridge.action_state(action_id)

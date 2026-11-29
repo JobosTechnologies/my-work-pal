@@ -19,7 +19,7 @@ for _p in (ROOT / "shared" / "scripts", ROOT / "skills" / "daily-briefing" / "sc
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from mwp_voice import livekit_worker  # noqa: E402
+from mwp_voice import dial, livekit_worker  # noqa: E402
 
 
 def test_worker_main_refuses_cleanly_without_configuration(monkeypatch):
@@ -220,3 +220,209 @@ def test_engine_driven_through_a_livekit_session(tmp_path, monkeypatch):
     assert bridge.action_state(action["id"]) == "requested"  # declined, unsent
     assert bridge.sent == []
     bridge.close()
+
+
+# ---------------------------------------------------------------------------
+# WP18: the dial trigger and the wait-for-answer fix (build plan, section
+# 2, causes 3 and 4). The scheduler decides; something still has to dial,
+# and once it dials the agent must not greet an empty room.
+# ---------------------------------------------------------------------------
+
+
+def test_dial_cli_without_configuration_is_a_clean_refusal(monkeypatch, capsys):
+    for name in _OUTBOUND_ENV_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    assert dial.main(["+17323189987"]) == 2
+    assert "not provisioned" in capsys.readouterr().err
+
+
+def test_dial_cli_places_the_call_with_number_and_reason(monkeypatch, capsys):
+    placed = {}
+
+    def fake_place(to_number, *, reason=""):
+        placed["to"] = to_number
+        placed["reason"] = reason
+        return {
+            "room": "mwp-outbound-test",
+            "trunk_id": "ST_test",
+            "participant_id": "PA_9",
+            "sip_call_id": "call-9",
+            "to": to_number,
+        }
+
+    monkeypatch.setattr(dial, "place_outbound_call", fake_place)
+    assert dial.main(["+17323189987", "--reason", "urgent: invoice overdue"]) == 0
+    assert placed == {"to": "+17323189987", "reason": "urgent: invoice overdue"}
+    assert "+17323189987" in capsys.readouterr().out
+
+
+def test_outbound_wait_target_reads_dispatch_metadata():
+    import json
+
+    target = livekit_worker.outbound_wait_target
+    outbound = json.dumps(
+        {"direction": "outbound", "reason": "scheduled morning brief", "to": "+17323189987"}
+    )
+    assert target(outbound) == "sip-+17323189987"
+    # Everything else means nobody to wait for: inbound or hand-made
+    # dispatches, empty or malformed metadata, a missing number.
+    assert target(json.dumps({"direction": "inbound", "to": "+17323189987"})) is None
+    assert target(json.dumps({"direction": "outbound"})) is None
+    assert target("") is None
+    assert target(None) is None
+    assert target("not json") is None
+    assert target(json.dumps(["outbound"])) is None
+
+
+class _FakeJobContext:
+    """Just the surface _await_callee touches: job metadata and the wait."""
+
+    def __init__(self, metadata):
+        from types import SimpleNamespace
+
+        self.job = SimpleNamespace(metadata=metadata)
+        self.waited_for = []
+
+    async def wait_for_participant(self, *, identity=None, **_kwargs):
+        from types import SimpleNamespace
+
+        self.waited_for.append(identity)
+        return SimpleNamespace(identity=identity)
+
+
+def test_await_callee_waits_only_for_outbound_jobs():
+    import asyncio
+    import json
+
+    outbound = _FakeJobContext(
+        json.dumps({"direction": "outbound", "to": "+17323189987"})
+    )
+    asyncio.run(livekit_worker._await_callee(outbound))
+    assert outbound.waited_for == ["sip-+17323189987"]
+
+    inbound = _FakeJobContext(json.dumps({"direction": "inbound"}))
+    asyncio.run(livekit_worker._await_callee(inbound))
+    assert inbound.waited_for == []
+
+    bare = _FakeJobContext(None)
+    asyncio.run(livekit_worker._await_callee(bare))
+    assert bare.waited_for == []
+
+
+# ---------------------------------------------------------------------------
+# WP19: turn timing. The framework defaults (endpointing 0.5s/3.0s,
+# interruption 0.5s) were the robotic pause and the talking-over of the
+# Nov 27, 2026 live tests; the tuned values live in voice_config, in one
+# place, and reach the session as its turn_handling.
+# ---------------------------------------------------------------------------
+
+from mwp_voice.voice_config import resolve_turn_timing  # noqa: E402
+
+
+def test_turn_timing_defaults_are_the_tuned_values():
+    timing = resolve_turn_timing({})
+    assert timing.min_endpointing_delay == 0.3
+    assert timing.max_endpointing_delay == 2.0
+    assert timing.min_interruption_duration == 0.3
+    assert timing.min_interruption_words == 0
+    assert timing.resume_false_interruption is True
+    assert timing.session_turn_handling() == {
+        "endpointing": {"min_delay": 0.3, "max_delay": 2.0},
+        "interruption": {
+            "min_duration": 0.3,
+            "min_words": 0,
+            "resume_false_interruption": True,
+        },
+    }
+
+
+def test_turn_timing_environment_overrides():
+    env = {
+        "MWP_MIN_ENDPOINTING_DELAY": "0.45",
+        "MWP_MAX_ENDPOINTING_DELAY": "2.5",
+        "MWP_MIN_INTERRUPTION_DURATION": "0.2",
+        "MWP_MIN_INTERRUPTION_WORDS": "2",
+    }
+    timing = resolve_turn_timing(env)
+    assert timing.min_endpointing_delay == 0.45
+    assert timing.max_endpointing_delay == 2.5
+    assert timing.min_interruption_duration == 0.2
+    assert timing.min_interruption_words == 2
+
+
+def test_turn_timing_bad_values_fall_back_to_the_defaults():
+    # A typo in the environment must never change how a live call feels.
+    env = {
+        "MWP_MIN_ENDPOINTING_DELAY": "banana",
+        "MWP_MAX_ENDPOINTING_DELAY": "-1",
+        "MWP_MIN_INTERRUPTION_DURATION": "0",
+        "MWP_MIN_INTERRUPTION_WORDS": "-2",
+    }
+    timing = resolve_turn_timing(env)
+    assert timing.min_endpointing_delay == 0.3
+    assert timing.max_endpointing_delay == 2.0
+    assert timing.min_interruption_duration == 0.3
+    assert timing.min_interruption_words == 0
+
+
+def test_turn_timing_max_delay_is_never_below_the_min():
+    env = {"MWP_MIN_ENDPOINTING_DELAY": "1.5", "MWP_MAX_ENDPOINTING_DELAY": "0.5"}
+    timing = resolve_turn_timing(env)
+    assert timing.max_endpointing_delay == timing.min_endpointing_delay == 1.5
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("livekit") is None,
+    reason="livekit-agents is not installed in this environment",
+)
+def test_session_accepts_the_tuned_turn_handling(tmp_path, monkeypatch):
+    import asyncio
+
+    from livekit.agents import AgentSession
+
+    from mwp_voice.conversation import ConversationEngine
+    from mwp_voice.foundation_bridge import VoiceBridge
+
+    monkeypatch.setenv("CHIEF_OF_STAFF_HERMES_HOME", str(tmp_path / "standin-home"))
+    bridge = VoiceBridge.sample(tmp_path / "ws")
+    action = bridge.seed_follow_up()
+    engine = ConversationEngine(
+        bridge, assistant_name="Pal", business_name="Sample Co", owner_name="Demo Owner"
+    )
+    agent = livekit_worker._EngineAgent.build(bridge, engine)
+    turn_handling = resolve_turn_timing({}).session_turn_handling()
+
+    async def go() -> None:
+        async with AgentSession(turn_handling=turn_handling) as session:
+            await session.start(agent)
+            await session.run(user_input="Yes")   # owner confirms identity
+            await session.run(user_input="No")    # declines the queued item
+
+    asyncio.run(go())
+    assert bridge.action_state(action["id"]) == "requested"  # declined, unsent
+    assert bridge.sent == []
+    bridge.close()
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("livekit") is None,
+    reason="livekit-agents is not installed in this environment",
+)
+def test_dispatch_metadata_names_the_participant_to_wait_for():
+    import asyncio
+
+    lk = _FakeLiveKit()
+    asyncio.run(
+        livekit_worker.place_outbound_call_async(
+            "+17323189987", reason="scheduled morning brief", config=_sip_config(), lk=lk
+        )
+    )
+    # The two halves agree: the metadata the dial path dispatches with is
+    # exactly what the entrypoint waits on, and it names the participant
+    # the dial path created.
+    dispatch = lk.agent_dispatch.dispatches[0]
+    assert (
+        livekit_worker.outbound_wait_target(dispatch.metadata)
+        == lk.sip.participants[0].participant_identity
+        == "sip-+17323189987"
+    )
