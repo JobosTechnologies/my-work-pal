@@ -1250,6 +1250,41 @@ body[data-view="customize"] .customview { display: block; }
 .join-points p { margin: 0; font: 400 14px/21px var(--font-sans); color: var(--ink-muted); }
 .join-points p strong { color: var(--ink); }
 
+/* Connected Apps (Nov 28, 2026 pattern): Connected first,
+   category chips as multi-select filters, and a per-app detail
+   dialog that states what WorkPal can read and what it can change
+   before anything connects. Tokens only; no amber here (nothing
+   waits on an approval) and teal stays on the phone line. */
+.apps-count-title { margin: 0 0 var(--space-3); font: 600 15px/21px var(--font-sans); color: var(--ink); }
+.apps-cat-chip__sign { display: inline-block; min-width: 12px; margin-right: 2px; font-weight: 700; text-align: center; }
+.apps-cat-chip[aria-pressed="true"] { background: var(--surface-300); border-color: var(--ink-subtle); color: var(--ink); }
+.apps-cat-clear { padding: 7px 12px; border: 0; background: none; color: var(--danger); font: 600 13px/18px var(--font-sans); cursor: pointer; }
+.apps-cat-clear[hidden] { display: none; }
+.app-card { cursor: pointer; }
+.app-card:hover { border-color: var(--border-strong); }
+.app-card:focus-visible { border-color: var(--amber-border); box-shadow: var(--shadow-focus); outline: 0; }
+.app-card__add { flex: none; width: 26px; height: 26px; margin-top: 2px; display: grid; place-items: center; border: 1px solid var(--border-strong); border-radius: var(--radius-pill); background: var(--surface-300); color: var(--ink-muted); font: 600 16px/1 var(--font-sans); }
+.app-card--missing { cursor: default; align-items: center; margin-top: var(--space-6); }
+.app-card--missing:hover { border-color: var(--border); }
+.app-card--missing .mwp-btn { flex: none; }
+.app-card--missing[hidden] { display: none; }
+.app-dialog-backdrop { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; padding: var(--space-4); background: rgba(0, 0, 0, .5); }
+.app-dialog-backdrop[hidden] { display: none; }
+.app-dialog { position: relative; width: 100%; max-width: 460px; max-height: calc(100vh - var(--space-8)); overflow-y: auto; padding: var(--space-6); background: var(--surface-200); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); box-shadow: 0 16px 40px rgba(0, 0, 0, .25); }
+.app-dialog__close { position: absolute; top: var(--space-3); right: var(--space-3); width: 34px; height: 34px; display: grid; place-items: center; border: 0; border-radius: var(--radius-pill); background: none; color: var(--ink-muted); cursor: pointer; }
+.app-dialog__close:hover { color: var(--ink); background: var(--surface-300); }
+.app-dialog__close .mwp-icon { width: 18px; height: 18px; }
+.app-dialog__head { display: flex; gap: var(--space-4); align-items: flex-start; padding-right: var(--space-6); }
+.app-dialog__titles { flex: 1; min-width: 0; }
+.app-dialog__name { margin: 0; font-family: var(--font-display); font-weight: 700; font-size: 22px; line-height: 28px; color: var(--ink); }
+.app-dialog__use { margin: var(--space-1) 0 0; font: 400 14px/20px var(--font-sans); color: var(--ink-muted); }
+.app-dialog__actions { margin-top: var(--space-5); }
+.app-dialog__actions .app-status { padding-top: 0; }
+.app-dialog__list-title { margin: var(--space-6) 0 var(--space-2); font: 600 13px/18px var(--font-sans); letter-spacing: .06em; text-transform: uppercase; color: var(--ink-subtle); }
+.app-dialog__list { margin: 0; padding: 0; list-style: none; }
+.app-dialog__list li { padding: var(--space-1) 0; font: 400 14px/20px var(--font-sans); color: var(--ink); }
+.app-dialog .apps-note { margin-top: var(--space-4); }
+
 @media (max-width: 760px) {
   .sub-wrap { padding: var(--space-6) var(--space-4); }
   .recent-row, .routine-row { padding: var(--space-4); }
@@ -2044,19 +2079,17 @@ body[data-view="customize"] .customview { display: block; }
       </div>
     </div>
 
-    <!-- Connected apps view: what WorkPal is plugged into, what is
-         ready to connect, and what arrives through the connector
-         hub. Same body[data-view] switch as Settings, Jobs and the
-         scan view. Deep-linkable as #apps. States are honest: the
-         phone line is live, Google is built and waiting on the
-         owner (demo), and the hub apps are not connected — no
-         button here fakes a live sign-in. -->
-    <!-- Connected apps view: what WorkPal is plugged into. The
-         phone line is live, and the Google pair is connected for
-         the JobOS pilot; everything else arrives through the
-         connector hub and is honestly not connected yet. Same
-         body[data-view] switch as Settings, Jobs and the scan
-         view. Deep-linkable as #apps. -->
+    <!-- Connected apps view: the pattern Ibrahim approved from
+         Nov 28, 2026 — a Connected section first, then the
+         shelf grouped by business category behind multi-select
+         filter chips, and a detail dialog per app that says what
+         WorkPal can read and what it can change before anything
+         connects. States are honest: the phone line is live, and
+         Gmail and Google Calendar are connected for the JobOS
+         pilot; everything else connects through the hub at the
+         owner's own sign-in, under the My Work Pal name — no
+         button here fakes a live connection. Deep-linkable as
+         #apps. -->
     <div class="appsview">
       <div class="apps-wrap">
         <div class="apps-head">
@@ -2067,374 +2100,367 @@ body[data-view="customize"] .customview { display: block; }
           <span class="mwp-badge">JobOS pilot</span>
         </div>
         <h1 class="apps-title">Connected apps</h1>
-        <p class="apps-lede">WorkPal works inside the apps you already use. Connect one and it starts by looking, not changing.</p>
+        <p class="apps-lede">Connect the apps WorkPal uses to help run your business.</p>
 
         <div class="apps-search">
           <svg class="mwp-icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-          <input type="search" id="apps-search" placeholder="Search apps, like QuickBooks or Notion" aria-label="Search apps">
+          <input type="search" id="apps-search" placeholder="Search tools, like QuickBooks or Notion" aria-label="Search tools">
         </div>
 
-        <section class="apps-section" aria-label="Connected">
-          <h2 class="mwp-section-title">
-            <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
-            Connected
-          </h2>
-          <div class="app-list">
-            <article class="app-row">
-              <span class="app-row__icon app-row__icon--phone">
-                <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
-              </span>
-              <div class="app-row__main">
-                <span class="app-row__name">Phone line</span>
-                <span class="app-row__desc">WorkPal answers this number: <span class="apps-phone-num">+1 240 231 6158</span>. Call it any time — the brief, your jobs, and the one thing that needs you.</span>
+        <div class="apps-cats" role="group" aria-label="Filter apps by category">
+            <button class="apps-cat-chip" type="button" data-apps-filter="email" aria-pressed="false"><span class="apps-cat-chip__sign" aria-hidden="true">+</span>Email &amp; calendar</button>
+            <button class="apps-cat-chip" type="button" data-apps-filter="crm" aria-pressed="false"><span class="apps-cat-chip__sign" aria-hidden="true">+</span>Clients &amp; CRM</button>
+            <button class="apps-cat-chip" type="button" data-apps-filter="docs" aria-pressed="false"><span class="apps-cat-chip__sign" aria-hidden="true">+</span>Docs &amp; files</button>
+            <button class="apps-cat-chip" type="button" data-apps-filter="messaging" aria-pressed="false"><span class="apps-cat-chip__sign" aria-hidden="true">+</span>Messaging</button>
+            <button class="apps-cat-chip" type="button" data-apps-filter="tasks" aria-pressed="false"><span class="apps-cat-chip__sign" aria-hidden="true">+</span>Tasks &amp; projects</button>
+            <button class="apps-cat-chip" type="button" data-apps-filter="meetings" aria-pressed="false"><span class="apps-cat-chip__sign" aria-hidden="true">+</span>Meeting notes</button>
+            <button class="apps-cat-chip" type="button" data-apps-filter="finance" aria-pressed="false"><span class="apps-cat-chip__sign" aria-hidden="true">+</span>Finance</button>
+            <button class="apps-cat-chip" type="button" data-apps-filter="marketing" aria-pressed="false"><span class="apps-cat-chip__sign" aria-hidden="true">+</span>Marketing &amp; social</button>
+            <button class="apps-cat-chip" type="button" data-apps-filter="scheduling" aria-pressed="false"><span class="apps-cat-chip__sign" aria-hidden="true">+</span>Scheduling</button>
+            <button class="apps-cat-clear" type="button" data-apps-clear hidden>Clear all</button>
+        </div>
+
+        <section class="apps-section" aria-label="Connected" id="apps-connected-section">
+          <h2 class="apps-count-title">Connected &middot; <span data-apps-connected-count>3</span></h2>
+          <div class="brand-grid app-card-grid" id="apps-connected-grid">
+            <article class="app-card" data-app-tile data-app-key="phone" data-name="phone line call calls number" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Phone line details" data-app-connected="Live">
+              <span class="app-card__mark app-card__mark--phone"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">Phone line</span>
+                <span class="app-card__use">WorkPal answers this number: <span class="apps-phone-num">+1 240 231 6158</span>. Call it any time for the brief, your jobs, and the one thing that needs you.</span>
               </div>
               <span class="app-status app-status--live"><span class="app-status__dot"></span>Live</span>
             </article>
-
-            <article class="app-row">
-              <span class="app-row__icon"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M2.5 4h3v16h-3z"/><path fill="#34A853" d="M18.5 4h3v16h-3z"/><path fill="#EA4335" d="M2.5 4l9.5 6.8v-2.9L5.5 4z"/><path fill="#FBBC04" d="M21.5 4L12 10.8V7.9L18.5 4z"/></svg></span>
-              <div class="app-row__main">
-                <span class="app-row__name">Gmail</span>
-                <span class="app-row__desc">jobostech@gmail.com, connected for the pilot. Your brief, your drafts, and the inbox tidy read from here.</span>
+            <article class="app-card" data-app-tile data-app-key="gmail" data-name="gmail email mail google inbox" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Gmail details" data-app-connected="Connected">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M2.5 4h3v16h-3z"/><path fill="#34A853" d="M18.5 4h3v16h-3z"/><path fill="#EA4335" d="M2.5 4l9.5 6.8v-2.9L5.5 4z"/><path fill="#FBBC04" d="M21.5 4L12 10.8V7.9L18.5 4z"/></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">Gmail</span>
+                <span class="app-card__use">Connected for the pilot, jobostech@gmail.com. Your brief, your drafts, and the inbox tidy read from here.</span>
               </div>
               <span class="app-status app-status--live"><span class="app-status__dot"></span>Connected</span>
             </article>
-
-            <article class="app-row">
-              <span class="app-row__icon"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="17" rx="2.5" fill="#fff" stroke="#b9c0c7" stroke-width="1.2"/><path fill="#4285F4" d="M3 7.2A2.7 2.7 0 0 1 5.7 4.5h12.6A2.7 2.7 0 0 1 21 7.2V9H3z"/><text x="12" y="18.6" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="8.5" font-weight="700" fill="#4285F4">31</text></svg></span>
-              <div class="app-row__main">
-                <span class="app-row__name">Google Calendar</span>
-                <span class="app-row__desc">Connected for the pilot. Your morning brief and meeting prep read the day from here.</span>
+            <article class="app-card" data-app-tile data-app-key="gcal" data-name="google calendar schedule meetings day" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Google Calendar details" data-app-connected="Connected">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="17" rx="2.5" fill="#fff" stroke="#b9c0c7" stroke-width="1.2"/><path fill="#4285F4" d="M3 7.2A2.7 2.7 0 0 1 5.7 4.5h12.6A2.7 2.7 0 0 1 21 7.2V9H3z"/><text x="12" y="18.6" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="8.5" font-weight="700" fill="#4285F4">31</text></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">Google Calendar</span>
+                <span class="app-card__use">Connected for the pilot. Your morning brief and meeting prep read the day from here.</span>
               </div>
               <span class="app-status app-status--live"><span class="app-status__dot"></span>Connected</span>
             </article>
           </div>
         </section>
 
-        <section class="apps-section" aria-label="All apps">
-          <h2 class="mwp-section-title">
-            <svg class="mwp-icon" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
-            All apps, by category
-          </h2>
-          <div class="apps-cats" role="navigation" aria-label="App categories">
-            <button class="apps-cat-chip" type="button" data-apps-cat-link="apps-cat-communication">Communication</button>
-            <button class="apps-cat-chip" type="button" data-apps-cat-link="apps-cat-productivity">Productivity</button>
-            <button class="apps-cat-chip" type="button" data-apps-cat-link="apps-cat-social">Social</button>
-            <button class="apps-cat-chip" type="button" data-apps-cat-link="apps-cat-money">Money and books</button>
-            <button class="apps-cat-chip" type="button" data-apps-cat-link="apps-cat-sales">Sales and clients</button>
-            <button class="apps-cat-chip" type="button" data-apps-cat-link="apps-cat-marketing">Marketing</button>
-          </div>
-          <div class="apps-cat-block" id="apps-cat-communication" data-apps-cat>
-            <h3 class="apps-cat-title">Communication</h3>
+        <section class="apps-section" aria-label="Available to connect">
+          <h2 class="apps-count-title">Available to connect &middot; <span data-apps-available-count>32</span></h2>
+          <div class="apps-cat-block" data-apps-block="email" id="apps-cat-email">
+            <h3 class="apps-cat-title">Email &amp; calendar</h3>
             <div class="brand-grid app-card-grid">
-            <article class="app-card" data-app-tile data-name="phone line call calls number">
-              <span class="app-card__mark app-card__mark--phone"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Phone line</span>
-                <span class="app-card__use">WorkPal answers this number: +1 240 231 6158. Call it any time for the brief, your jobs, and the one thing that needs you.</span>
-              </div>
-              <span class="app-status app-status--live"><span class="app-status__dot"></span>Live</span>
-            </article>
-            <article class="app-card" data-app-tile data-name="gmail email mail google inbox">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M2.5 4h3v16h-3z"/><path fill="#34A853" d="M18.5 4h3v16h-3z"/><path fill="#EA4335" d="M2.5 4l9.5 6.8v-2.9L5.5 4z"/><path fill="#FBBC04" d="M21.5 4L12 10.8V7.9L18.5 4z"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Gmail</span>
-                <span class="app-card__use">WorkPal reads your inbox for the morning brief, drafts replies, and keeps the tidy going.</span>
-              </div>
-              <span class="app-status app-status--live"><span class="app-status__dot"></span>Connected</span>
-            </article>
-            <article class="app-card" data-app-tile data-name="outlook email mail microsoft">
+            <article class="app-card" data-app-tile data-app-key="outlook" data-name="outlook email mail microsoft" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Outlook details">
               <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="2.5" fill="#0F6CBD"/><text x="10" y="16.9" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="11" font-weight="700" fill="#fff">O</text><path fill="#4FB0F5" d="M15.5 8.8l6 3.4-6 3.4z"/></svg></span>
               <div class="app-card__main">
                 <span class="app-card__name">Outlook</span>
                 <span class="app-card__use">WorkPal reads your Outlook mail for the brief and drafts replies for your yes.</span>
               </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="Outlook">Connect</button>
-            </article>
-            <article class="app-card" data-app-tile data-name="slack channels chat mention">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.2" y="9.6" width="7.2" height="3.3" rx="1.65" fill="#36C5F0"/><rect x="13.6" y="11.1" width="7.2" height="3.3" rx="1.65" fill="#2EB67D"/><rect x="9.6" y="3.2" width="3.3" height="7.2" rx="1.65" fill="#E01E5A"/><rect x="11.1" y="13.6" width="3.3" height="7.2" rx="1.65" fill="#ECB22E"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Slack</span>
-                <span class="app-card__use">WorkPal answers in your channels and drafts replies from your inbox and calendar.</span>
-              </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="Slack">Connect</button>
-            </article>
-            <article class="app-card" data-app-tile data-name="microsoft teams channels chat meetings">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="3.5" width="17" height="17" rx="4" fill="#5059C9"/><circle cx="17.6" cy="7.4" r="2.7" fill="#7B83EB"/><path fill="#fff" d="M6.8 8h9v2.6h-3.1v7h-2.6v-7H6.8z"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Microsoft Teams</span>
-                <span class="app-card__use">WorkPal answers in your Teams channels and takes notes in your Teams meetings.</span>
-              </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="Microsoft Teams">Connect</button>
-            </article>
-            <article class="app-card" data-app-tile data-name="whatsapp messages chat customers">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#25D366" d="M12.1 2.2a9.8 9.8 0 0 0-8.4 15.1L2.2 22l4.9-1.4A9.8 9.8 0 1 0 12.1 2.2z"/><path fill="#fff" d="M9.4 7c-.2-.4-.4-.5-.6-.5h-.6c-.2 0-.5.1-.8.4-.2.3-.9.9-.9 2.2s.9 2.5 1.1 2.7c.1.2 1.9 3 4.7 4.1.6.3 1.1.4 1.5.5.6.2 1.2.2 1.6.1.5-.1 1.5-.6 1.7-1.2.2-.6.2-1.1.2-1.2-.1-.1-.2-.2-.5-.3l-1.9-.9c-.3-.1-.5-.2-.7.1l-.8 1a7.6 7.6 0 0 1-3.7-3.2l.9-.9c.2-.2.3-.4.2-.7z"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">WhatsApp</span>
-                <span class="app-card__use">WorkPal answers customer WhatsApp messages and drafts the replies for your yes.</span>
-              </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="WhatsApp">Connect</button>
-            </article>
-            <article class="app-card" data-app-tile data-name="zoom meetings video calls">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="5" width="19" height="14" rx="4" fill="#2D8CFF"/><path fill="#fff" d="M7 9.2A1.8 1.8 0 0 1 8.8 7.4h4A1.8 1.8 0 0 1 14.6 9.2v5.6a1.8 1.8 0 0 1-1.8 1.8h-4A1.8 1.8 0 0 1 7 14.8z"/><path fill="#fff" d="M15.9 10.9l3.9-2.3v6.8l-3.9-2.3z"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Zoom</span>
-                <span class="app-card__use">WorkPal joins your Zoom meetings as a named guest and takes the notes.</span>
-              </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="Zoom">Connect</button>
-            </article>
-            <article class="app-card" data-app-tile data-name="sms text messages phone">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="3.5" width="19" height="17" rx="4" fill="#5F7161"/><path fill="#fff" d="M6.5 8h11M6.5 11.5h11M6.5 15h6.5" stroke="#fff" stroke-width="1.9" stroke-linecap="round"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Text messages (SMS)</span>
-                <span class="app-card__use">WorkPal texts you the one thing that needs you, and customers can text your number.</span>
-              </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="Text messages (SMS)">Connect</button>
+              <span class="app-card__add" aria-hidden="true">+</span>
             </article>
             </div>
           </div>
-          <div class="apps-cat-block" id="apps-cat-productivity" data-apps-cat>
-            <h3 class="apps-cat-title">Productivity</h3>
+          <div class="apps-cat-block" data-apps-block="crm" id="apps-cat-crm">
+            <h3 class="apps-cat-title">Clients &amp; CRM</h3>
             <div class="brand-grid app-card-grid">
-            <article class="app-card" data-app-tile data-name="google calendar schedule meetings day">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="17" rx="2.5" fill="#fff" stroke="#b9c0c7" stroke-width="1.2"/><path fill="#4285F4" d="M3 7.2A2.7 2.7 0 0 1 5.7 4.5h12.6A2.7 2.7 0 0 1 21 7.2V9H3z"/><text x="12" y="18.6" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="8.5" font-weight="700" fill="#4285F4">31</text></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Google Calendar</span>
-                <span class="app-card__use">WorkPal reads your day for the brief and preps every meeting on it.</span>
-              </div>
-              <span class="app-status app-status--live"><span class="app-status__dot"></span>Connected</span>
-            </article>
-            <article class="app-card" data-app-tile data-name="google sheets spreadsheets lists numbers">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="2.5" width="15" height="19" rx="2" fill="#34A853"/><path stroke="#fff" stroke-width="1.6" d="M4.5 9.2h15M4.5 14.6h15M12 9.2V21"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Google Sheets</span>
-                <span class="app-card__use">WorkPal keeps your lists and trackers updated, and reads the numbers for your reports.</span>
-              </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="Google Sheets">Connect</button>
-            </article>
-            <article class="app-card" data-app-tile data-name="google docs documents writing">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="2.5" width="15" height="19" rx="2" fill="#4285F4"/><path stroke="#fff" stroke-width="1.7" d="M8 8.5h8M8 12.5h8M8 16.5h5"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Google Docs</span>
-                <span class="app-card__use">WorkPal drafts documents from your notes and files them where they belong.</span>
-              </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="Google Docs">Connect</button>
-            </article>
-            <article class="app-card" data-app-tile data-name="google drive files storage">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#34A853" d="M8.6 3.5h3.4L6.4 15.5H2.9z"/><path fill="#FBBC04" d="M12 3.5h3.4l5.7 12h-3.5z"/><path fill="#4285F4" d="M2.9 15.5h18.2l-2.8 5H5.7z"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Google Drive</span>
-                <span class="app-card__use">WorkPal finds your files, files new ones, and pulls what a job needs.</span>
-              </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="Google Drive">Connect</button>
-            </article>
-            <article class="app-card" data-app-tile data-name="notion pages notes wiki">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="2" fill="#fff" stroke="#111111" stroke-width="1.5"/><text x="12" y="17.8" text-anchor="middle" font-family="Georgia,serif" font-size="12.5" font-weight="700" fill="#111111">N</text></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Notion</span>
-                <span class="app-card__use">WorkPal keeps your pages updated and drafts new ones from your meetings and mail.</span>
-              </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="Notion">Connect</button>
-            </article>
-            <article class="app-card" data-app-tile data-name="dropbox files storage">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#0061FF" d="M7.6 3.6L12 6.4 8.2 9.7 3.8 6.9zM16.4 3.6l3.8 3.3L16.4 9.7 12 6.4zM8.2 10.7L12 13.4l-4.4 2.9-3.8-3.3zM15.8 10.7l3.8 3.3-4.4 2.9L12 13.4zM12 14.7l3 2-3 2.1-3-2.1z"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Dropbox</span>
-                <span class="app-card__use">WorkPal files signed contracts and pulls the documents a job needs.</span>
-              </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="Dropbox">Connect</button>
-            </article>
-            <article class="app-card" data-app-tile data-name="trello boards cards tasks">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3" fill="#0079BF"/><rect x="6.8" y="6.8" width="4" height="10.4" rx="1" fill="#fff"/><rect x="13.2" y="6.8" width="4" height="6.4" rx="1" fill="#fff"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Trello</span>
-                <span class="app-card__use">WorkPal moves cards along as work finishes and flags what is stuck.</span>
-              </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="Trello">Connect</button>
-            </article>
-            <article class="app-card" data-app-tile data-name="asana tasks projects">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="6.9" r="3.1" fill="#FB636B"/><circle cx="6.9" cy="15.6" r="3.1" fill="#FB636B"/><circle cx="17.1" cy="15.6" r="3.1" fill="#FB636B"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Asana</span>
-                <span class="app-card__use">WorkPal keeps tasks updated and chases the ones going quiet.</span>
-              </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="Asana">Connect</button>
-            </article>
-            <article class="app-card" data-app-tile data-name="monday boards work">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6.4" cy="15.2" r="2.6" fill="#FF3D57"/><rect x="10.2" y="5.8" width="3.4" height="11.5" rx="1.7" transform="rotate(24 11.9 11.5)" fill="#FFCC00"/><rect x="15.8" y="5.8" width="3.4" height="11.5" rx="1.7" transform="rotate(24 17.5 11.5)" fill="#00CA72"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Monday</span>
-                <span class="app-card__use">WorkPal updates your boards and flags the rows that need you.</span>
-              </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="Monday">Connect</button>
-            </article>
-            <article class="app-card" data-app-tile data-name="clickup tasks lists">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#7B68EE" d="M12 3.8l7.6 8.7h-4.5L12 9.1l-3.1 3.4H4.4z"/><rect x="7" y="15.6" width="10" height="3.4" rx="1.7" fill="#FD71AF"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">ClickUp</span>
-                <span class="app-card__use">WorkPal keeps tasks and lists current, and flags what is overdue.</span>
-              </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="ClickUp">Connect</button>
-            </article>
-            <article class="app-card" data-app-tile data-name="todoist tasks personal list">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.6" fill="#E44332"/><path stroke="#fff" stroke-width="2.1" stroke-linecap="round" d="M7.6 8.9l6.6 3.5M7.6 13.3l6.6 3.5"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Todoist</span>
-                <span class="app-card__use">WorkPal keeps your personal list in step with your jobs.</span>
-              </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="Todoist">Connect</button>
-            </article>
-            <article class="app-card" data-app-tile data-name="airtable tables records database">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#F82B60" d="M13.3 4.1L3.5 8l2.9 1.2 9.9-3.9z"/><path fill="#FFBF00" d="M17.6 9.3l-8.2 3.2 2.9 1.2 8.2-3.2z"/><path fill="#2D7FF9" d="M13.3 14.5l-2.9-1.2-1.1 6.1 3-1.2z"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Airtable</span>
-                <span class="app-card__use">WorkPal reads and updates your tables, like client lists and stock.</span>
-              </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="Airtable">Connect</button>
-            </article>
-            </div>
-          </div>
-          <div class="apps-cat-block" id="apps-cat-social" data-apps-cat>
-            <h3 class="apps-cat-title">Social</h3>
-            <div class="brand-grid app-card-grid">
-            <article class="app-card" data-app-tile data-name="facebook page posts messages comments">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.6" fill="#1877F2"/><text x="12.9" y="17.8" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="13.5" font-weight="700" fill="#fff">f</text></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Facebook</span>
-                <span class="app-card__use">WorkPal drafts replies to your page messages and comments for your yes.</span>
-              </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="Facebook">Connect</button>
-            </article>
-            <article class="app-card" data-app-tile data-name="instagram posts messages comments">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="igGrad" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#FEDA75"/><stop offset=".5" stop-color="#D62976"/><stop offset="1" stop-color="#4F5BD5"/></linearGradient></defs><rect x="3" y="3" width="18" height="18" rx="5.2" fill="url(#igGrad)"/><circle cx="12" cy="12" r="4.1" fill="none" stroke="#fff" stroke-width="1.8"/><circle cx="17.1" cy="6.9" r="1.25" fill="#fff"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Instagram</span>
-                <span class="app-card__use">WorkPal drafts replies to your Instagram messages and comments for your yes.</span>
-              </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="Instagram">Connect</button>
-            </article>
-            <article class="app-card" data-app-tile data-name="linkedin posts professional network">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="2.5" width="19" height="19" rx="3" fill="#0A66C2"/><text x="12" y="16.9" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="10.5" font-weight="700" fill="#fff">in</text></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">LinkedIn</span>
-                <span class="app-card__use">WorkPal drafts posts and replies from your work, and waits for your yes.</span>
-              </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="LinkedIn">Connect</button>
-            </article>
-            <article class="app-card" data-app-tile data-name="youtube videos comments channel">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5.5" width="20" height="13" rx="3.5" fill="#FF0000"/><path fill="#fff" d="M10.2 9.3l4.8 2.7-4.8 2.7z"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">YouTube</span>
-                <span class="app-card__use">WorkPal drafts replies to comments on your videos for your yes.</span>
-              </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="YouTube">Connect</button>
-            </article>
-            <article class="app-card" data-app-tile data-name="x twitter posts tweets">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="2.5" width="19" height="19" rx="4" fill="#000000"/><text x="12" y="17" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="12" font-weight="700" fill="#fff">X</text></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">X (Twitter)</span>
-                <span class="app-card__use">WorkPal drafts posts and replies on X for your yes.</span>
-              </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="X (Twitter)">Connect</button>
-            </article>
-            </div>
-          </div>
-          <div class="apps-cat-block" id="apps-cat-money" data-apps-cat>
-            <h3 class="apps-cat-title">Money and books</h3>
-            <div class="brand-grid app-card-grid">
-            <article class="app-card" data-app-tile data-name="quickbooks invoices books accounting payments">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5" fill="#2CA01C"/><text x="12" y="16.2" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="8.5" font-weight="700" fill="#fff">qb</text></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">QuickBooks</span>
-                <span class="app-card__use">WorkPal watches for unpaid invoices and drafts the chase.</span>
-              </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="QuickBooks">Connect</button>
-            </article>
-            <article class="app-card" data-app-tile data-name="stripe payments cards charges">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="4" fill="#635BFF"/><text x="12" y="16.9" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="12" font-weight="700" fill="#fff">S</text></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Stripe</span>
-                <span class="app-card__use">WorkPal watches payments come in and flags the ones that fail.</span>
-              </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="Stripe">Connect</button>
-            </article>
-            <article class="app-card" data-app-tile data-name="xero invoices books accounting">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.6" fill="#13B5EA"/><text x="12" y="15.3" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="6.8" font-weight="700" fill="#fff">xero</text></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Xero</span>
-                <span class="app-card__use">WorkPal watches unpaid invoices in Xero and drafts the chase.</span>
-              </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="Xero">Connect</button>
-            </article>
-            <article class="app-card" data-app-tile data-name="shopify orders shop store customers">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#95BF47" d="M8.1 7.6C8.1 5 9.9 3 12 3s3.9 2 3.9 4.6h3.3l1 13.4H3.8l1-13.4z"/><path fill="#5E8E3E" d="M12 4.6c-1.2 0-2.2 1.3-2.2 3H8.1C8.1 5 9.9 3 12 3s3.9 2 3.9 4.6h-1.7c0-1.7-1-3-2.2-3z"/><text x="12" y="16.6" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="8" font-weight="700" fill="#fff">S</text></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Shopify</span>
-                <span class="app-card__use">WorkPal watches orders and flags customers waiting on a reply.</span>
-              </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="Shopify">Connect</button>
-            </article>
-            </div>
-          </div>
-          <div class="apps-cat-block" id="apps-cat-sales" data-apps-cat>
-            <h3 class="apps-cat-title">Sales and clients</h3>
-            <div class="brand-grid app-card-grid">
-            <article class="app-card" data-app-tile data-name="hubspot crm deals clients pipeline">
+            <article class="app-card" data-app-tile data-app-key="hubspot" data-name="hubspot crm deals clients pipeline" tabindex="0" role="button" aria-haspopup="dialog" aria-label="HubSpot details">
               <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="#FF7A59" stroke-width="1.9"><circle cx="12" cy="13.2" r="5"/><path d="M12 8.2V5M15.8 9.9l2.3-1.6M8.2 9.9 5.9 8.3"/></g><circle cx="12" cy="3.4" r="1.8" fill="#FF7A59"/><circle cx="19.4" cy="7.2" r="1.8" fill="#FF7A59"/><circle cx="4.6" cy="7.2" r="1.8" fill="#FF7A59"/></svg></span>
               <div class="app-card__main">
                 <span class="app-card__name">HubSpot</span>
                 <span class="app-card__use">WorkPal keeps deals moving and drafts the follow-ups.</span>
               </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="HubSpot">Connect</button>
+              <span class="app-card__add" aria-hidden="true">+</span>
             </article>
-            <article class="app-card" data-app-tile data-name="salesforce crm records clients">
+            <article class="app-card" data-app-tile data-app-key="salesforce" data-name="salesforce crm records clients" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Salesforce details">
               <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#00A1E0" d="M8.9 18.6a4.9 4.9 0 0 1-.8-9.7 6.3 6.3 0 0 1 12.1 1.4 4.4 4.4 0 0 1-.9 8.6H9.6a4.9 4.9 0 0 1-.7-.3z"/></svg></span>
               <div class="app-card__main">
                 <span class="app-card__name">Salesforce</span>
                 <span class="app-card__use">WorkPal updates records and drafts follow-ups after calls.</span>
               </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="Salesforce">Connect</button>
+              <span class="app-card__add" aria-hidden="true">+</span>
             </article>
-            <article class="app-card" data-app-tile data-name="zoho crm clients">
+            <article class="app-card" data-app-tile data-app-key="zoho" data-name="zoho crm clients" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Zoho details">
               <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3.5" fill="#E42527"/><path fill="#fff" d="M8 8.4h8.2l-5 6.1h5V17H7.8l5.1-6.1H8z"/></svg></span>
               <div class="app-card__main">
                 <span class="app-card__name">Zoho</span>
                 <span class="app-card__use">WorkPal keeps your Zoho clients current and drafts follow-ups.</span>
               </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="Zoho">Connect</button>
-            </article>
-            <article class="app-card" data-app-tile data-name="calendly bookings appointments scheduling">
-              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.4" fill="#006BFF"/><path fill="none" stroke="#fff" stroke-width="2.2" d="M17.6 8.1a6.1 6.1 0 1 0 0 7.8"/><path stroke="#fff" stroke-width="2" stroke-linecap="round" d="M12 8.8V12l2.5 1.6"/></svg></span>
-              <div class="app-card__main">
-                <span class="app-card__name">Calendly</span>
-                <span class="app-card__use">WorkPal reads new bookings into your day and preps each one.</span>
-              </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="Calendly">Connect</button>
+              <span class="app-card__add" aria-hidden="true">+</span>
             </article>
             </div>
           </div>
-          <div class="apps-cat-block" id="apps-cat-marketing" data-apps-cat>
-            <h3 class="apps-cat-title">Marketing</h3>
+          <div class="apps-cat-block" data-apps-block="docs" id="apps-cat-docs">
+            <h3 class="apps-cat-title">Docs &amp; files</h3>
             <div class="brand-grid app-card-grid">
-            <article class="app-card" data-app-tile data-name="mailchimp newsletters email campaigns">
+            <article class="app-card" data-app-tile data-app-key="gsheets" data-name="google sheets spreadsheets lists numbers" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Google Sheets details">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="2.5" width="15" height="19" rx="2" fill="#34A853"/><path stroke="#fff" stroke-width="1.6" d="M4.5 9.2h15M4.5 14.6h15M12 9.2V21"/></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">Google Sheets</span>
+                <span class="app-card__use">WorkPal keeps your lists and trackers updated, and reads the numbers for your reports.</span>
+              </div>
+              <span class="app-card__add" aria-hidden="true">+</span>
+            </article>
+            <article class="app-card" data-app-tile data-app-key="gdocs" data-name="google docs documents writing" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Google Docs details">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="2.5" width="15" height="19" rx="2" fill="#4285F4"/><path stroke="#fff" stroke-width="1.7" d="M8 8.5h8M8 12.5h8M8 16.5h5"/></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">Google Docs</span>
+                <span class="app-card__use">WorkPal drafts documents from your notes and files them where they belong.</span>
+              </div>
+              <span class="app-card__add" aria-hidden="true">+</span>
+            </article>
+            <article class="app-card" data-app-tile data-app-key="gdrive" data-name="google drive files storage" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Google Drive details">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#34A853" d="M8.6 3.5h3.4L6.4 15.5H2.9z"/><path fill="#FBBC04" d="M12 3.5h3.4l5.7 12h-3.5z"/><path fill="#4285F4" d="M2.9 15.5h18.2l-2.8 5H5.7z"/></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">Google Drive</span>
+                <span class="app-card__use">WorkPal finds your files, files new ones, and pulls what a job needs.</span>
+              </div>
+              <span class="app-card__add" aria-hidden="true">+</span>
+            </article>
+            <article class="app-card" data-app-tile data-app-key="notion" data-name="notion pages notes wiki" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Notion details">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="2" fill="#fff" stroke="#111111" stroke-width="1.5"/><text x="12" y="17.8" text-anchor="middle" font-family="Georgia,serif" font-size="12.5" font-weight="700" fill="#111111">N</text></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">Notion</span>
+                <span class="app-card__use">WorkPal keeps your pages updated and drafts new ones from your meetings and mail.</span>
+              </div>
+              <span class="app-card__add" aria-hidden="true">+</span>
+            </article>
+            <article class="app-card" data-app-tile data-app-key="dropbox" data-name="dropbox files storage" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Dropbox details">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#0061FF" d="M7.6 3.6L12 6.4 8.2 9.7 3.8 6.9zM16.4 3.6l3.8 3.3L16.4 9.7 12 6.4zM8.2 10.7L12 13.4l-4.4 2.9-3.8-3.3zM15.8 10.7l3.8 3.3-4.4 2.9L12 13.4zM12 14.7l3 2-3 2.1-3-2.1z"/></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">Dropbox</span>
+                <span class="app-card__use">WorkPal files signed contracts and pulls the documents a job needs.</span>
+              </div>
+              <span class="app-card__add" aria-hidden="true">+</span>
+            </article>
+            </div>
+          </div>
+          <div class="apps-cat-block" data-apps-block="messaging" id="apps-cat-messaging">
+            <h3 class="apps-cat-title">Messaging</h3>
+            <div class="brand-grid app-card-grid">
+            <article class="app-card" data-app-tile data-app-key="slack" data-name="slack channels chat mention" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Slack details">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.2" y="9.6" width="7.2" height="3.3" rx="1.65" fill="#36C5F0"/><rect x="13.6" y="11.1" width="7.2" height="3.3" rx="1.65" fill="#2EB67D"/><rect x="9.6" y="3.2" width="3.3" height="7.2" rx="1.65" fill="#E01E5A"/><rect x="11.1" y="13.6" width="3.3" height="7.2" rx="1.65" fill="#ECB22E"/></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">Slack</span>
+                <span class="app-card__use">WorkPal answers in your channels and drafts replies from your inbox and calendar.</span>
+              </div>
+              <span class="app-card__add" aria-hidden="true">+</span>
+            </article>
+            <article class="app-card" data-app-tile data-app-key="teams" data-name="microsoft teams channels chat meetings" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Microsoft Teams details">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="3.5" width="17" height="17" rx="4" fill="#5059C9"/><circle cx="17.6" cy="7.4" r="2.7" fill="#7B83EB"/><path fill="#fff" d="M6.8 8h9v2.6h-3.1v7h-2.6v-7H6.8z"/></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">Microsoft Teams</span>
+                <span class="app-card__use">WorkPal answers in your Teams channels and takes notes in your Teams meetings.</span>
+              </div>
+              <span class="app-card__add" aria-hidden="true">+</span>
+            </article>
+            <article class="app-card" data-app-tile data-app-key="whatsapp" data-name="whatsapp messages chat customers" tabindex="0" role="button" aria-haspopup="dialog" aria-label="WhatsApp details">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#25D366" d="M12.1 2.2a9.8 9.8 0 0 0-8.4 15.1L2.2 22l4.9-1.4A9.8 9.8 0 1 0 12.1 2.2z"/><path fill="#fff" d="M9.4 7c-.2-.4-.4-.5-.6-.5h-.6c-.2 0-.5.1-.8.4-.2.3-.9.9-.9 2.2s.9 2.5 1.1 2.7c.1.2 1.9 3 4.7 4.1.6.3 1.1.4 1.5.5.6.2 1.2.2 1.6.1.5-.1 1.5-.6 1.7-1.2.2-.6.2-1.1.2-1.2-.1-.1-.2-.2-.5-.3l-1.9-.9c-.3-.1-.5-.2-.7.1l-.8 1a7.6 7.6 0 0 1-3.7-3.2l.9-.9c.2-.2.3-.4.2-.7z"/></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">WhatsApp</span>
+                <span class="app-card__use">WorkPal answers customer WhatsApp messages and drafts the replies for your yes.</span>
+              </div>
+              <span class="app-card__add" aria-hidden="true">+</span>
+            </article>
+            <article class="app-card" data-app-tile data-app-key="sms" data-name="sms text messages phone" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Text messages (SMS) details">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="3.5" width="19" height="17" rx="4" fill="#5F7161"/><path fill="#fff" d="M6.5 8h11M6.5 11.5h11M6.5 15h6.5" stroke="#fff" stroke-width="1.9" stroke-linecap="round"/></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">Text messages (SMS)</span>
+                <span class="app-card__use">WorkPal texts you the one thing that needs you, and customers can text your number.</span>
+              </div>
+              <span class="app-card__add" aria-hidden="true">+</span>
+            </article>
+            </div>
+          </div>
+          <div class="apps-cat-block" data-apps-block="tasks" id="apps-cat-tasks">
+            <h3 class="apps-cat-title">Tasks &amp; projects</h3>
+            <div class="brand-grid app-card-grid">
+            <article class="app-card" data-app-tile data-app-key="trello" data-name="trello boards cards tasks" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Trello details">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3" fill="#0079BF"/><rect x="6.8" y="6.8" width="4" height="10.4" rx="1" fill="#fff"/><rect x="13.2" y="6.8" width="4" height="6.4" rx="1" fill="#fff"/></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">Trello</span>
+                <span class="app-card__use">WorkPal moves cards along as work finishes and flags what is stuck.</span>
+              </div>
+              <span class="app-card__add" aria-hidden="true">+</span>
+            </article>
+            <article class="app-card" data-app-tile data-app-key="asana" data-name="asana tasks projects" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Asana details">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="6.9" r="3.1" fill="#FB636B"/><circle cx="6.9" cy="15.6" r="3.1" fill="#FB636B"/><circle cx="17.1" cy="15.6" r="3.1" fill="#FB636B"/></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">Asana</span>
+                <span class="app-card__use">WorkPal keeps tasks updated and chases the ones going quiet.</span>
+              </div>
+              <span class="app-card__add" aria-hidden="true">+</span>
+            </article>
+            <article class="app-card" data-app-tile data-app-key="monday" data-name="monday boards work" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Monday details">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6.4" cy="15.2" r="2.6" fill="#FF3D57"/><rect x="10.2" y="5.8" width="3.4" height="11.5" rx="1.7" transform="rotate(24 11.9 11.5)" fill="#FFCC00"/><rect x="15.8" y="5.8" width="3.4" height="11.5" rx="1.7" transform="rotate(24 17.5 11.5)" fill="#00CA72"/></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">Monday</span>
+                <span class="app-card__use">WorkPal updates your boards and flags the rows that need you.</span>
+              </div>
+              <span class="app-card__add" aria-hidden="true">+</span>
+            </article>
+            <article class="app-card" data-app-tile data-app-key="clickup" data-name="clickup tasks lists" tabindex="0" role="button" aria-haspopup="dialog" aria-label="ClickUp details">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#7B68EE" d="M12 3.8l7.6 8.7h-4.5L12 9.1l-3.1 3.4H4.4z"/><rect x="7" y="15.6" width="10" height="3.4" rx="1.7" fill="#FD71AF"/></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">ClickUp</span>
+                <span class="app-card__use">WorkPal keeps tasks and lists current, and flags what is overdue.</span>
+              </div>
+              <span class="app-card__add" aria-hidden="true">+</span>
+            </article>
+            <article class="app-card" data-app-tile data-app-key="todoist" data-name="todoist tasks personal list" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Todoist details">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.6" fill="#E44332"/><path stroke="#fff" stroke-width="2.1" stroke-linecap="round" d="M7.6 8.9l6.6 3.5M7.6 13.3l6.6 3.5"/></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">Todoist</span>
+                <span class="app-card__use">WorkPal keeps your personal list in step with your jobs.</span>
+              </div>
+              <span class="app-card__add" aria-hidden="true">+</span>
+            </article>
+            <article class="app-card" data-app-tile data-app-key="airtable" data-name="airtable tables records database" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Airtable details">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#F82B60" d="M13.3 4.1L3.5 8l2.9 1.2 9.9-3.9z"/><path fill="#FFBF00" d="M17.6 9.3l-8.2 3.2 2.9 1.2 8.2-3.2z"/><path fill="#2D7FF9" d="M13.3 14.5l-2.9-1.2-1.1 6.1 3-1.2z"/></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">Airtable</span>
+                <span class="app-card__use">WorkPal reads and updates your tables, like client lists and stock.</span>
+              </div>
+              <span class="app-card__add" aria-hidden="true">+</span>
+            </article>
+            </div>
+          </div>
+          <div class="apps-cat-block" data-apps-block="meetings" id="apps-cat-meetings">
+            <h3 class="apps-cat-title">Meeting notes</h3>
+            <div class="brand-grid app-card-grid">
+            <article class="app-card" data-app-tile data-app-key="zoom" data-name="zoom meetings video calls" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Zoom details">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="5" width="19" height="14" rx="4" fill="#2D8CFF"/><path fill="#fff" d="M7 9.2A1.8 1.8 0 0 1 8.8 7.4h4A1.8 1.8 0 0 1 14.6 9.2v5.6a1.8 1.8 0 0 1-1.8 1.8h-4A1.8 1.8 0 0 1 7 14.8z"/><path fill="#fff" d="M15.9 10.9l3.9-2.3v6.8l-3.9-2.3z"/></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">Zoom</span>
+                <span class="app-card__use">WorkPal joins your Zoom meetings as a named guest and takes the notes.</span>
+              </div>
+              <span class="app-card__add" aria-hidden="true">+</span>
+            </article>
+            </div>
+          </div>
+          <div class="apps-cat-block" data-apps-block="finance" id="apps-cat-finance">
+            <h3 class="apps-cat-title">Finance</h3>
+            <div class="brand-grid app-card-grid">
+            <article class="app-card" data-app-tile data-app-key="quickbooks" data-name="quickbooks invoices books accounting payments" tabindex="0" role="button" aria-haspopup="dialog" aria-label="QuickBooks details">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5" fill="#2CA01C"/><text x="12" y="16.2" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="8.5" font-weight="700" fill="#fff">qb</text></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">QuickBooks</span>
+                <span class="app-card__use">WorkPal watches for unpaid invoices and drafts the chase.</span>
+              </div>
+              <span class="app-card__add" aria-hidden="true">+</span>
+            </article>
+            <article class="app-card" data-app-tile data-app-key="stripe" data-name="stripe payments cards charges" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Stripe details">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="4" fill="#635BFF"/><text x="12" y="16.9" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="12" font-weight="700" fill="#fff">S</text></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">Stripe</span>
+                <span class="app-card__use">WorkPal watches payments come in and flags the ones that fail.</span>
+              </div>
+              <span class="app-card__add" aria-hidden="true">+</span>
+            </article>
+            <article class="app-card" data-app-tile data-app-key="xero" data-name="xero invoices books accounting" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Xero details">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.6" fill="#13B5EA"/><text x="12" y="15.3" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="6.8" font-weight="700" fill="#fff">xero</text></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">Xero</span>
+                <span class="app-card__use">WorkPal watches unpaid invoices in Xero and drafts the chase.</span>
+              </div>
+              <span class="app-card__add" aria-hidden="true">+</span>
+            </article>
+            <article class="app-card" data-app-tile data-app-key="shopify" data-name="shopify orders shop store customers" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Shopify details">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="#95BF47" d="M8.1 7.6C8.1 5 9.9 3 12 3s3.9 2 3.9 4.6h3.3l1 13.4H3.8l1-13.4z"/><path fill="#5E8E3E" d="M12 4.6c-1.2 0-2.2 1.3-2.2 3H8.1C8.1 5 9.9 3 12 3s3.9 2 3.9 4.6h-1.7c0-1.7-1-3-2.2-3z"/><text x="12" y="16.6" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="8" font-weight="700" fill="#fff">S</text></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">Shopify</span>
+                <span class="app-card__use">WorkPal watches orders and flags customers waiting on a reply.</span>
+              </div>
+              <span class="app-card__add" aria-hidden="true">+</span>
+            </article>
+            </div>
+          </div>
+          <div class="apps-cat-block" data-apps-block="marketing" id="apps-cat-marketing">
+            <h3 class="apps-cat-title">Marketing &amp; social</h3>
+            <div class="brand-grid app-card-grid">
+            <article class="app-card" data-app-tile data-app-key="facebook" data-name="facebook page posts messages comments" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Facebook details">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.6" fill="#1877F2"/><text x="12.9" y="17.8" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="13.5" font-weight="700" fill="#fff">f</text></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">Facebook</span>
+                <span class="app-card__use">WorkPal drafts replies to your page messages and comments for your yes.</span>
+              </div>
+              <span class="app-card__add" aria-hidden="true">+</span>
+            </article>
+            <article class="app-card" data-app-tile data-app-key="instagram" data-name="instagram posts messages comments" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Instagram details">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="igGrad" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#FEDA75"/><stop offset=".5" stop-color="#D62976"/><stop offset="1" stop-color="#4F5BD5"/></linearGradient></defs><rect x="3" y="3" width="18" height="18" rx="5.2" fill="url(#igGrad)"/><circle cx="12" cy="12" r="4.1" fill="none" stroke="#fff" stroke-width="1.8"/><circle cx="17.1" cy="6.9" r="1.25" fill="#fff"/></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">Instagram</span>
+                <span class="app-card__use">WorkPal drafts replies to your Instagram messages and comments for your yes.</span>
+              </div>
+              <span class="app-card__add" aria-hidden="true">+</span>
+            </article>
+            <article class="app-card" data-app-tile data-app-key="linkedin" data-name="linkedin posts professional network" tabindex="0" role="button" aria-haspopup="dialog" aria-label="LinkedIn details">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="2.5" width="19" height="19" rx="3" fill="#0A66C2"/><text x="12" y="16.9" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="10.5" font-weight="700" fill="#fff">in</text></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">LinkedIn</span>
+                <span class="app-card__use">WorkPal drafts posts and replies from your work, and waits for your yes.</span>
+              </div>
+              <span class="app-card__add" aria-hidden="true">+</span>
+            </article>
+            <article class="app-card" data-app-tile data-app-key="youtube" data-name="youtube videos comments channel" tabindex="0" role="button" aria-haspopup="dialog" aria-label="YouTube details">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5.5" width="20" height="13" rx="3.5" fill="#FF0000"/><path fill="#fff" d="M10.2 9.3l4.8 2.7-4.8 2.7z"/></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">YouTube</span>
+                <span class="app-card__use">WorkPal drafts replies to comments on your videos for your yes.</span>
+              </div>
+              <span class="app-card__add" aria-hidden="true">+</span>
+            </article>
+            <article class="app-card" data-app-tile data-app-key="x" data-name="x twitter posts tweets" tabindex="0" role="button" aria-haspopup="dialog" aria-label="X (Twitter) details">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="2.5" width="19" height="19" rx="4" fill="#000000"/><text x="12" y="17" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="12" font-weight="700" fill="#fff">X</text></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">X (Twitter)</span>
+                <span class="app-card__use">WorkPal drafts posts and replies on X for your yes.</span>
+              </div>
+              <span class="app-card__add" aria-hidden="true">+</span>
+            </article>
+            <article class="app-card" data-app-tile data-app-key="mailchimp" data-name="mailchimp newsletters email campaigns" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Mailchimp details">
               <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="4" fill="#FFE01B"/><text x="12" y="16.9" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="11.5" font-weight="700" fill="#241C15">M</text></svg></span>
               <div class="app-card__main">
                 <span class="app-card__name">Mailchimp</span>
                 <span class="app-card__use">WorkPal drafts your newsletters from your week's work, for your yes.</span>
               </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="Mailchimp">Connect</button>
+              <span class="app-card__add" aria-hidden="true">+</span>
             </article>
-            <article class="app-card" data-app-tile data-name="wordpress site blog posts website">
+            <article class="app-card" data-app-tile data-app-key="wordpress" data-name="wordpress site blog posts website" tabindex="0" role="button" aria-haspopup="dialog" aria-label="WordPress details">
               <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.6" fill="#21759B"/><text x="12" y="17.4" text-anchor="middle" font-family="Georgia,serif" font-size="12.5" font-weight="700" fill="#fff">W</text></svg></span>
               <div class="app-card__main">
                 <span class="app-card__name">WordPress</span>
                 <span class="app-card__use">WorkPal drafts posts for your site and waits for your yes.</span>
               </div>
-              <button class="brand-tile__connect" type="button" data-apps-connect="WordPress">Connect</button>
+              <span class="app-card__add" aria-hidden="true">+</span>
+            </article>
+            </div>
+          </div>
+          <div class="apps-cat-block" data-apps-block="scheduling" id="apps-cat-scheduling">
+            <h3 class="apps-cat-title">Scheduling</h3>
+            <div class="brand-grid app-card-grid">
+            <article class="app-card" data-app-tile data-app-key="calendly" data-name="calendly bookings appointments scheduling" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Calendly details">
+              <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.4" fill="#006BFF"/><path fill="none" stroke="#fff" stroke-width="2.2" d="M17.6 8.1a6.1 6.1 0 1 0 0 7.8"/><path stroke="#fff" stroke-width="2" stroke-linecap="round" d="M12 8.8V12l2.5 1.6"/></svg></span>
+              <div class="app-card__main">
+                <span class="app-card__name">Calendly</span>
+                <span class="app-card__use">WorkPal reads new bookings into your day and preps each one.</span>
+              </div>
+              <span class="app-card__add" aria-hidden="true">+</span>
             </article>
             </div>
           </div>
           <p class="apps-note" id="apps-no-match" hidden>No apps match that search.</p>
+          <article class="app-card app-card--missing" data-apps-missing>
+            <div class="app-card__main">
+              <span class="app-card__name">Can&rsquo;t find your tool? Ask WorkPal to try anyway</span>
+              <span class="app-card__use">This shelf shows the common tools. The full catalog behind WorkPal holds hundreds more, and if yours is missing you can ask for it in chat and WorkPal will check whether it can be connected.</span>
+            </div>
+            <button class="mwp-btn mwp-btn--secondary" type="button" data-apps-chat>Chat with WorkPal</button>
+          </article>
           <p class="apps-note" id="apps-demo-note" role="status">Demo — connections switch on one at a time, under the My Work Pal name, and each one is checked live before WorkPal uses it. The hub behind them, Activepieces, carries 778 integrations.</p>
 
           <div class="app-list hub-signing">
@@ -2451,7 +2477,7 @@ body[data-view="customize"] .customview { display: block; }
           </div>
         </section>
 
-        <section class="apps-section" aria-label="WorkPal where you already work">
+<section class="apps-section" aria-label="WorkPal where you already work">
           <h2 class="mwp-section-title">
             <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
             WorkPal where you already work
@@ -2508,8 +2534,33 @@ body[data-view="customize"] .customview { display: block; }
             </article>
           </div>
         </section>
+
+        <div class="app-dialog-backdrop" data-app-dialog hidden>
+          <div class="app-dialog" role="dialog" aria-modal="true" aria-labelledby="app-dialog-name">
+            <button class="app-dialog__close" type="button" data-app-dialog-close aria-label="Close">
+              <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            </button>
+            <div class="app-dialog__head">
+              <span class="app-card__mark" data-dialog-mark aria-hidden="true"></span>
+              <div class="app-dialog__titles">
+                <h2 class="app-dialog__name" id="app-dialog-name" data-dialog-name></h2>
+                <p class="app-dialog__use" data-dialog-use></p>
+              </div>
+            </div>
+            <div class="app-dialog__actions">
+              <button class="mwp-btn mwp-btn--primary" type="button" data-dialog-connect>+ Connect</button>
+              <span class="app-status app-status--live" data-dialog-connected hidden><span class="app-status__dot"></span><span data-dialog-connected-label>Connected</span></span>
+            </div>
+            <h3 class="app-dialog__list-title">What WorkPal can read</h3>
+            <ul class="app-dialog__list" data-dialog-read></ul>
+            <h3 class="app-dialog__list-title">What WorkPal can change</h3>
+            <ul class="app-dialog__list" data-dialog-change></ul>
+            <p class="apps-note" data-dialog-note role="status"></p>
+          </div>
+        </div>
       </div>
     </div>
+
 
     <!-- Routines view: the built-in jobs, each with one calm
          switch. Switches persist through the page's state store.
@@ -3470,15 +3521,6 @@ body[data-view="customize"] .customview { display: block; }
   // Connect button is a demo and says so on screen — nothing in
   // this view fakes a live sign-in.
   (function(){
-    document.querySelectorAll('[data-apps-cat-link]').forEach(function(chip){
-      chip.addEventListener('click', function(){
-        var target = document.getElementById(chip.getAttribute('data-apps-cat-link'));
-        if (!target) return;
-        target.hidden = false;
-        var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-        target.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
-      });
-    });
     var note = document.getElementById('apps-demo-note');
     function setTabs(view){
       document.querySelectorAll('.tab[data-set-view]').forEach(function(t){
@@ -3545,6 +3587,17 @@ body[data-view="customize"] .customview { display: block; }
       },
       "meetings": {
             "notes": false
+      },
+      "apps": {
+            "email": false,
+            "crm": false,
+            "docs": false,
+            "messaging": false,
+            "tasks": false,
+            "meetings": false,
+            "finance": false,
+            "marketing": false,
+            "scheduling": false
       },
       "memory": {
             "about": "JobOS Technologies, the pilot business. We build AI and automation tools for small businesses. The owner is Ibrahim, based in Somerset, New Jersey. WorkPal answers the business line, +1 240 231 6158.",
@@ -3636,6 +3689,7 @@ body[data-view="customize"] .customview { display: block; }
         var key = f.getAttribute('data-memory');
         if (state.memory && typeof state.memory[key] === 'string') f.value = state.memory[key];
       });
+      if (typeof window.__mwpAppsApply === 'function') window.__mwpAppsApply();
     });
 
     // ---- View navigation: Routines / Meetings / Customize ----
@@ -3670,33 +3724,242 @@ body[data-view="customize"] .customview { display: block; }
     if (location.hash === '#meetings') openView('meetings');
     if (location.hash === '#customize') openView('customize');
 
-    // ---- Connected Apps: search filter + honest connect notes ----
+    // ---- Connected Apps: category filters, search, detail dialog ----
+    // The shelf follows the pattern Ibrahim approved on Nov 28:
+    // Connected first, the rest grouped by business category, and
+    // every app opens a dialog that says what WorkPal can read and
+    // what it can change before anything connects. The read/change
+    // lines below are written from what each app's connector piece
+    // genuinely does; where WorkPal only reads, the change list
+    // says so plainly. Chip selections persist through the store.
+    var APP_DETAILS = {
+      "phone":      { "read": ["Calls that come in on this number, and who called"],
+                      "change": ["Nothing. WorkPal answers this line and takes messages; it does not change anything on it."] },
+      "gmail":      { "read": ["Your emails and threads", "What is still waiting on a reply"],
+                      "change": ["Drafts replies and new emails for your yes", "Sends only after you approve", "Labels and files mail for the inbox tidy"] },
+      "gcal":       { "read": ["Your events, and what your day looks like"],
+                      "change": ["Creates, moves and cancels events when you ask", "Every change is read back to you first"] },
+      "outlook":    { "read": ["Your Outlook emails and threads"],
+                      "change": ["Drafts replies for your yes", "Sends only after you approve"] },
+      "slack":      { "read": ["Messages in the channels and threads WorkPal is part of"],
+                      "change": ["Posts replies in those channels, behind your approval"] },
+      "teams":      { "read": ["Messages in your Teams channels"],
+                      "change": ["Posts replies in those channels, behind your approval"] },
+      "whatsapp":   { "read": ["Customer messages sent to your WhatsApp number"],
+                      "change": ["Sends replies only after you approve them"] },
+      "zoom":       { "read": ["Your Zoom meetings and who is invited"],
+                      "change": ["Books and updates Zoom meetings when you ask"] },
+      "sms":        { "read": ["Texts sent to your WorkPal number"],
+                      "change": ["Sends texts only after you approve them"] },
+      "gsheets":    { "read": ["Your spreadsheets and the numbers in them"],
+                      "change": ["Adds and updates rows when you ask"] },
+      "gdocs":      { "read": ["Your documents"],
+                      "change": ["Creates documents and edits them from your notes"] },
+      "gdrive":     { "read": ["Your files and folders"],
+                      "change": ["Uploads files and creates folders where they belong"] },
+      "notion":     { "read": ["Your pages and databases"],
+                      "change": ["Creates and updates pages when you ask"] },
+      "dropbox":    { "read": ["Your files and folders"],
+                      "change": ["Uploads and files documents for you"] },
+      "trello":     { "read": ["Your boards, lists and cards"],
+                      "change": ["Creates cards and moves them as work finishes"] },
+      "asana":      { "read": ["Your tasks and projects"],
+                      "change": ["Creates tasks and updates their status"] },
+      "monday":     { "read": ["Your boards and items"],
+                      "change": ["Creates and updates items when you ask"] },
+      "clickup":    { "read": ["Your tasks and lists"],
+                      "change": ["Creates tasks and updates their status"] },
+      "todoist":    { "read": ["Your personal tasks"],
+                      "change": ["Adds tasks and checks them off when you ask"] },
+      "airtable":   { "read": ["Your tables and records"],
+                      "change": ["Adds and updates records when you ask"] },
+      "facebook":   { "read": ["Your page posts, comments and messages"],
+                      "change": ["Posts and replies only after your yes"] },
+      "instagram":  { "read": ["Your posts, comments and messages"],
+                      "change": ["Posts and replies only after your yes"] },
+      "linkedin":   { "read": ["Your profile and your recent posts"],
+                      "change": ["Posts text and links to your profile, after you approve"] },
+      "youtube":    { "read": ["Your videos and their comments"],
+                      "change": ["Drafts replies to comments for your yes"] },
+      "x":          { "read": ["Your posts and mentions"],
+                      "change": ["Posts and replies only after your yes"] },
+      "quickbooks": { "read": ["Your chart of accounts", "Invoices and bills", "Payments and transactions", "Customer and vendor contacts"],
+                      "change": ["Creates and updates invoices, bills and other records"] },
+      "stripe":     { "read": ["Payments, charges and payouts", "Failed payments that need a follow-up"],
+                      "change": [] },
+      "xero":       { "read": ["Invoices, bills and payments", "Customer contacts"],
+                      "change": ["Creates invoices and updates records when you ask"] },
+      "shopify":    { "read": ["Your orders, products and customers"],
+                      "change": ["Updates products and order details when you ask"] },
+      "hubspot":    { "read": ["Deals, contacts and companies"],
+                      "change": ["Creates and updates deals and contacts", "Logs the follow-ups WorkPal drafts"] },
+      "salesforce": { "read": ["Your leads, accounts and records"],
+                      "change": ["Creates and updates records when you ask"] },
+      "zoho":       { "read": ["Your leads, contacts and deals"],
+                      "change": ["Adds new leads and updates deals when you ask"] },
+      "calendly":   { "read": ["Your bookings and upcoming appointments"],
+                      "change": [] },
+      "mailchimp":  { "read": ["Your audiences and campaigns, and how they did"],
+                      "change": ["Adds subscribers and drafts campaigns for your yes"] },
+      "wordpress":  { "read": ["Your posts and pages"],
+                      "change": ["Creates draft posts for your yes"] }
+    };
+    var CAT_KEYS = ['email', 'crm', 'docs', 'messaging', 'tasks', 'meetings', 'finance', 'marketing', 'scheduling'];
     var search = document.getElementById('apps-search');
     var tiles = Array.prototype.slice.call(document.querySelectorAll('[data-app-tile]'));
+    var blocks = Array.prototype.slice.call(document.querySelectorAll('[data-apps-block]'));
     var noMatch = document.getElementById('apps-no-match');
-    if (search){
-      search.addEventListener('input', function(){
-        var q = search.value.trim().toLowerCase();
-        var shown = 0;
-        tiles.forEach(function(t){
-          var hit = !q || (t.getAttribute('data-name') || '').indexOf(q) >= 0;
-          t.hidden = !hit;
-          if (hit) shown++;
-        });
-        document.querySelectorAll('[data-apps-cat]').forEach(function(b){
-          var any = Array.prototype.some.call(b.querySelectorAll('[data-app-tile]'), function(t){ return !t.hidden; });
-          b.hidden = !any;
-        });
-        if (noMatch) noMatch.hidden = shown > 0;
+    var missingCard = document.querySelector('[data-apps-missing]');
+    var clearBtn = document.querySelector('[data-apps-clear]');
+    var connectedSection = document.getElementById('apps-connected-section');
+    var availCount = document.querySelector('[data-apps-available-count]');
+    var chips = Array.prototype.slice.call(document.querySelectorAll('[data-apps-filter]'));
+
+    function catOn(k){ return !!(state.apps && state.apps[k]); }
+    function anyCatOn(){ return CAT_KEYS.some(catOn); }
+
+    function applyApps(){
+      var q = search ? search.value.trim().toLowerCase() : '';
+      var filtering = anyCatOn();
+      var visibleTotal = 0, visibleAvail = 0, visibleConnected = 0;
+      tiles.forEach(function(t){
+        var block = t.closest('[data-apps-block]');
+        var inConnected = !!t.closest('#apps-connected-grid');
+        var matchQ = !q || (t.getAttribute('data-name') || '').indexOf(q) >= 0;
+        var matchC = inConnected || !block || !filtering || catOn(block.getAttribute('data-apps-block'));
+        var vis = matchQ && matchC;
+        t.hidden = !vis;
+        if (vis){
+          visibleTotal++;
+          if (block) visibleAvail++;
+          if (inConnected) visibleConnected++;
+        }
       });
+      blocks.forEach(function(b){
+        var catOk = !filtering || catOn(b.getAttribute('data-apps-block'));
+        var any = Array.prototype.some.call(b.querySelectorAll('[data-app-tile]'), function(t){ return !t.hidden; });
+        b.hidden = !(catOk && any);
+      });
+      document.querySelectorAll('[data-apps-cat]').forEach(function(b){
+        var any = Array.prototype.some.call(b.querySelectorAll('[data-app-tile]'), function(t){ return !t.hidden; });
+        b.hidden = !any;
+      });
+      if (connectedSection) connectedSection.hidden = !!q && visibleConnected === 0;
+      if (availCount) availCount.textContent = String(visibleAvail);
+      if (noMatch) noMatch.hidden = !(q && visibleTotal === 0);
+      if (missingCard) missingCard.hidden = !!(q && visibleTotal === 0);
+      chips.forEach(function(chip){
+        var on = catOn(chip.getAttribute('data-apps-filter'));
+        chip.setAttribute('aria-pressed', on ? 'true' : 'false');
+        var sign = chip.querySelector('.apps-cat-chip__sign');
+        if (sign) sign.textContent = on ? '\u00d7' : '+';
+      });
+      if (clearBtn) clearBtn.hidden = !filtering;
     }
-    var note = document.getElementById('apps-demo-note');
-    document.querySelectorAll('[data-apps-connect]').forEach(function(b){
-      b.addEventListener('click', function(){
-        if (note) note.textContent = 'Demo \u2014 ' + b.getAttribute('data-apps-connect') +
-          ' connects through the hub at your sign-in sitting, under the My Work Pal name. Nothing was connected.';
+    window.__mwpAppsApply = applyApps;
+
+    chips.forEach(function(chip){
+      chip.addEventListener('click', function(){
+        var k = chip.getAttribute('data-apps-filter');
+        if (!state.apps) state.apps = {};
+        state.apps[k] = !state.apps[k];
+        save();
+        applyApps();
       });
     });
+    if (clearBtn){
+      clearBtn.addEventListener('click', function(){
+        if (!state.apps) state.apps = {};
+        CAT_KEYS.forEach(function(k){ state.apps[k] = false; });
+        save();
+        applyApps();
+      });
+    }
+    if (search) search.addEventListener('input', applyApps);
+
+    var chatBtn = document.querySelector('[data-apps-chat]');
+    if (chatBtn) chatBtn.addEventListener('click', closeView);
+
+    // ---- App detail dialog ----
+    var backdrop = document.querySelector('[data-app-dialog]');
+    var dlgName = document.querySelector('[data-dialog-name]');
+    var dlgUse = document.querySelector('[data-dialog-use]');
+    var dlgMark = document.querySelector('[data-dialog-mark]');
+    var dlgRead = document.querySelector('[data-dialog-read]');
+    var dlgChange = document.querySelector('[data-dialog-change]');
+    var dlgConnect = document.querySelector('[data-dialog-connect]');
+    var dlgConnected = document.querySelector('[data-dialog-connected]');
+    var dlgConnectedLabel = document.querySelector('[data-dialog-connected-label]');
+    var dlgNote = document.querySelector('[data-dialog-note]');
+    var lastFocus = null;
+
+    function fillList(ul, items, emptyLine){
+      if (!ul) return;
+      ul.innerHTML = '';
+      var list = (items && items.length) ? items : [emptyLine];
+      list.forEach(function(item){
+        var li = document.createElement('li');
+        li.textContent = item;
+        ul.appendChild(li);
+      });
+    }
+    function openAppDialog(card){
+      var key = card.getAttribute('data-app-key');
+      var details = APP_DETAILS[key] || { "read": [], "change": [] };
+      var nameEl = card.querySelector('.app-card__name');
+      var useEl = card.querySelector('.app-card__use');
+      var markEl = card.querySelector('.app-card__mark');
+      if (dlgName) dlgName.textContent = nameEl ? nameEl.textContent : '';
+      if (dlgUse) dlgUse.textContent = useEl ? useEl.textContent : '';
+      if (dlgMark){
+        dlgMark.innerHTML = markEl ? markEl.innerHTML : '';
+        dlgMark.className = markEl ? markEl.className : 'app-card__mark';
+        dlgMark.setAttribute('data-dialog-mark', '');
+      }
+      var connected = card.getAttribute('data-app-connected');
+      if (dlgConnect) dlgConnect.hidden = !!connected;
+      if (dlgConnected){
+        dlgConnected.hidden = !connected;
+        if (connected && dlgConnectedLabel) dlgConnectedLabel.textContent = connected;
+      }
+      if (dlgConnect) dlgConnect.setAttribute('data-dialog-connect-name', nameEl ? nameEl.textContent : '');
+      fillList(dlgRead, details.read, 'Nothing yet.');
+      fillList(dlgChange, details.change, 'Nothing \u2014 WorkPal only reads from this app.');
+      if (dlgNote) dlgNote.textContent = '';
+      lastFocus = card;
+      if (backdrop) backdrop.hidden = false;
+      var closeBtn = document.querySelector('[data-app-dialog-close]');
+      if (closeBtn) closeBtn.focus();
+    }
+    function closeAppDialog(){
+      if (backdrop) backdrop.hidden = true;
+      if (lastFocus && lastFocus.focus) lastFocus.focus();
+    }
+    document.querySelectorAll('[data-app-key]').forEach(function(card){
+      card.addEventListener('click', function(){ openAppDialog(card); });
+      card.addEventListener('keydown', function(e){
+        if (e.key === 'Enter' || e.key === ' '){
+          e.preventDefault();
+          openAppDialog(card);
+        }
+      });
+    });
+    if (dlgConnect){
+      dlgConnect.addEventListener('click', function(){
+        if (dlgNote) dlgNote.textContent = 'Demo \u2014 ' + dlgConnect.getAttribute('data-dialog-connect-name') +
+          ' connects through the hub at your sign-in sitting, under the My Work Pal name. Nothing was connected.';
+      });
+    }
+    var dlgClose = document.querySelector('[data-app-dialog-close]');
+    if (dlgClose) dlgClose.addEventListener('click', closeAppDialog);
+    if (backdrop){
+      backdrop.addEventListener('click', function(e){ if (e.target === backdrop) closeAppDialog(); });
+    }
+    document.addEventListener('keydown', function(e){
+      if (e.key === 'Escape' && backdrop && !backdrop.hidden) closeAppDialog();
+    });
+
+    applyApps();
   })();
 </script>
 <script>
