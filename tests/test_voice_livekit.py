@@ -309,6 +309,101 @@ def test_await_callee_waits_only_for_outbound_jobs():
     assert bare.waited_for == []
 
 
+# ---------------------------------------------------------------------------
+# WP19: turn timing. The framework defaults (endpointing 0.5s/3.0s,
+# interruption 0.5s) were the robotic pause and the talking-over of the
+# Nov 27, 2026 live tests; the tuned values live in voice_config, in one
+# place, and reach the session as its turn_handling.
+# ---------------------------------------------------------------------------
+
+from mwp_voice.voice_config import resolve_turn_timing  # noqa: E402
+
+
+def test_turn_timing_defaults_are_the_tuned_values():
+    timing = resolve_turn_timing({})
+    assert timing.min_endpointing_delay == 0.3
+    assert timing.max_endpointing_delay == 2.0
+    assert timing.min_interruption_duration == 0.3
+    assert timing.min_interruption_words == 0
+    assert timing.resume_false_interruption is True
+    assert timing.session_turn_handling() == {
+        "endpointing": {"min_delay": 0.3, "max_delay": 2.0},
+        "interruption": {
+            "min_duration": 0.3,
+            "min_words": 0,
+            "resume_false_interruption": True,
+        },
+    }
+
+
+def test_turn_timing_environment_overrides():
+    env = {
+        "MWP_MIN_ENDPOINTING_DELAY": "0.45",
+        "MWP_MAX_ENDPOINTING_DELAY": "2.5",
+        "MWP_MIN_INTERRUPTION_DURATION": "0.2",
+        "MWP_MIN_INTERRUPTION_WORDS": "2",
+    }
+    timing = resolve_turn_timing(env)
+    assert timing.min_endpointing_delay == 0.45
+    assert timing.max_endpointing_delay == 2.5
+    assert timing.min_interruption_duration == 0.2
+    assert timing.min_interruption_words == 2
+
+
+def test_turn_timing_bad_values_fall_back_to_the_defaults():
+    # A typo in the environment must never change how a live call feels.
+    env = {
+        "MWP_MIN_ENDPOINTING_DELAY": "banana",
+        "MWP_MAX_ENDPOINTING_DELAY": "-1",
+        "MWP_MIN_INTERRUPTION_DURATION": "0",
+        "MWP_MIN_INTERRUPTION_WORDS": "-2",
+    }
+    timing = resolve_turn_timing(env)
+    assert timing.min_endpointing_delay == 0.3
+    assert timing.max_endpointing_delay == 2.0
+    assert timing.min_interruption_duration == 0.3
+    assert timing.min_interruption_words == 0
+
+
+def test_turn_timing_max_delay_is_never_below_the_min():
+    env = {"MWP_MIN_ENDPOINTING_DELAY": "1.5", "MWP_MAX_ENDPOINTING_DELAY": "0.5"}
+    timing = resolve_turn_timing(env)
+    assert timing.max_endpointing_delay == timing.min_endpointing_delay == 1.5
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("livekit") is None,
+    reason="livekit-agents is not installed in this environment",
+)
+def test_session_accepts_the_tuned_turn_handling(tmp_path, monkeypatch):
+    import asyncio
+
+    from livekit.agents import AgentSession
+
+    from mwp_voice.conversation import ConversationEngine
+    from mwp_voice.foundation_bridge import VoiceBridge
+
+    monkeypatch.setenv("CHIEF_OF_STAFF_HERMES_HOME", str(tmp_path / "standin-home"))
+    bridge = VoiceBridge.sample(tmp_path / "ws")
+    action = bridge.seed_follow_up()
+    engine = ConversationEngine(
+        bridge, assistant_name="Pal", business_name="Sample Co", owner_name="Demo Owner"
+    )
+    agent = livekit_worker._EngineAgent.build(bridge, engine)
+    turn_handling = resolve_turn_timing({}).session_turn_handling()
+
+    async def go() -> None:
+        async with AgentSession(turn_handling=turn_handling) as session:
+            await session.start(agent)
+            await session.run(user_input="Yes")   # owner confirms identity
+            await session.run(user_input="No")    # declines the queued item
+
+    asyncio.run(go())
+    assert bridge.action_state(action["id"]) == "requested"  # declined, unsent
+    assert bridge.sent == []
+    bridge.close()
+
+
 @pytest.mark.skipif(
     importlib.util.find_spec("livekit") is None,
     reason="livekit-agents is not installed in this environment",

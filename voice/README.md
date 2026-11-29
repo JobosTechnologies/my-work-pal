@@ -99,6 +99,32 @@ calls. The researched shortlist — Cartesia, ElevenLabs (the Nigerian
 voices), Deepgram Aura-2, and the open-source options with their
 licenses — is in `docs/voice-options.md`.
 
+## Call timing (WP19)
+
+The live-test complaint was feel: the assistant paused a beat too long
+before replying, and kept talking a beat too long when the owner jumped
+in. Both are session values, and they now live in one place —
+`voice_config.resolve_turn_timing`, resolved into the AgentSession's
+`turn_handling` by the worker:
+
+| Value | Tuned | Framework default | What it does |
+|---|---|---|---|
+| `min_endpointing_delay` | 0.3s | 0.5s | Silence after the owner stops before the turn counts as ended and the assistant answers. |
+| `max_endpointing_delay` | 2.0s | 3.0s | The cap when endpointing is unsure the owner finished — the robotic gap, shortened. |
+| `min_interruption_duration` | 0.3s | 0.5s | How much owner speech stops the assistant mid-line and hands them the floor. |
+| `min_interruption_words` | 0 | 0 | No word-count gate on top of the duration; waiting for transcribed words would re-add the recognition lag. |
+
+`resume_false_interruption` stays on: a cough that produces no words
+lets the assistant pick its sentence back up instead of losing it.
+Each value has an `MWP_*` environment override (see voice_config.py);
+a bad value falls back to the tuned default rather than changing how a
+live call feels. Endpointing stays VAD-based (silero): the LiveKit
+turn-detection model remains a separate licensing decision, and if it
+is adopted it plugs into the same `turn_handling` shape. Verified by
+the config tests and a real-session acceptance test in
+`tests/test_voice_livekit.py`; a live call's feel can only be judged on
+a real call.
+
 ## Run the proof
 
 From the repo root, with the foundation venv:

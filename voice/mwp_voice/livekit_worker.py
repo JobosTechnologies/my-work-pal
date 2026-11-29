@@ -30,7 +30,11 @@ voice/requirements-voice.txt:
   resolved from ``MWP_TTS_MODEL`` / ``MWP_TTS_VOICE`` by voice_config.py —
   see docs/voice-options.md. The turn-detection model is LiveKit's own and
   sits under the separate LiveKit Model License, not Apache-2.0 — see
-  voice/README.md.
+  voice/README.md. Turn timing is part of the same dial (WP19): the
+  session's endpointing and interruption values come from
+  voice_config.resolve_turn_timing, tuned shorter than the framework
+  defaults after the live tests found a robotic pause before replies
+  and talking-over when the owner jumped in.
 
 Outbound calling (WP7): the scheduler (scheduler.py) still owns every
 decision — when a call may be placed, quiet hours, retries, the urgent
@@ -67,6 +71,7 @@ from .voice_config import (
     resolve_outbound_config,
     resolve_owner_pin_hash,
     resolve_tts,
+    resolve_turn_timing,
 )
 
 
@@ -308,6 +313,11 @@ async def _entrypoint(ctx: Any) -> None:
     # gate: approvals proceed on a clear yes, with the gap audit-logged.
     pin_gate = PinGate(resolve_owner_pin_hash(), audit=bridge.note_pin_audit)
     session_kwargs: dict[str, Any] = {}
+    # Turn timing (WP19): how long the session waits before answering,
+    # and how quickly it yields when the owner speaks. The framework
+    # defaults were the robotic pause and the talking-over of the live
+    # tests; the tuned values live in voice_config.resolve_turn_timing.
+    session_kwargs["turn_handling"] = resolve_turn_timing().session_turn_handling()
     # Hosted inference speech (the dial's fast setting) when configured.
     if os.environ.get("MWP_STT_MODEL"):
         session_kwargs["stt"] = os.environ["MWP_STT_MODEL"]
