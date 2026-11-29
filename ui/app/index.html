@@ -1113,7 +1113,6 @@ html:has(.mwp-theme-picker input[value="system"]:checked) {
 }
 }
 
-<style>
 /* =====================================================================
    Inside pass — Home (Finish setup, Suggested for you, Recents),
    Routines, Meetings, Customize, and the brand-grid Connected Apps.
@@ -4020,6 +4019,17 @@ body[data-view="customize"] .customview { display: block; }
     });
     if (mq && mq.addEventListener) mq.addEventListener('change', function(){ if (pref === 'system') apply(); });
     apply();
+  })();
+</script>
+<script>
+  // View switches land at the top of the new view. The center pane
+  // (.main) is the element that actually scrolls, so watch for the
+  // body[data-view] switch every opener performs and reset it there.
+  (function(){
+    var main = document.querySelector('.main');
+    if (!main || typeof MutationObserver === 'undefined') return;
+    new MutationObserver(function(){ main.scrollTo(0, 0); })
+      .observe(document.body, { attributes: true, attributeFilter: ['data-view'] });
   })();
 </script>
 </body>
