@@ -19,10 +19,11 @@ provisioned yet; see "What remains for real telephony" below.
 | `mwp_voice/speech.py` | The latency dial as an interface: `mock`, `local` (faster-whisper + Kokoro), `cloud` (inside the LiveKit session). |
 | `mwp_voice/mock_provider.py` | A full call with no phone: scripted owner lines drive the real engine, gateway, and execution path; the record is transcript + events + audit. |
 | `mwp_voice/scheduler.py` | Outbound logic on the foundation's cron store: owner-set morning call time, quiet hours (held and logged, wake-up exception), the 10/30-minute retry pattern, the urgent-call daily limit, bad-time notes, and the WP20 per-item follow-up (one spaced follow-up, cancelled if the item is handled in the app first). Every decision is logged. It decides; it does not dial. |
+| `mwp_voice/scheduler_driver.py` | The scheduler's driver (WP21): on a tick it consumes the planner's due decisions (morning brief, per-item first calls, due follow-ups re-checked against the Review Queue at fire time; urgent calls via its `request_urgent` entry point), dials each "place" through the worker's async dial path, and records outcomes back through the planner. Idles quietly when outbound is unprovisioned or no owner phone is set; never overrides a hold. |
 | `mwp_voice/livekit_worker.py` | The LiveKit Agents worker (written against livekit-agents 1.9): session, barge-in, and speech around the same engine the mock suite proves. |
 | `mwp_voice/free_conversation.py` | Free conversation mode: a real LLM talks, with the bridge as tools. Approval still reaches the gateway only through worker code classifying the owner's transcribed words — never through a tool. |
 | `mwp_voice/pin_gate.py` | The call PIN gate (WP19): for a critical approval (foundation risk `high`), a clear yes must be followed by the owner's spoken PIN before the decision reaches the gateway. Holds only a salted hash; three failed attempts hold the item, audit-logged. |
-| `mwp_voice/voice_config.py` | The settings, resolved in one place: `MWP_TTS_MODEL` / `MWP_TTS_VOICE` (which hosted voice speaks), `MWP_CONVERSATION_MODE` (`scripted` / `free`), `MWP_LLM_MODEL`, `MWP_OWNER_PIN_HASH`. |
+| `mwp_voice/voice_config.py` | The settings, resolved in one place: `MWP_TTS_MODEL` / `MWP_TTS_VOICE` (which hosted voice speaks), `MWP_CONVERSATION_MODE` (`scripted` / `free`), `MWP_LLM_MODEL`, `MWP_OWNER_PIN_HASH`, and the WP21 driver settings (`MWP_OWNER_PHONE`, `MWP_SCHEDULER_DRIVER`, `MWP_SCHEDULER_TICK_SECONDS`). |
 | `mwp_voice/demo_call.py` | Two scripted calls, printed with checks: the full loop, and stop-the-task. |
 | `mwp_voice/local_speech_check.py` | Exercises the local speech setting once: Kokoro speaks a line, faster-whisper transcribes it back, timings printed. |
 
@@ -163,6 +164,44 @@ looks exactly like a human answer, and the item simply stays in the
 queue for the next regular call. Real detection, if a carrier ever
 offers it on this path, plugs into the same outcome slot.
 
+## The scheduler driver (WP21)
+
+Until WP21 the planner decided and a person dialled: `dial.py` was
+the only consumer of a "place". `mwp_voice/scheduler_driver.py` is
+the automated consumer. On a tick (default every 60 seconds,
+`MWP_SCHEDULER_TICK_SECONDS`) it asks the planner what is due and
+dials each "place" through the worker's async dial path, recording
+every outcome back through the planner so the retry rule, the one
+follow-up, the caps and the call log stay exactly as WP20 left them:
+
+- **Morning brief.** Due-ness is derived from the call log each tick
+  (first attempt at the owner's set time, retries at the planner's
+  10/30-minute delays), so a restarted driver resumes the day from
+  the log instead of ringing twice. A planner hold ends the morning.
+- **Follow-ups.** When a scheduled follow-up's time arrives, the
+  driver re-reads the item's state from the Review Queue at that
+  moment and hands it to `plan_followup`: handled in the app means
+  cancelled, never dialled.
+- **First calls.** A waiting queue item with no call activity today
+  is offered to `plan_item_call` once; a hold is remembered until its
+  condition passes instead of being re-logged every tick.
+- **Urgent calls** stay event-driven: a trigger calls the driver's
+  `request_urgent`, which dials immediately on a "place" and logs
+  the outcome under the kind the daily limit counts.
+
+The guards are structural. The driver dials only when outbound is
+provisioned **and** `MWP_OWNER_PHONE` is set; otherwise each tick is
+a quiet no-op (no planner calls, no log entries, no error loop), and
+`MWP_SCHEDULER_DRIVER=off` stops it entirely. It never overrides a
+hold. Outcomes at this layer are the SIP layer's truth — the dial
+waits for an answer, so a returned dial is "answered" and a raised
+one is "no answer", with the technical error also logged as a
+`driver` / `dial_failed` entry; the `voicemail` outcome remains the
+conversation layer's to record, for the reason given above. The
+worker starts the driver from `main()` on its own thread with its
+own event loop, behind a guard that logs and swallows any start
+failure: a driver bug can never take down a live call.
+
 ## Run the proof
 
 From the repo root, with the foundation venv:
@@ -173,7 +212,7 @@ PYTHONPATH=voice .venv/bin/python -m pytest tests/test_voice_bridge.py \
     tests/test_voice_conversation.py tests/test_voice_scheduler.py \
     tests/test_voice_speech.py tests/test_voice_livekit.py \
     tests/test_voice_free_mode.py tests/test_voice_pin.py \
-    tests/test_voice_followup.py
+    tests/test_voice_followup.py tests/test_voice_driver.py
 ```
 
 `tests/test_voice_livekit.py` additionally drives the engine through a real
