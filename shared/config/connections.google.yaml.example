@@ -110,3 +110,19 @@ connections:
       # an owner connected. Per-owner endpoint + token, issued by the host.
       endpoint: ""                        # filled in by the host at provisioning
       token_env: "MWP_ACTIVEPIECES_MCP_TOKEN"
+
+  # Meeting bot (WP37) — the agent joins Zoom / Teams / Google Meet
+  # calls live through a meeting-bot service used as a utility, the
+  # way Telnyx is the phone carrier: the service only joins, records
+  # and transcribes; the notes and the review queue stay ours. The
+  # first provider is Recall.ai. The API key is named here by
+  # environment variable ONLY, never by value; it is set on the
+  # worker as RECALL_API_KEY. api_base_url is Recall's regional
+  # endpoint — the key only works in the region the Recall account
+  # was created in. Whether any bot is ever dispatched is the
+  # owner's meetings.auto_join switch in company.yaml (default
+  # false) — see shared/scripts/providers/meeting_bot.py.
+  meeting_bot:
+    provider: "recall"
+    api_key_env: "RECALL_API_KEY"
+    api_base_url: "https://us-east-1.recall.ai"   # or us-west-2 / eu-central-1 / ap-northeast-1

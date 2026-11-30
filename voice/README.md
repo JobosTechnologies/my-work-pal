@@ -531,6 +531,13 @@ transcript intake from where transcripts already land. Slack is the
 remaining platform on the list; it was wired as a direct provider in
 WP35 — see the Slack section below.
 
+**Update (WP37): the decision is made.** On Nov 30, 2026 Ibrahim
+chose the meeting-bot service: the agent joins calls live through
+Recall.ai behind a provider seam — see "The meeting bot joins
+calls (WP37)" below. WP34's intake gained a fourth source for it
+(the `bot:<bot id>` candidate), exactly as this section's design
+anticipated.
+
 Tests (all seams faked): `tests/test_meetings_wp34.py` (20 tests).
 
 ## Slack (WP35)
@@ -618,6 +625,115 @@ workspace), and one approved `slack.post` prepared with
 `slack_actions.py prepare-post`, approved in the queue and executed,
 confirmed in `.audit/workspace.log`. Tests (all seams faked):
 `tests/test_slack_wp35.py` (18 tests).
+
+## The meeting bot joins calls (WP37)
+
+**The decision (Ibrahim's, Nov 30, 2026): "let have our agent join
+calls."** The WP34 join-bot question is answered: the agent joins
+Zoom, Teams and Google Meet calls live, through a meeting-bot
+service used as a utility — the same category as the phone carrier.
+The service only joins, records and transcribes; our code, brain,
+notes and review queue stay ours. The first provider is Recall.ai,
+behind a seam (`shared/scripts/providers/meeting_bot.py`) that keeps
+every provider-specific fact in one file, so the service can be
+swapped — or replaced later by our own platform bot registrations
+(an Azure bot for Teams, a Zoom Meeting SDK app) — without the
+driver, the intake or the brief changing.
+
+**The seam.** `MeetingBotProvider`: `create_bot(meeting_url,
+bot_name, metadata)` → bot id; `get_bot(bot_id)` → a normalized
+status (`scheduled` / `joining` / `in_call` / `processing` /
+`done` / `failed`, with the provider's own code and message kept);
+`get_transcript(bot_id)` → `"Speaker: words"` lines, or "" when
+there is none; `send_chat_message` where the service supports it.
+The Recall mapping (regional base URL, `Token` auth, the
+`/api/v1/bot/` endpoints, the status-change codes) lives entirely
+in `RecallMeetingBotProvider`, over one injectable HTTP seam.
+Configuration is the house pattern: `connections.meeting_bot`
+names the provider, the API key's environment variable (default
+`RECALL_API_KEY`) and optionally the base URL — never a key value.
+No key: the provider reports not connected with the reason, and
+nothing fabricates a bot, a status or a transcript.
+
+**The driver** (`voice/mwp_voice/meeting_bot_driver.py`, started by
+the worker next to the other drivers; `MWP_MEETING_BOT=off` or
+sample mode keeps it off). On each tick it re-reads the workspace
+config, follows the bots already out, and dispatches new ones for
+meetings WP34's detection finds starting within the join window —
+2 minutes before the start, until the meeting's end. A dispatch
+needs the shared join decision (`meeting_bot.join_decision`, the
+same answer the daily brief prints): provider configured,
+`meetings.auto_join` on, platform enabled, join link present.
+State lives in `meetings/.bot-state.json` — one entry per meeting
+with its bot id, status, attempts and outcome — so restarts never
+double-dispatch and a bot already out is picked up where it stands.
+
+**Consent.** The bot's display name is the assistant's resolved
+name (WP31) plus " · WorkPal Notes". The first time it is in the
+call, it posts in the meeting chat: "Hi, I'm <name>, joining to
+take notes for <business>. I'm recording this meeting; let the
+host know if you'd like me to leave." One post per bot, recorded
+in the state.
+
+**Completion → notes.** Polling, not webhooks: the worker exposes
+no webhook endpoint for this, and the driver's tick already polls
+bot statuses — a webhook is a later option if one is ever hosted.
+When a bot reaches `done`, its transcript enters WP34's intake as
+a `bot:<bot id>` candidate (`meeting_notes.run_intake(...,
+extra_candidates=...)`), so the note, the summary and the queue
+items are produced by the same code path as Drive and drop-folder
+transcripts, idempotent by the same state file. A bot that ends
+with no transcript (meeting cancelled, bot removed, nobody joined)
+records that plainly in the meeting state — the service's own
+message where it gives one — and produces no note. A failed bot is
+retried once while its meeting is still joinable; a failed
+dispatch gets the same one-retry budget; then the failure stands,
+recorded. No retry loops.
+
+**Owner control.** `meetings.auto_join` in company.yaml defaults
+to FALSE — off is the standing behaviour, and the driver gates
+dispatch on it every tick, so flipping it takes effect with no
+restart. `meetings.join_platforms` optionally limits which
+platforms get a bot. A bot already in a call when the owner
+switches auto-join off is still followed to completion: the switch
+gates dispatch, not abandonment. The brief's meetings section now
+ends each meeting's line with whether a bot will join ("bot will
+join to take notes" / "no bot (reason)"), from the same join
+decision — the owner is never surprised. The WP31 settings surface
+is NOT extended in this build: exposing auto-join in the app's
+Settings is the follow-up, and company.yaml is the switch until
+then.
+
+**The sitting steps (not yet done).**
+
+1. Create a Recall.ai account (recall.ai) and an API key. Note the
+   region the account lives in — Recall keys work only against
+   their own region's endpoint (`us-east-1.recall.ai`,
+   `us-west-2.recall.ai`, `eu-central-1.recall.ai`,
+   `ap-northeast-1.recall.ai`).
+2. Set the key on the Railway worker service as `RECALL_API_KEY`
+   (console-to-Railway paste, like the other secrets).
+3. In the workspace `connections.yaml`, under
+   `connections.meeting_bot`, confirm `provider: "recall"`,
+   `api_key_env: "RECALL_API_KEY"` and the `api_base_url` for the
+   account's region.
+4. In the workspace `company.yaml`, set `meetings.auto_join: true`
+   (optionally with `join_platforms`).
+
+**The live-proof script.** With the sitting done: schedule a short
+Google Meet with a test attendee, starting a few minutes out. In
+the morning brief, the meeting's line reads "bot will join to take
+notes". At the start time, watch the bot appear in the meeting as
+"<Assistant name> · WorkPal Notes" and post the consent line in
+the chat. Say a few lines, including one decision and one "I will
+email …" commitment, then end the meeting. Within a tick or two,
+`meetings/notes/` holds the meeting note with the transcript, and
+the review queue holds the follow-up as a pending `mail.send` —
+nothing sent. `meetings/.bot-state.json` shows the meeting `done`
+with its note.
+
+Tests (all seams faked): `tests/test_meeting_bot_wp37.py`
+(24 tests).
 
 ## Run the proof
 

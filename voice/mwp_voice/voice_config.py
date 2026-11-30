@@ -618,6 +618,50 @@ def resolve_daily_loop_settings(
     )
 
 
+# -- the meeting bot driver (WP37) ---------------------------------------------
+# The meeting bot driver (meeting_bot_driver.py) watches the workspace
+# calendar and dispatches a meeting-bot service's bot to meetings the
+# owner has enabled auto-join for (company.yaml meetings.auto_join,
+# default off — the switch here only decides whether the DRIVER runs,
+# never whether a bot joins). Its settings follow the daily loop's
+# pattern: on unless the switch says off, a bad tick value falls back
+# to the default, and a real workspace is required before anything
+# runs, so a sample deployment never dispatches a bot.
+
+DEFAULT_MEETING_BOT_TICK_SECONDS = 60.0
+MIN_MEETING_BOT_TICK_SECONDS = 10.0  # below this the driver would spin on the calendar
+
+
+@dataclass(frozen=True)
+class MeetingBotSettings:
+    """The meeting bot driver's switches, resolved from the environment."""
+
+    enabled: bool = True
+    tick_seconds: float = DEFAULT_MEETING_BOT_TICK_SECONDS
+
+
+def resolve_meeting_bot_settings(
+    env: Mapping[str, str] | None = None,
+) -> MeetingBotSettings:
+    """Resolve the meeting bot settings; unusable values fall back safely.
+
+    The driver is on unless ``MWP_MEETING_BOT`` says off — but "on"
+    only ever means "watching": meeting_bot_driver additionally
+    requires a real workspace (``MWP_WORKSPACE_DIR``), a configured
+    bot provider and the owner's ``meetings.auto_join`` before any
+    bot is dispatched.
+    """
+    env = os.environ if env is None else env
+    raw_switch = (env.get("MWP_MEETING_BOT") or "").strip().lower()
+    tick = _seconds_setting(
+        env, "MWP_MEETING_BOT_TICK_SECONDS", DEFAULT_MEETING_BOT_TICK_SECONDS
+    )
+    return MeetingBotSettings(
+        enabled=raw_switch not in _DRIVER_OFF_VALUES,
+        tick_seconds=max(tick, MIN_MEETING_BOT_TICK_SECONDS),
+    )
+
+
 # -- the workspace API (WP30) ---------------------------------------------------
 # The app (the web service) cannot read this worker's volume, so the
 # worker serves its own workspace over a small internal HTTP API

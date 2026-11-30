@@ -1,0 +1,455 @@
+#!/usr/bin/env python3
+"""Meeting-bot provider seam (WP37) — the agent joins calls live.
+
+Ibrahim's decision (Nov 30, 2026): "let have our agent join calls."
+The joining runs through a meeting-bot service used as a UTILITY,
+the way the phone carrier (Telnyx) is a utility: our code, brain,
+notes and review queue stay ours; the service only joins the call,
+records it and transcribes it. This module is the seam that keeps
+that true — every provider-specific fact lives here, behind one
+interface, so the service can be swapped, or replaced later by our
+own platform bot registrations (an Azure bot for Teams, a Zoom
+Meeting SDK app), without the driver, the intake or the brief
+changing at all.
+
+The interface (:class:`MeetingBotProvider`):
+
+* ``create_bot(meeting_url, bot_name, metadata=...)`` -> bot id
+* ``get_bot(bot_id)`` -> a NORMALIZED status dict:
+  ``{id, status, code, message, meeting_url}`` where ``status`` is
+  one of ``scheduled`` / ``joining`` / ``in_call`` / ``processing`` /
+  ``done`` / ``failed``. ``done`` and ``failed`` are terminal.
+  ``code`` is the provider's own latest status word, kept so logs
+  and state can say exactly what the service reported.
+* ``get_transcript(bot_id)`` -> transcript text, one
+  ``"Speaker: words"`` line per utterance, or "" when the bot has
+  no transcript (nobody joined, the bot was removed, the meeting
+  was cancelled — the driver records that plainly, from the bot's
+  own status message where the service gives one).
+* ``send_chat_message(bot_id, message)`` -> bool, for providers
+  that support it (``supports_chat_message``).
+
+The first provider is Recall.ai (:class:`RecallMeetingBotProvider`).
+ALL Recall specifics — the regional base URL, the ``Token`` auth
+header, the ``/api/v1/bot/`` endpoints, the status-change codes —
+live in that one class, over one injectable HTTP seam, so a
+correction to the Recall mapping touches only this file.
+
+Configuration is the house pattern (WP34's Zoom seam, WP35's
+Slack): the workspace config's ``connections.meeting_bot`` section
+names the provider, the API key's ENVIRONMENT VARIABLE (default
+``RECALL_API_KEY``) and optionally the base URL — never a key value.
+Without the key the provider reports not connected with a plain
+reason and fabricates nothing: no bot, no status, no transcript.
+
+Auto-join policy also lives here, so the driver and the daily brief
+can never disagree about whether a bot will join:
+
+* ``meetings.auto_join`` in company.yaml — default FALSE. Off is
+  the standing behaviour: the bot joins nothing until the owner
+  turns it on.
+* ``meetings.join_platforms`` — an optional list (``zoom``,
+  ``google_meet``, ``teams``, ``other``); absent means all
+  platforms.
+* :func:`join_decision` answers for one meeting:
+  ``{will_join, reason}`` in plain words.
+"""
+from __future__ import annotations
+
+import os
+from typing import Any, Mapping
+
+PROVIDER_NAME = "recall"
+DEFAULT_API_KEY_ENV = "RECALL_API_KEY"
+DEFAULT_RECALL_BASE_URL = "https://us-east-1.recall.ai"
+
+# Normalized bot statuses. done/failed are the terminal pair.
+STATUS_SCHEDULED = "scheduled"
+STATUS_JOINING = "joining"
+STATUS_IN_CALL = "in_call"
+STATUS_PROCESSING = "processing"
+STATUS_DONE = "done"
+STATUS_FAILED = "failed"
+TERMINAL_STATUSES = frozenset({STATUS_DONE, STATUS_FAILED})
+
+
+class MeetingBotError(RuntimeError):
+    """A meeting-bot provider failure, in the provider's own words."""
+
+
+class MeetingBotNotConfiguredError(MeetingBotError):
+    """No API key: the provider cannot create or read any bot."""
+
+
+# ─── config ───────────────────────────────────────────────────────────
+
+
+def meeting_bot_config(config: Any) -> dict[str, Any]:
+    """The ``connections.meeting_bot`` section of a config ({} if absent)."""
+    if not isinstance(config, Mapping):
+        return {}
+    connections = config.get("connections")
+    if not isinstance(connections, Mapping):
+        return {}
+    section = connections.get("meeting_bot")
+    return dict(section) if isinstance(section, Mapping) else {}
+
+
+def meetings_config(config: Any) -> dict[str, Any]:
+    """The top-level ``meetings`` section of company.yaml ({} if absent)."""
+    if not isinstance(config, Mapping):
+        return {}
+    section = config.get("meetings")
+    return dict(section) if isinstance(section, Mapping) else {}
+
+
+_TRUTHY = frozenset({"true", "yes", "on", "1"})
+
+
+def _truthy(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in _TRUTHY
+    return False
+
+
+def auto_join_enabled(config: Any) -> bool:
+    """company.yaml ``meetings.auto_join`` — default FALSE, always."""
+    return _truthy(meetings_config(config).get("auto_join"))
+
+
+def join_platforms(config: Any) -> list[str] | None:
+    """company.yaml ``meetings.join_platforms``; None means all platforms."""
+    raw = meetings_config(config).get("join_platforms")
+    if not isinstance(raw, (list, tuple)):
+        return None
+    platforms = [str(p).strip().lower() for p in raw if str(p).strip()]
+    return platforms or None
+
+
+# ─── the interface ────────────────────────────────────────────────────
+
+
+class MeetingBotProvider:
+    """One meeting-bot service, behind the seam. See the module docstring."""
+
+    provider_name = "meeting_bot"
+    supports_chat_message = False
+
+    def configured(self) -> bool:
+        raise NotImplementedError
+
+    def status(self) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def create_bot(
+        self,
+        meeting_url: str,
+        bot_name: str,
+        *,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> str:
+        raise NotImplementedError
+
+    def get_bot(self, bot_id: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def get_transcript(self, bot_id: str) -> str:
+        raise NotImplementedError
+
+    def send_chat_message(self, bot_id: str, message: str) -> bool:
+        """Post a chat message into the call; False when unsupported."""
+        return False
+
+
+class _UnavailableProvider(MeetingBotProvider):
+    """A configured provider name this build does not know.
+
+    Reports itself honestly — never configured, never a bot — so a
+    typo in config degrades to "not connected" with the reason
+    named, instead of a crash or a silent Recall fallback.
+    """
+
+    def __init__(self, name: str) -> None:
+        self.provider_name = name or "meeting_bot"
+        self._name = name
+
+    def configured(self) -> bool:
+        return False
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "connected": False,
+            "configured": False,
+            "provider": self.provider_name,
+            "reason": (
+                f"Meeting bot is not connected: connections.meeting_bot.provider "
+                f"names {self._name!r}, which this build does not know "
+                f"(only 'recall' is built)."
+            ),
+        }
+
+    def _raise(self) -> None:
+        raise MeetingBotNotConfiguredError(self.status()["reason"])
+
+    def create_bot(self, meeting_url, bot_name, *, metadata=None) -> str:
+        self._raise()
+        raise AssertionError("unreachable")
+
+    def get_bot(self, bot_id: str) -> dict[str, Any]:
+        self._raise()
+        raise AssertionError("unreachable")
+
+    def get_transcript(self, bot_id: str) -> str:
+        self._raise()
+        raise AssertionError("unreachable")
+
+
+# ─── Recall.ai ────────────────────────────────────────────────────────
+# Everything below this line that names Recall is the ONLY Recall
+# knowledge in the product. Endpoints (API v1):
+#   POST {base}/api/v1/bot/                        create a bot
+#   GET  {base}/api/v1/bot/{id}/                   bot + status_changes
+#   POST {base}/api/v1/bot/{id}/send_chat_message/ join/leave chat
+#   GET  {base}/api/v1/bot/{id}/transcript/        [{speaker, words}]
+# Auth: "Authorization: Token <api key>". Status-change codes:
+# ready, joining_call, in_waiting_room, in_call_not_recording,
+# in_call_recording, call_ended, done, fatal.
+
+_RECALL_STATUS_MAP = {
+    "ready": STATUS_SCHEDULED,
+    "joining_call": STATUS_JOINING,
+    "in_waiting_room": STATUS_JOINING,
+    "in_call_not_recording": STATUS_IN_CALL,
+    "in_call_recording": STATUS_IN_CALL,
+    "call_ended": STATUS_PROCESSING,
+    "done": STATUS_DONE,
+    "fatal": STATUS_FAILED,
+}
+
+
+class RecallHttp:
+    """Thin requests wrapper returning (status, parsed_json).
+
+    The provider's ONE HTTP seam: tests inject a fake with the same
+    ``request`` signature (the google_api.py HttpClient shape).
+    """
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        json_body: Mapping[str, Any] | None = None,
+        data: bytes | None = None,
+        headers: Mapping[str, str] | None = None,
+        timeout: int = 45,
+    ) -> tuple[int, Any]:
+        import requests
+
+        resp = requests.request(
+            method,
+            url,
+            params=params,
+            json=json_body,
+            data=data,
+            headers=headers,
+            timeout=timeout,
+        )
+        try:
+            return resp.status_code, resp.json()
+        except ValueError:
+            return resp.status_code, {}
+
+
+class RecallMeetingBotProvider(MeetingBotProvider):
+    """Recall.ai behind the seam. See the module docstring."""
+
+    provider_name = PROVIDER_NAME
+    supports_chat_message = True
+
+    def __init__(
+        self,
+        config: Any,
+        env: Mapping[str, str] | None = None,
+        http: Any = None,
+    ) -> None:
+        self._section = meeting_bot_config(config)
+        self._env = os.environ if env is None else env
+        self._http = http if http is not None else RecallHttp()
+
+    # -- configuration ---------------------------------------------------
+
+    def api_key_env_name(self) -> str:
+        return str(self._section.get("api_key_env") or "").strip() or DEFAULT_API_KEY_ENV
+
+    def base_url(self) -> str:
+        raw = str(self._section.get("api_base_url") or "").strip()
+        return (raw or DEFAULT_RECALL_BASE_URL).rstrip("/")
+
+    def _api_key(self) -> str:
+        return str(self._env.get(self.api_key_env_name()) or "").strip()
+
+    def configured(self) -> bool:
+        """True when the API key the config names is set in the environment."""
+        return bool(self._api_key())
+
+    def status(self) -> dict[str, Any]:
+        if not self.configured():
+            return {
+                "connected": False,
+                "configured": False,
+                "provider": self.provider_name,
+                "reason": (
+                    f"Meeting bot is not connected: env var "
+                    f"{self.api_key_env_name()} (connections.meeting_bot.api_key_env) "
+                    f"is not set."
+                ),
+            }
+        return {
+            "connected": True,
+            "configured": True,
+            "provider": self.provider_name,
+            "reason": "Recall.ai meeting bot is configured.",
+        }
+
+    # -- HTTP --------------------------------------------------------------
+
+    def _request(self, method: str, path: str, *, json_body: Any = None) -> Any:
+        key = self._api_key()
+        if not key:
+            raise MeetingBotNotConfiguredError(self.status()["reason"])
+        status, payload = self._http.request(
+            method,
+            f"{self.base_url()}{path}",
+            json_body=json_body,
+            headers={"Authorization": f"Token {key}"},
+        )
+        if status == 404:
+            raise MeetingBotError(f"Recall API: {method} {path} returned 404")
+        if status >= 400:
+            detail = ""
+            if isinstance(payload, Mapping):
+                detail = str(payload.get("detail") or payload.get("message") or "")
+            raise MeetingBotError(
+                f"Recall API: {method} {path} failed with HTTP {status}"
+                + (f": {detail}" if detail else "")
+            )
+        return payload
+
+    # -- the interface ------------------------------------------------------
+
+    def create_bot(
+        self,
+        meeting_url: str,
+        bot_name: str,
+        *,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> str:
+        body: dict[str, Any] = {"meeting_url": meeting_url, "bot_name": bot_name}
+        if metadata:
+            body["metadata"] = dict(metadata)
+        payload = self._request("POST", "/api/v1/bot/", json_body=body)
+        bot_id = str((payload or {}).get("id") or "").strip()
+        if not bot_id:
+            raise MeetingBotError("Recall API: bot creation returned no bot id")
+        return bot_id
+
+    def get_bot(self, bot_id: str) -> dict[str, Any]:
+        payload = self._request("GET", f"/api/v1/bot/{bot_id}/") or {}
+        changes = payload.get("status_changes")
+        latest: Mapping[str, Any] = {}
+        if isinstance(changes, list) and changes:
+            last = changes[-1]
+            if isinstance(last, Mapping):
+                latest = last
+        code = str(latest.get("code") or "")
+        return {
+            "id": str(payload.get("id") or bot_id),
+            "status": _RECALL_STATUS_MAP.get(code, STATUS_PROCESSING),
+            "code": code,
+            "message": str(latest.get("message") or latest.get("sub_code") or ""),
+            "meeting_url": str(payload.get("meeting_url") or ""),
+        }
+
+    def send_chat_message(self, bot_id: str, message: str) -> bool:
+        self._request(
+            "POST",
+            f"/api/v1/bot/{bot_id}/send_chat_message/",
+            json_body={"message": message, "to": "everyone"},
+        )
+        return True
+
+    def get_transcript(self, bot_id: str) -> str:
+        try:
+            payload = self._request("GET", f"/api/v1/bot/{bot_id}/transcript/")
+        except MeetingBotError as exc:
+            if "404" in str(exc):
+                return ""  # no transcript exists for this bot
+            raise
+        lines: list[str] = []
+        for utterance in payload or []:
+            if not isinstance(utterance, Mapping):
+                continue
+            words = utterance.get("words")
+            if not isinstance(words, list):
+                continue
+            text = " ".join(
+                str(w.get("text") or "")
+                for w in words
+                if isinstance(w, Mapping) and str(w.get("text") or "").strip()
+            ).strip()
+            if not text:
+                continue
+            speaker = str(utterance.get("speaker") or "").strip() or "Speaker"
+            lines.append(f"{speaker}: {text}")
+        return "\n".join(lines)
+
+
+def get_meeting_bot_provider(
+    config: Any,
+    env: Mapping[str, str] | None = None,
+    http: Any = None,
+) -> MeetingBotProvider:
+    """The provider the config names ('recall' unless it says otherwise)."""
+    section = meeting_bot_config(config)
+    name = str(section.get("provider") or "").strip().lower() or PROVIDER_NAME
+    if name == PROVIDER_NAME:
+        return RecallMeetingBotProvider(config, env=env, http=http)
+    return _UnavailableProvider(name)
+
+
+# ─── the join decision (driver + brief share this) ────────────────────
+
+
+def join_decision(
+    config: Any,
+    meeting: Mapping[str, Any],
+    *,
+    env: Mapping[str, str] | None = None,
+    provider: MeetingBotProvider | None = None,
+) -> dict[str, Any]:
+    """Will a bot join this meeting? ``{will_join, reason}``, plain words.
+
+    The checks run in the order an owner would ask them: is auto-join
+    on at all, is the bot service connected, is this platform
+    enabled, is there a link to join. The driver dispatches only on
+    ``will_join``; the daily brief prints the same answer, so the
+    owner is never surprised by a bot — or by its absence.
+    """
+    if not auto_join_enabled(config):
+        return {"will_join": False, "reason": "auto-join is off"}
+    provider = provider or get_meeting_bot_provider(config, env=env)
+    if not provider.configured():
+        return {"will_join": False, "reason": "meeting bot is not connected"}
+    platforms = join_platforms(config)
+    platform = str(meeting.get("platform") or "")
+    if platforms is not None and platform not in platforms:
+        return {"will_join": False, "reason": f"{platform or 'this platform'} is not enabled for auto-join"}
+    if not str(meeting.get("join_url") or "").strip():
+        return {"will_join": False, "reason": "no join link"}
+    return {"will_join": True, "reason": "the WorkPal bot will join to take notes"}

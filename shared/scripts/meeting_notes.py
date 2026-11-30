@@ -19,6 +19,12 @@ shows up somewhere the worker can already read — no join-bot needed:
 3. **Zoom cloud recordings.** A config-gated seam only
    (``providers/zoom_recordings.py``): it yields nothing until a Zoom
    connection exists, and reports that honestly.
+4. **The meeting bot (WP37).** When a bot the meeting-bot driver
+   dispatched finishes a call, the driver fetches its transcript and
+   hands it to the intake as an extra candidate (key
+   ``bot:<bot id>``, the meeting record attached) via
+   ``run_intake(..., extra_candidates=[...])`` — the same note and
+   queue path as every other source, no second pipeline.
 
 For each new transcript the intake writes a meeting note to
 ``meetings/notes/<date>-<slug>.md`` (summary, decisions, action items,
@@ -47,8 +53,9 @@ contracts do not change.
 
 Idempotency: ``meetings/.intake-state.json`` records every processed
 source key (``drive:<file id>``, ``drop:<name>:<content hash>``,
-``zoom:<recording id>``). A recorded transcript is never reprocessed,
-so a second intake run over the same workspace is a no-op.
+``zoom:<recording id>``, ``bot:<bot id>``). A recorded transcript is
+never reprocessed, so a second intake run over the same workspace is
+a no-op.
 
 Run it directly:
 
@@ -508,12 +515,18 @@ def run_intake(
     client: Any = None,
     summarizer: Summarizer | None = None,
     now: datetime | None = None,
+    extra_candidates: list[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Process every new transcript once. Returns counts, never content.
 
     ``client`` and ``summarizer`` are injectable seams (tests fake
-    both). Failures per candidate are reported by label only and
-    leave the candidate unprocessed, so the next run retries it.
+    both). ``extra_candidates`` are caller-supplied candidates in the
+    zoom candidate's shape (``key`` / ``source`` / ``meeting`` /
+    ``label`` / ``text``) — WP37's meeting-bot driver feeds finished
+    bots' transcripts through here so they take the identical note
+    and queue path. Failures per candidate are reported by label
+    only and leave the candidate unprocessed, so the next run
+    retries it.
     """
     now = now or datetime.now(timezone.utc)
     if project_root is None:
@@ -555,6 +568,7 @@ def run_intake(
             "label": str(recording.get("title") or "Zoom recording"),
             "text": str(recording.get("text") or ""),
         })
+    candidates += [dict(c) for c in extra_candidates or []]
 
     result: dict[str, Any] = {
         "processed": 0,
@@ -563,6 +577,7 @@ def run_intake(
         "sources": {
             "meet_drive": len([c for c in candidates if c["key"].startswith("drive:")]),
             "drop_folder": len([c for c in candidates if c["key"].startswith("drop:")]),
+            "bot": len([c for c in candidates if c["key"].startswith("bot:")]),
             "zoom": zoom_status,
         },
         "errors": [],

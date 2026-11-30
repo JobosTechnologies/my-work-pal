@@ -103,6 +103,18 @@ delivery:
 hooks:
   attachment_suggestions: true  # suggest filing user-sent attachments to Drive
 
+# Meetings (WP37) — the meeting bot that joins calls live.
+# The worker's meeting bot driver dispatches a bot (through the
+# meeting-bot service declared in connections.meeting_bot — a paid
+# utility, like the phone carrier) to meetings on the calendar that
+# carry a join link. auto_join is the owner's switch and defaults to
+# FALSE: no bot joins anything until the owner turns it on here.
+# join_platforms optionally limits which platforms get a bot
+# (zoom | google_meet | teams | other); omit it for all platforms.
+meetings:
+  auto_join: false
+  # join_platforms: ["zoom", "google_meet", "teams"]
+
 # CRM pipeline stages used by Pipeline Manager. Keep names stable once data exists.
 sales_stages:
   - Lead

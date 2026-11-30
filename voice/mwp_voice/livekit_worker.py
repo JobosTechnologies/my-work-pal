@@ -1214,6 +1214,17 @@ def main(argv: list[str] | None = None) -> int:
 
         if start_workspace_api_in_background(bridge_factory=_build_bridge) is not None:
             print("Workspace API: running (the app reads the real queue).")
+        # The meeting bot driver (WP37): watches the same workspace's
+        # calendar and dispatches the meeting-bot service's bot to
+        # meetings the owner enabled auto-join for (company.yaml
+        # meetings.auto_join, default off), then feeds finished bots'
+        # transcripts into WP34's intake. It starts whenever a real
+        # workspace is configured; with no bot provider configured or
+        # auto-join off, every tick is a quiet no-op.
+        from .meeting_bot_driver import start_meeting_bot_in_background
+
+        if start_meeting_bot_in_background() is not None:
+            print("Meeting bot driver: running (bots join meetings when auto-join is on).")
         # The scheduler drivers: the consumers the planner's decisions
         # always needed. They run on their own threads with their own
         # event loops, started here and never touched by a live call; a

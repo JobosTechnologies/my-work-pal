@@ -553,8 +553,11 @@ def collect_meetings(config: Any, project_root: Path) -> list[dict[str, Any]] | 
     workflow (workspace_capabilities: calendar.list + mail.search +
     files.search): recent mail threads with the attendees and Drive
     files matching the title or an attendee. Prep is read-only and
-    never messages attendees. When the provider cannot list a
-    calendar this returns an "unavailable" envelope, like Drive's.
+    never messages attendees. Each meeting also carries the WP37
+    ``bot`` annotation — whether the meeting bot will join it — from
+    the same join decision the worker's driver dispatches on. When
+    the provider cannot list a calendar this returns an
+    "unavailable" envelope, like Drive's.
     """
     ensure_workspace_config(config)
     client = _get_workspace_client(config)
@@ -580,7 +583,26 @@ def collect_meetings(config: Any, project_root: Path) -> list[dict[str, Any]] | 
         meeting["prep"] = (
             _meeting_prep(client, meeting, operator) if gather_ok else {"threads": [], "files": []}
         )
+        meeting["bot"] = _bot_join_decision(config, meeting)
     return sorted(meetings, key=lambda m: str(m.get("start") or ""))
+
+
+def _bot_join_decision(config: Any, meeting: dict[str, Any]) -> dict[str, Any] | None:
+    """Whether the WP37 meeting bot will join this meeting, or None.
+
+    The answer is providers.meeting_bot.join_decision's — the exact
+    decision the worker's meeting bot driver dispatches on — so the
+    brief never promises a bot the driver will not send, or hides
+    one it will. A decision that cannot be computed annotates
+    nothing rather than printing a guess.
+    """
+    try:
+        from providers.meeting_bot import join_decision
+
+        decision = join_decision(config, meeting)
+    except Exception:
+        return None
+    return decision if isinstance(decision, dict) else None
 
 
 def _meeting_prep(client: Any, meeting: dict[str, Any], operator: str) -> dict[str, Any]:
@@ -1067,6 +1089,13 @@ def render(briefing: dict[str, Any]) -> str:
             if prep.get("files"):
                 bits.append(f"{len(prep['files'])} file(s)")
             suffix = f" — prep: {', '.join(bits)}" if bits else ""
+            bot = i.get("bot") if isinstance(i.get("bot"), dict) else None
+            if bot is not None:
+                suffix += (
+                    " · bot will join to take notes"
+                    if bot.get("will_join")
+                    else f" · no bot ({bot.get('reason') or 'not joining'})"
+                )
             return f"{i.get('title')} · {label} {when}{suffix}"
 
         lines.extend(render_source("Meetings", "🎥", sources["meetings"], _meeting_line))
