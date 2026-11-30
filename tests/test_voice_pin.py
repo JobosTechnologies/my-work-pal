@@ -272,9 +272,11 @@ def test_no_gate_at_all_keeps_the_plain_yes_path(workspace):
     assert [e.kind for e in result.events] == ["decision_made"]
 
 
-@pytest.mark.parametrize("action_type", ["gmail.label", "calendar.create"])
+@pytest.mark.parametrize("action_type", ["gmail.label", "contacts.create"])
 def test_non_critical_items_never_ask_for_a_pin(workspace, action_type):
     # Low and medium risk: the clear yes is the whole decision, PIN or not.
+    # (calendar.create/update were medium until WP22 rated them high:
+    # they notify attendees, so they ask for a PIN like other sends.)
     action = state_db.create_pending_action(
         workspace._config,
         action_type,
