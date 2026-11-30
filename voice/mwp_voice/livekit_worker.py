@@ -461,6 +461,7 @@ class _FreeAgent:
         owner_name: str,
         llm: Any,
         caller_verified: bool = True,
+        morning_call: bool = False,
     ) -> Any:
         from livekit.agents import Agent, function_tool
 
@@ -481,12 +482,24 @@ class _FreeAgent:
                         business_name=business_name,
                         owner_name=owner_name,
                         caller_verified=caller_verified,
+                        morning_call=morning_call,
                     ),
                     llm=llm,
                 )
                 self._mwp_state = state
 
             async def on_enter(self) -> None:
+                if morning_call and caller_verified:
+                    # The morning brief call (docs/morning-call-script.md):
+                    # we rang the owner's own number, so the call opens
+                    # with the greeting beat, not an identity check. The
+                    # instructions carry the rest: one short exchange,
+                    # then the brief in the script's order.
+                    await self.session.say(
+                        f"Good morning, {owner_name}. How are you doing?",
+                        allow_interruptions=True,
+                    )
+                    return
                 await self.session.say(
                     f"Hello, this is {assistant_name}, your assistant "
                     f"from {business_name}.",
@@ -571,6 +584,28 @@ def outbound_wait_target(metadata: str | None) -> str | None:
     if not to:
         return None
     return f"sip-{to}"
+
+
+def is_morning_brief_call(metadata: str | None) -> bool:
+    """Whether a dispatch is the scheduler's morning brief call.
+
+    ``place_outbound_call`` stamps the scheduler's reason into the
+    dispatch metadata; the morning planner's reason is "scheduled
+    morning brief". Only an outbound dispatch can be one — an inbound
+    call is the owner calling in, not the morning call going out. The
+    morning call follows the target script
+    (docs/morning-call-script.md): greeting beat, brief in order, the
+    named one-thing close.
+    """
+    if not metadata:
+        return False
+    try:
+        meta = json.loads(metadata)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(meta, dict) or meta.get("direction") != "outbound":
+        return False
+    return "morning" in str(meta.get("reason", "")).lower()
 
 
 # ---------------------------------------------------------------------------
@@ -683,6 +718,9 @@ async def _entrypoint(ctx: Any) -> None:
     await _await_callee(ctx)
     job_metadata = getattr(ctx.job, "metadata", None)
     is_outbound = outbound_wait_target(job_metadata) is not None
+    # The morning brief call follows the target script
+    # (docs/morning-call-script.md) in either conversation mode.
+    morning_call = is_outbound and is_morning_brief_call(job_metadata)
     room_participants: list[Any] = []
     room = getattr(ctx, "room", None)
     if room is not None:
@@ -775,6 +813,7 @@ async def _entrypoint(ctx: Any) -> None:
             owner_name=owner_name,
             llm=resolve_llm_model(),
             caller_verified=caller_verified,
+            morning_call=morning_call,
         )
     else:
         engine = ConversationEngine(
@@ -785,6 +824,7 @@ async def _entrypoint(ctx: Any) -> None:
             pin_gate=pin_gate,
             caller_verified=caller_verified,
             caller_number=caller_number,
+            morning_call=morning_call,
         )
         delivery_sink = engine
         agent = _EngineAgent.build(bridge, engine)

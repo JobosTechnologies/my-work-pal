@@ -41,6 +41,15 @@ Hard rules, from the Phase 1 plan (WP3 and WP4):
 * "Stop the task" / "forget that" cancels the pending work at once, through
   the bridge, and cancelled work cannot execute afterwards.
 * "Why did you do that?" is answered from the audit trail, not from memory.
+* The morning brief call follows the target script
+  (docs/morning-call-script.md) when the worker marks the call as one
+  (``morning_call=True``): after the owner is confirmed, it opens with
+  one greeting exchange — a rushed owner gets three words of
+  acknowledgement and the brief — and the brief closes by naming the
+  one item that needs the owner and asking whether to read it, never
+  an unnamed "one thing". A yes to the reading enters the ordinary
+  read-back and decision flow above; the PIN still guards only the
+  critical items, exactly as above.
 """
 from __future__ import annotations
 
@@ -81,6 +90,27 @@ _STOP = {
 }
 _NEXT = {"next", "next item", "next one", "move on", "go on"}
 _BAD_TIME = {"it's a bad time", "bad time", "call me later", "this is a bad time"}
+
+# The greeting beat (morning-call script): words that say the owner is
+# rushed, and words that say the morning is not a good one. Either way
+# the acknowledgement is one short line and then the brief — the
+# greeting is a courtesy, never a conversation.
+_RUSHED_MARKERS = (
+    "rushed", "in a rush", "busy", "in a hurry", "hurry", "quick",
+    "short on time", "running late", "got to run", "have to run",
+    "gotta go", "in a meeting", "driving",
+)
+_ROUGH_MARKERS = ("tired", "not great", "not good", "rough", "sick", "unwell")
+
+
+def _greeting_acknowledgement(text: str) -> str:
+    """The one short reply to the owner's greeting answer."""
+    norm = _normalize(text)
+    if any(marker in norm for marker in _RUSHED_MARKERS):
+        return "Then I'll keep it tight. Here's your morning."
+    if any(marker in norm for marker in _ROUGH_MARKERS):
+        return "Sorry to hear that. Here's your morning."
+    return "Glad to hear it. Here's your morning."
 
 
 def _normalize(text: str) -> str:
@@ -170,6 +200,7 @@ class ConversationEngine:
         pin_gate: PinGate | None = None,
         caller_verified: bool = True,
         caller_number: str | None = None,
+        morning_call: bool = False,
     ) -> None:
         self._bridge = bridge
         self.assistant_name = assistant_name
@@ -186,13 +217,19 @@ class ConversationEngine:
         # power either (test_engine_holds_no_approval_power still holds:
         # there is no gateway or signer here).
         self._pin_gate = pin_gate
-        self.state = "new"  # new -> await_owner_confirm | brief -> queue -> await_decision -> await_pin -> done
+        # The morning brief call (docs/morning-call-script.md): the
+        # worker sets this from the dispatch's reason. It changes the
+        # opening (greeting beat) and the brief's close (the named
+        # one-thing offer); nothing about approvals changes with it.
+        self._morning_call = morning_call
+        self.state = "new"  # new -> await_owner_confirm | await_greeting -> brief -> await_read_offer -> await_decision -> await_pin -> done
         self.transcript: list[tuple[str, str]] = []
         self.pending_say: list[str] = []
         self._last_say: list[str] = []
         self._items: list[SpokenPreview] = []
         self._index = 0
         self._decision_attempts = 0
+        self._offer_attempts = 0
         self._pin_action_id: str | None = None
         self._unknown_streak = 0
         self._last_executed: SpokenPreview | None = None
@@ -229,9 +266,19 @@ class ConversationEngine:
             self.state = "await_owner_confirm"
             result.say = [opening, f"Am I speaking with {self.owner_name}?"]
             return self._emit(result)
+        if self._morning_call:
+            # The morning call opens with the greeting beat; the brief
+            # waits for the owner's one short answer to it.
+            self.state = "await_greeting"
+            result.say = [self._greeting_line()]
+            return self._emit(result)
         result.say = [opening]
         result.say.extend(self._brief_and_queue())
         return self._emit(result)
+
+    def _greeting_line(self) -> str:
+        """The morning call's opening line (the target script's first)."""
+        return f"Good morning, {self.owner_name}. How are you doing?"
 
     def interrupt(self) -> None:
         """Barge-in at the conversation layer: pending speech is dropped.
@@ -269,6 +316,10 @@ class ConversationEngine:
 
         if self.state == "await_owner_confirm":
             return self._emit(self._handle_owner_confirm(text, result))
+        if self.state == "await_greeting":
+            return self._emit(self._handle_greeting(text, result))
+        if self.state == "await_read_offer":
+            return self._emit(self._handle_read_offer(text, result))
         if self.state == "await_decision":
             return self._emit(self._handle_decision(text, result))
         if self.state == "await_pin":
@@ -413,6 +464,12 @@ class ConversationEngine:
         decision = classify_decision(text)
         if decision == "clear_yes":
             self._unknown_streak = 0
+            if self._morning_call:
+                # Identity settled, the morning call proper opens:
+                # the greeting beat, then the brief.
+                self.state = "await_greeting"
+                result.say = [self._greeting_line()]
+                return result
             result.say = [f"Thank you, {self.owner_name}."]
             result.say.extend(self._brief_and_queue())
             return result
@@ -430,6 +487,77 @@ class ConversationEngine:
             "before I share anything. Is that you? Please say yes or no."
         ]
         return result
+
+    def _handle_greeting(self, text: str, result: TurnResult) -> TurnResult:
+        """The greeting beat: one short exchange, then the brief.
+
+        Whatever the owner answers, the reply is one short line and
+        the brief follows in the same turn. A rushed owner hears that
+        it will be kept tight. Nothing in the answer is a decision on
+        anything: the state moves to the brief regardless of its words.
+        """
+        result.say = [_greeting_acknowledgement(text)]
+        result.say.extend(self._brief_and_queue())
+        return result
+
+    def _handle_read_offer(self, text: str, result: TurnResult) -> TurnResult:
+        """The brief's closing question: read the named item, or not.
+
+        A clear yes presents the item through the ordinary read-back
+        flow, and the decision still waits for its own clear yes after
+        the read-back. A clear no leaves the item queued, unsent, and
+        offers the next waiting item the same way, or closes the call
+        when none is left. Unclear twice and the item is presented
+        anyway: presenting is not approving, and standing still helps
+        nobody.
+        """
+        item = self._current()
+        if item is None:
+            self.state = "done"
+            return self._handle_unknown(result)
+        decision = classify_decision(text)
+        if decision == "clear_yes":
+            self._offer_attempts = 0
+            self._unknown_streak = 0
+            result.say = list(self._present(item))
+            return result
+        if decision == "clear_no":
+            self._offer_attempts = 0
+            result.say = ["Understood. That one stays in your queue, unsent."]
+            result.say.extend(self._offer_next_lines())
+            return result
+        self._offer_attempts += 1
+        if self._offer_attempts >= 2:
+            self._offer_attempts = 0
+            result.say = ["Let me read it to you, then."]
+            result.say.extend(self._present(item))
+            return result
+        result.say = [
+            "I want to be sure I heard you right. "
+            f"One thing needs you: {item.summary}. Want me to read it? "
+            "Say yes to hear it, or no to leave it in your queue."
+        ]
+        return result
+
+    def _offer_next_lines(self) -> list[str]:
+        """Offer the next still-waiting item by name, or close the call."""
+        for nxt in range(self._index + 1, len(self._items)):
+            candidate = self._items[nxt]
+            if self._bridge.action_state(candidate.action_id) == "requested":
+                self._index = nxt
+                self.state = "await_read_offer"
+                return [
+                    f"One more thing needs you: {candidate.summary}. "
+                    "Want me to read it?"
+                ]
+        self.state = "done"
+        summary = self._bridge.queue_summary()
+        waiting = summary["by_state"].get("requested", 0)
+        executed = summary["by_state"].get("executed", 0)
+        return [
+            f"That is everything for now. {waiting} item(s) still waiting, "
+            f"{executed} executed. Everything is on the record."
+        ]
 
     def _handle_decision(self, text: str, result: TurnResult) -> TurnResult:
         item = self._current()
@@ -724,7 +852,9 @@ class ConversationEngine:
     # -- queue walking -------------------------------------------------------
 
     def _brief_and_queue(self) -> list[str]:
-        lines = ["Here is your morning brief."]
+        lines: list[str] = []
+        if not self._morning_call:
+            lines.append("Here is your morning brief.")
         brief = self._bridge.morning_brief().strip()
         if brief:
             lines.append(brief)
@@ -733,6 +863,16 @@ class ConversationEngine:
         if not self._items:
             lines.append("Nothing is waiting for your approval.")
             self.state = "done"
+            return lines
+        if self._morning_call:
+            # The script's close: the brief ends by naming the one
+            # thing and asking. The item is presented only when the
+            # owner says yes to the reading.
+            first = self._items[0]
+            self.state = "await_read_offer"
+            lines.append(
+                f"One thing needs you: {first.summary}. Want me to read it?"
+            )
             return lines
         lines.append(
             f"You have {len(self._items)} item(s) waiting for your approval."

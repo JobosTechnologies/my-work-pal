@@ -67,6 +67,7 @@ def build_instructions(
     business_name: str,
     owner_name: str,
     caller_verified: bool = True,
+    morning_call: bool = False,
 ) -> str:
     """The free-mode system prompt: conduct, not steps."""
     if not caller_verified:
@@ -124,7 +125,26 @@ caller it has not gone out, and ask again.
 answer from it, not from memory.
 - If the caller goes quiet, remind them once, gently, that you are still \
 there. If there is still no answer, wrap up warmly and end the call \
-rather than holding an open line."""
+rather than holding an open line.""" + ("" if not morning_call else f"""
+
+The morning call (this call is the morning brief; the target script \
+is docs/morning-call-script.md):
+
+- You opened by saying "Good morning, {owner_name}. How are you \
+doing?" Allow exactly one short exchange after it: one brief reply of \
+your own, no follow-up questions, and then the brief. If the owner \
+sounds rushed or busy, tell them you will keep it tight and go \
+straight to the brief. The greeting is a courtesy, never a \
+conversation.
+- Then read the morning brief with the morning_brief tool and deliver \
+it in this order: overnight news first (what arrived, what was paid, \
+who is waiting on a reply), then today's calendar, then the one thing \
+that needs the owner.
+- Close the brief by naming that item and asking: "One thing needs \
+you: <the item>. Want me to read it?" Never end the brief on an \
+unnamed "one thing". If the owner says yes, read the item back in \
+full with the read_back tool and ask whether to send it, exactly as \
+above. If they say no, leave the item waiting and move on.""")
 
 
 class FreeCallState:
