@@ -127,6 +127,7 @@ from .pin_gate import DtmfPinBuffer
 from .voice_config import (
     OUTBOUND_TRUNK_NAME,
     OutboundConfig,
+    resolve_assistant_name,
     resolve_business_registry,
     resolve_conversation_mode,
     resolve_llm_model,
@@ -726,7 +727,18 @@ async def _entrypoint(ctx: Any) -> None:
     # Hosted inference speech (the dial's fast setting) when configured.
     if os.environ.get("MWP_STT_MODEL"):
         session_kwargs["stt"] = os.environ["MWP_STT_MODEL"]
-    tts = resolve_tts()
+    # The speaking voice (WP31): the environment's MWP_TTS_* wins, then
+    # the workspace config's assistant.voice — the owner's own choice,
+    # written by the app's Settings through the workspace API. The
+    # config is in hand before the session is built only in
+    # single-business workspace mode, where the bridge is the process's
+    # one cached bridge (built at startup in main()); in registry mode
+    # the call's business is not known until the room is joined, so the
+    # environment alone decides there, as it did before WP31.
+    tts_config = None
+    if resolve_business_registry() is None and resolve_workspace_dir() is not None:
+        tts_config = _build_bridge().config
+    tts = resolve_tts(config=tts_config)
     if tts is not None:
         session_kwargs["tts"] = tts
     try:
@@ -785,7 +797,10 @@ async def _entrypoint(ctx: Any) -> None:
         owner_phone = business.owner_phone
     else:
         bridge = _build_bridge()
-        assistant_name = os.environ.get("MWP_ASSISTANT_NAME", "Pal")
+        # WP31: the name the owner set in the app (the workspace
+        # config's assistant.name, via the workspace API) is the name
+        # the assistant answers to; MWP_ASSISTANT_NAME still wins.
+        assistant_name = resolve_assistant_name(config=bridge.config)
         business_name = os.environ.get("MWP_BUSINESS_NAME", "Sample Co")
         owner_name = os.environ.get("MWP_OWNER_NAME", "the owner")
         owner_phone = resolve_owner_phone()

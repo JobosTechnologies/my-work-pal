@@ -76,6 +76,14 @@ registry mode from the optional call-rule fields on the business's
 registry record. No configuration anywhere means the defaults, which
 are the owner's Nov 29, 2026 design, exactly as the constants behaved
 before WP27.
+
+WP31 closes the loop the app's Settings opened: those writes land in
+the same company.yaml (through the workspace API), and the
+single-business driver now re-resolves its rules from the bridge
+config on every tick — a settings change the owner makes in the app
+is the rule the next planning cycle uses, with no worker restart.
+Registry-mode drivers keep their build-time rules: their records
+live in the registry, not in a workspace this driver can re-read.
 """
 from __future__ import annotations
 
@@ -107,6 +115,7 @@ from .scheduler import (
 from .voice_config import (
     CallRules,
     OutboundConfig,
+    resolve_assistant_name,
     resolve_call_rules,
     resolve_driver_settings,
     resolve_outbound_config,
@@ -136,11 +145,19 @@ class SchedulerDriver:
         tick_seconds: float = 60.0,
         caller_id: str | None = None,
         business_id: str | None = None,
+        rules_refresher: Callable[[], CallRules] | None = None,
     ) -> None:
         self.planner = planner
         self.owner_phone = owner_phone
         self.bridge = bridge
         self.tick_seconds = tick_seconds
+        # WP31: where the workspace-mode driver re-reads its call
+        # rules each tick, so a settings write (the app's, through
+        # the workspace API) applies to the next planning cycle
+        # without a restart. None keeps the build-time rules for the
+        # driver's whole life (registry mode, and every driver built
+        # before WP31).
+        self._rules_refresher = rules_refresher
         # WP23: in registry mode a driver serves ONE business, and its
         # calls present that business's own number as caller ID and
         # carry its business id in the dispatch metadata, so the worker
@@ -408,6 +425,43 @@ class SchedulerDriver:
 
     # -- the tick and the loop ----------------------------------------------------
 
+    def _refresh_rules(self) -> None:
+        """Re-resolve the call rules for this planning cycle (WP31).
+
+        The refresher re-reads the workspace config the bridge holds
+        (the workspace API keeps that config current when a settings
+        write lands), and any rule that changed is applied to the
+        planner's settings in place — identity fields (owner, business,
+        assistant, timezone) are the driver's own and never move here.
+        A refresher failure keeps the current rules and is logged: a
+        config hiccup must never stop the tick or change when a phone
+        rings on its own.
+        """
+        if self._rules_refresher is None:
+            return
+        try:
+            kwargs = self._rules_refresher().settings_kwargs()
+        except Exception:
+            logger.exception(
+                "scheduler driver: call-rules refresh failed; keeping the "
+                "current rules"
+            )
+            return
+        changed = [
+            name
+            for name, value in kwargs.items()
+            if getattr(self.planner.settings, name) != value
+        ]
+        if not changed:
+            return
+        for name in changed:
+            setattr(self.planner.settings, name, kwargs[name])
+        logger.info(
+            "scheduler driver: call rules updated from the workspace "
+            "config (%s)",
+            ", ".join(sorted(changed)),
+        )
+
     async def tick(self, now: datetime | None = None) -> dict[str, Any]:
         """One pass over everything due. Never raises for a dial failure."""
         now = self._now() if now is None else now
@@ -425,6 +479,7 @@ class SchedulerDriver:
             summary["reason"] = "no owner phone configured (MWP_OWNER_PHONE)"
             return summary
         summary["status"] = "ran"
+        self._refresh_rules()
         await self._tick_morning(now, summary)
         await self._tick_followups(now, summary)
         await self._tick_first_calls(now, summary)
@@ -449,18 +504,19 @@ class SchedulerDriver:
 # -- worker glue -----------------------------------------------------------------
 
 
-def _workspace_call_rules(
+def _workspace_config(
     bridge: Any = None, env: Mapping[str, str] | None = None
-) -> CallRules:
-    """The workspace's call rules (WP27), from its company.yaml.
+) -> Mapping[str, Any] | None:
+    """The workspace's company config, from the bridge or from disk.
 
-    The config comes from the bridge the worker already opened over
-    the workspace (its loaded company config); with no bridge, the
-    workspace named by ``MWP_WORKSPACE_DIR`` is loaded directly with
-    the foundation's own loader. Anything unusable — no bridge, no
-    workspace, an unreadable config — means the pilot defaults: a
-    broken config must never stop the driver, only ever leave it
-    behaving exactly as it did before WP27.
+    The bridge the worker already opened over the workspace is the
+    first source (its loaded company config — the same mapping the
+    workspace API keeps current when a WP31 settings write lands);
+    with no bridge, the workspace named by ``MWP_WORKSPACE_DIR`` is
+    loaded directly with the foundation's own loader. Anything
+    unusable — no bridge, no workspace, an unreadable config — is
+    None: a broken config must never stop the driver, only ever leave
+    it behaving exactly as it did before the config existed.
     """
     env = os.environ if env is None else env
     config: Any = getattr(bridge, "config", None) if bridge is not None else None
@@ -475,12 +531,20 @@ def _workspace_call_rules(
                 )
             except Exception:
                 logger.exception(
-                    "call rules: workspace config at %s could not be loaded; "
+                    "workspace config at %s could not be loaded; "
                     "using the defaults",
                     workspace,
                 )
                 config = None
-    if not isinstance(config, Mapping):
+    return config if isinstance(config, Mapping) else None
+
+
+def _workspace_call_rules(
+    bridge: Any = None, env: Mapping[str, str] | None = None
+) -> CallRules:
+    """The workspace's call rules (WP27), from its company.yaml."""
+    config = _workspace_config(bridge, env)
+    if config is None:
         return resolve_call_rules(None)
     section = config.get("call_rules")
     delivery = config.get("delivery")
@@ -508,10 +572,11 @@ def build_driver_from_env(
     outbound = resolve_outbound_config(env)
     if not outbound.provisioned:
         return None
+    config = _workspace_config(bridge, env)
     settings = CallSettings(
         owner_name=(env.get("MWP_OWNER_NAME") or "").strip() or "the owner",
         business_name=(env.get("MWP_BUSINESS_NAME") or "").strip() or "Sample Co",
-        assistant_name=(env.get("MWP_ASSISTANT_NAME") or "").strip() or "Pal",
+        assistant_name=resolve_assistant_name(env, config),
         timezone=(env.get("MWP_TIMEZONE") or "").strip() or "America/New_York",
         **_workspace_call_rules(bridge, env).settings_kwargs(),
     )
@@ -520,12 +585,21 @@ def build_driver_from_env(
         Path(log_path) if log_path else Path.home() / ".myworkpal" / "call-log.jsonl"
     )
     planner = OutboundPlanner(settings, call_log)
+    # WP31: in workspace mode the driver re-resolves its rules from
+    # the workspace config every tick, so an app settings write (which
+    # lands in that config through the workspace API) takes effect on
+    # the next planning cycle. Without a workspace there is nothing
+    # to re-read and the build-time rules stand.
+    refresher = None
+    if bridge is not None or resolve_workspace_dir(env):
+        refresher = lambda: _workspace_call_rules(bridge, env)  # noqa: E731
     return SchedulerDriver(
         planner,
         owner_phone=driver_settings.owner_phone,
         bridge=bridge,
         outbound_config=outbound,
         tick_seconds=driver_settings.tick_seconds,
+        rules_refresher=refresher,
     )
 
 

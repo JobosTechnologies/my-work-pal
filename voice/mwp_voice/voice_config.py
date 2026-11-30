@@ -10,7 +10,16 @@ the docs all agree:
   ``"cartesia/sonic-3:{voice_id}"`` (the same ``model:voice`` shape works
   for ``deepgram/aura-2:{voice}`` and
   ``elevenlabs/eleven_turbo_v2_5:{voice_id}``). See docs/voice-options.md
-  for the shortlist and how an owner switches.
+  for the shortlist and how an owner switches. WP31: when neither
+  variable is set, the workspace config's ``assistant.voice`` speaks
+  instead (see :func:`resolve_tts`) — the environment keeps precedence,
+  so a deployment can still pin the voice over the owner's choice.
+* ``MWP_ASSISTANT_NAME`` — the name the assistant answers to. WP31:
+  when unset, the workspace config's ``assistant.name`` is the name
+  (see :func:`resolve_assistant_name`); the environment keeps
+  precedence. The app's Settings write the config value through the
+  workspace API (WP31), so a name the owner picks in the app is the
+  name the next call uses.
 * ``MWP_CONVERSATION_MODE`` — ``scripted`` (the WP2 conversation engine
   walks the call) or ``free`` (a real LLM converses, with the foundation
   bridge as tools; see free_conversation.py). Unknown values fall back to
@@ -71,7 +80,11 @@ the docs all agree:
   ``MWP_WORKSPACE_API_PORT`` (default 8765). The API exists only when
   a token is set AND a real workspace is configured; it is the app's
   one road to the real Review Queue, and its approvals go through the
-  same gateway as a call's. See workspace_api.py.
+  same gateway as a call's. See workspace_api.py. WP31 adds its
+  settings routes: the app's Settings writes land in the workspace
+  ``company.yaml`` through it (the ``call_rules`` section, plus
+  ``assistant.name`` / ``assistant.voice``), validated by
+  :func:`call_rules_errors` before anything is written.
 * The business registry (WP23) — ``MWP_BUSINESS_REGISTRY`` (the path
   of the registry file mapping each business's own phone number to
   its workspace, owner phone and caller ID; see
@@ -128,24 +141,149 @@ DEFAULT_CONVERSATION_MODE = "free"
 _MODES = ("scripted", "free")
 
 
-def resolve_tts(env: Mapping[str, str] | None = None) -> str | None:
+# -- the assistant's name and voice (WP31) -------------------------------------
+# The assistant's name and speaking voice are the owner's own choices:
+# the app's Settings (and the setup wizard before it) collect them, and
+# WP31's settings routes write them into the workspace company.yaml's
+# ``assistant`` section — ``assistant.name`` and ``assistant.voice``.
+# Resolution keeps the deployment's environment first (a deployment
+# can pin either over the owner's choice, exactly as it could before
+# WP31), then the config, then the standing defaults.
+#
+# The config voice is a *choice*, not a model string: one of the named
+# voices the app offers (its settings keys, or the wizard's labels for
+# the same four), a bare Cartesia voice id, or a full model string
+# ("cartesia/sonic-3:{id}", "deepgram/aura-2:{voice}", ...). The named
+# voices are the four the owner auditioned on 2026-11-29; their ids
+# are Cartesia's library ids as recorded in docs/voice-options.md.
+# "allen" (Male · American) is the one gap: its preview clip exists,
+# but the full Cartesia id was never recorded in this repo, so the
+# name resolves to no voice (a warning is logged) until the id is
+# added here — inventing an id would speak in a stranger's voice.
+
+DEFAULT_ASSISTANT_NAME = "Pal"
+
+# App key / wizard label -> Cartesia voice id (docs/voice-options.md).
+NAMED_VOICE_IDS: dict[str, str] = {
+    "jacqueline": DEFAULT_TTS_VOICE,
+    "Female · American": DEFAULT_TTS_VOICE,
+    "alistair": "c8f7835e-28a3-4f0c-80d7-c1302ac62aae",
+    "Male · British": "c8f7835e-28a3-4f0c-80d7-c1302ac62aae",
+    # Cartesia's English library has no Nigerian-accented voice; the
+    # "Female · Nigerian" choice is Anele (South African), the same
+    # stand-in the wizard's preview clip uses.
+    "female-nigerian": "072d954b-8379-4b6b-816a-bb0cd38725f8",
+    "Female · Nigerian": "072d954b-8379-4b6b-816a-bb0cd38725f8",
+}
+
+# Cartesia voice id -> the app's settings key, for reporting the
+# resolved voice back to the app (the wizard labels collapse onto the
+# same keys).
+VOICE_KEYS_BY_ID: dict[str, str] = {
+    DEFAULT_TTS_VOICE: "jacqueline",
+    "c8f7835e-28a3-4f0c-80d7-c1302ac62aae": "alistair",
+    "072d954b-8379-4b6b-816a-bb0cd38725f8": "female-nigerian",
+}
+
+
+def _config_section(config: Mapping[str, Any] | None, name: str) -> Mapping[str, Any]:
+    """One section of a workspace config mapping; {} when absent."""
+    if not isinstance(config, Mapping):
+        return {}
+    section = config.get(name)
+    return section if isinstance(section, Mapping) else {}
+
+
+def _config_text(config: Mapping[str, Any] | None, section: str, key: str) -> str:
+    """A non-empty string from a config section, else ""."""
+    value = _config_section(config, section).get(key)
+    return value.strip() if isinstance(value, str) else ""
+
+
+def resolve_assistant_name(
+    env: Mapping[str, str] | None = None,
+    config: Mapping[str, Any] | None = None,
+) -> str:
+    """The assistant's name: env, then ``assistant.name``, then "Pal".
+
+    ``MWP_ASSISTANT_NAME`` keeps precedence (the deployment can pin
+    the name); the workspace config is where the owner's own choice
+    lives (WP31); with neither, the standing default answers.
+    """
+    env = os.environ if env is None else env
+    name = (env.get("MWP_ASSISTANT_NAME") or "").strip()
+    if name:
+        return name
+    return _config_text(config, "assistant", "name") or DEFAULT_ASSISTANT_NAME
+
+
+def _looks_like_voice_id(value: str) -> bool:
+    """True for a bare provider voice id (a UUID, as Cartesia uses)."""
+    if len(value) != 36:
+        return False
+    parts = value.split("-")
+    if [len(p) for p in parts] != [8, 4, 4, 4, 12]:
+        return False
+    return all(c in "0123456789abcdef" for c in value.replace("-", "").lower())
+
+
+def _tts_from_config_voice(raw: str) -> str | None:
+    """A config voice choice as a TTS model string, or None.
+
+    Named choices map to their Cartesia ids on the default model; a
+    full model string is honoured in the env path's shape (a voice
+    already attached is respected, a bare model gains the pilot
+    default voice); a bare voice id rides the default model. Anything
+    else — an unrecorded named voice like "allen", a typo — resolves
+    to None with a warning: the session then speaks with its standing
+    default rather than a guessed voice.
+    """
+    named = NAMED_VOICE_IDS.get(raw)
+    if named is not None:
+        return f"{DEFAULT_TTS_MODEL}:{named}"
+    if "/" in raw:
+        model, sep, voice = raw.partition(":")
+        if sep and voice:
+            return raw
+        return f"{model}:{DEFAULT_TTS_VOICE}"
+    if _looks_like_voice_id(raw):
+        return f"{DEFAULT_TTS_MODEL}:{raw}"
+    logger.warning(
+        "assistant.voice %r is not a voice this build can resolve "
+        "(a named voice with no recorded id, or a typo); the standing "
+        "default voice speaks",
+        raw,
+    )
+    return None
+
+
+def resolve_tts(
+    env: Mapping[str, str] | None = None,
+    config: Mapping[str, Any] | None = None,
+) -> str | None:
     """The ``tts`` string for the AgentSession, or None for today's default.
 
     Rules, in order:
 
-    * Neither variable set: ``None`` — the session is built exactly as
-      before this setting existed (no ``tts`` argument at all).
+    * Neither variable set and no config voice: ``None`` — the session
+      is built exactly as before this setting existed (no ``tts``
+      argument at all).
     * ``MWP_TTS_VOICE`` set: that voice is used. With no model set, the
       model is :data:`DEFAULT_TTS_MODEL`.
     * Only ``MWP_TTS_MODEL`` set: the pilot default voice is appended,
       unless the model string already carries a voice (``model:voice``),
       which is respected as-is.
+    * Neither variable set (WP31): the workspace config's
+      ``assistant.voice`` choice speaks — see
+      :func:`_tts_from_config_voice` for the shapes it takes. The
+      environment above always wins over it.
     """
     env = os.environ if env is None else env
     model = (env.get("MWP_TTS_MODEL") or "").strip()
     voice = (env.get("MWP_TTS_VOICE") or "").strip()
     if not model and not voice:
-        return None
+        configured = _config_text(config, "assistant", "voice")
+        return _tts_from_config_voice(configured) if configured else None
     if not model:
         model = DEFAULT_TTS_MODEL
     if voice:
@@ -154,6 +292,40 @@ def resolve_tts(env: Mapping[str, str] | None = None) -> str | None:
     if ":" in model:
         return model
     return f"{model}:{DEFAULT_TTS_VOICE}"
+
+
+def resolve_voice_choice(
+    env: Mapping[str, str] | None = None,
+    config: Mapping[str, Any] | None = None,
+) -> str | None:
+    """The voice the worker will speak with, in the app's vocabulary.
+
+    The answer to "which voice is live" for the settings contract
+    (WP31): the app's settings key when the effective voice is one of
+    the named voices, the owner's own config string when it is a
+    custom choice (a model string or an unrecorded name), the raw
+    environment voice when only the deployment set one, and None when
+    nothing anywhere names a voice (the session's standing default
+    speaks, and there is no choice to report).
+    """
+    env = os.environ if env is None else env
+    env_voice = (env.get("MWP_TTS_VOICE") or "").strip()
+    env_model = (env.get("MWP_TTS_MODEL") or "").strip()
+    if env_voice:
+        return VOICE_KEYS_BY_ID.get(env_voice, env_voice)
+    if env_model:
+        _, sep, voice = env_model.partition(":")
+        if sep and voice:
+            return VOICE_KEYS_BY_ID.get(voice, env_model)
+        return "jacqueline"  # a bare model gains the pilot default voice
+    configured = _config_text(config, "assistant", "voice")
+    if not configured:
+        return None
+    if configured in NAMED_VOICE_IDS:
+        return VOICE_KEYS_BY_ID[NAMED_VOICE_IDS[configured]]
+    if _looks_like_voice_id(configured):
+        return VOICE_KEYS_BY_ID.get(configured, configured)
+    return configured
 
 
 def resolve_conversation_mode(env: Mapping[str, str] | None = None) -> str:
@@ -596,6 +768,54 @@ class CallRules:
         }
 
 
+def _parse_time_value(value: Any) -> time | None:
+    """An "HH:MM" clock time (or a time object); None when unusable."""
+    if isinstance(value, time):
+        return value
+    if isinstance(value, str):
+        parts = value.strip().split(":")
+        if len(parts) == 2:
+            try:
+                hour, minute = int(parts[0]), int(parts[1])
+            except ValueError:
+                return None
+            if 0 <= hour <= 23 and 0 <= minute <= 59:
+                return time(hour, minute)
+    return None
+
+
+def _parse_count_value(value: Any) -> int | None:
+    """A non-negative count; None when unusable (bools included)."""
+    number: int | None = None
+    if isinstance(value, bool):
+        number = None  # True/False in a count field is a config typo
+    elif isinstance(value, int):
+        number = value
+    elif isinstance(value, float) and value.is_integer():
+        number = int(value)
+    elif isinstance(value, str):
+        try:
+            number = int(value.strip())
+        except ValueError:
+            number = None
+    return number if number is not None and number >= 0 else None
+
+
+def _parse_gap_value(value: Any) -> timedelta | None:
+    """A non-negative number of hours as a timedelta; None when unusable."""
+    hours: float | None = None
+    if isinstance(value, bool):
+        hours = None
+    elif isinstance(value, (int, float)):
+        hours = float(value)
+    elif isinstance(value, str):
+        try:
+            hours = float(value.strip())
+        except ValueError:
+            hours = None
+    return timedelta(hours=hours) if hours is not None and hours >= 0 else None
+
+
 def _time_setting(value: Any, field: str, default: time) -> time:
     """An "HH:MM" clock time (or a time object), else the default.
 
@@ -605,17 +825,9 @@ def _time_setting(value: Any, field: str, default: time) -> time:
     """
     if value is None:
         return default
-    if isinstance(value, time):
-        return value
-    if isinstance(value, str):
-        parts = value.strip().split(":")
-        if len(parts) == 2:
-            try:
-                hour, minute = int(parts[0]), int(parts[1])
-            except ValueError:
-                hour = minute = -1
-            if 0 <= hour <= 23 and 0 <= minute <= 59:
-                return time(hour, minute)
+    parsed = _parse_time_value(value)
+    if parsed is not None:
+        return parsed
     logger.warning(
         "call rules: %s value %r is not a usable HH:MM time; using the default %s",
         field,
@@ -629,20 +841,9 @@ def _count_setting(value: Any, field: str, default: int) -> int:
     """A non-negative count, else the default (same warning rule)."""
     if value is None:
         return default
-    number: int | None = None
-    if isinstance(value, bool):
-        number = None  # True/False in a count field is a config typo
-    elif isinstance(value, int):
-        number = value
-    elif isinstance(value, float) and value.is_integer():
-        number = int(value)
-    elif isinstance(value, str):
-        try:
-            number = int(value.strip())
-        except ValueError:
-            number = None
-    if number is not None and number >= 0:
-        return number
+    parsed = _parse_count_value(value)
+    if parsed is not None:
+        return parsed
     logger.warning(
         "call rules: %s value %r is not a usable non-negative count; "
         "using the default %d",
@@ -657,18 +858,9 @@ def _gap_setting(value: Any, field: str, default: timedelta) -> timedelta:
     """A non-negative number of hours as a timedelta, else the default."""
     if value is None:
         return default
-    hours: float | None = None
-    if isinstance(value, bool):
-        hours = None
-    elif isinstance(value, (int, float)):
-        hours = float(value)
-    elif isinstance(value, str):
-        try:
-            hours = float(value.strip())
-        except ValueError:
-            hours = None
-    if hours is not None and hours >= 0:
-        return timedelta(hours=hours)
+    parsed = _parse_gap_value(value)
+    if parsed is not None:
+        return parsed
     logger.warning(
         "call rules: %s value %r is not a usable non-negative number of "
         "hours; using the default %s",
@@ -677,6 +869,47 @@ def _gap_setting(value: Any, field: str, default: timedelta) -> timedelta:
         default,
     )
     return default
+
+
+# The call-rules section keys, with the parser and the plain-language
+# problem each unusable value earns. Shared by resolve_call_rules
+# (which falls back per field) and call_rules_errors (which refuses
+# the whole update), so the two can never disagree about what a
+# usable value is.
+_CALL_RULE_PARSERS = {
+    "morning_time": (_parse_time_value, "not a usable HH:MM time"),
+    "quiet_start": (_parse_time_value, "not a usable HH:MM time"),
+    "quiet_end": (_parse_time_value, "not a usable HH:MM time"),
+    "urgent_limit": (_parse_count_value, "not a usable non-negative count"),
+    "followup_gap_hours": (
+        _parse_gap_value,
+        "not a usable non-negative number of hours",
+    ),
+    "followup_cap": (_parse_count_value, "not a usable non-negative count"),
+}
+
+
+def call_rules_errors(section: Mapping[str, Any] | None) -> dict[str, str]:
+    """The unusable fields in a candidate ``call_rules`` section.
+
+    ``{field: problem}`` for each known key present in ``section``
+    whose value :func:`resolve_call_rules` would have to fall back
+    on; an empty dict means every given value is usable. Absent keys
+    and explicit Nones are not errors (they mean "keep the current
+    value", as they do in resolution). The workspace API (WP31) judges
+    a settings update with this before writing anything: a bad field
+    refuses the whole update, naming the field, where resolution on
+    its own would have silently kept a default the owner never chose.
+    """
+    if not isinstance(section, Mapping):
+        return {}
+    errors: dict[str, str] = {}
+    for key, (parser, problem) in _CALL_RULE_PARSERS.items():
+        if key not in section or section[key] is None:
+            continue
+        if parser(section[key]) is None:
+            errors[key] = f"call_rules.{key} is {problem}"
+    return errors
 
 
 def resolve_call_rules(

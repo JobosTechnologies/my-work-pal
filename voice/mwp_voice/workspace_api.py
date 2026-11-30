@@ -48,6 +48,23 @@ Endpoints (all require ``Authorization: Bearer <token>``):
   path, recorded with the reason "rejected by owner in the app".
   (A spoken "no" on a call only defers an item; the app's Reject is
   a deliberate dismissal, so it settles the row.)
+* ``GET /internal/settings`` (WP31) — the worker's currently
+  resolved settings: the call rules (WP27's resolution over the
+  workspace config), the assistant's name and the voice choice
+  (voice_config's WP31 resolution, environment first). This is the
+  truth the app's Settings open on.
+* ``POST /internal/settings`` (WP31) — the app Settings' write road
+  into the same config the worker reads. The body may carry the six
+  call-rule fields plus ``assistant_name`` and ``voice``. Every
+  given field is validated first (the call rules with
+  voice_config.call_rules_errors, the same parsers resolution
+  uses): one bad field refuses the whole update with a 400 naming
+  it, and the config file stays byte-identical. A good update is
+  written to the workspace ``company.yaml`` atomically (the
+  ``call_rules`` and ``assistant`` sections; every other line,
+  comment and unknown field preserved) and mirrored into the
+  bridge's live config, so the scheduler driver's next planning
+  cycle and the next call see it without a worker restart.
 
 Failure containment is the house rule: the server runs on its own
 daemon thread, every handler error becomes a JSON 500 rather than a
@@ -61,6 +78,7 @@ from __future__ import annotations
 import hmac
 import json
 import logging
+import os
 import re
 import socket
 import threading
@@ -73,7 +91,11 @@ from .daily_loop import DAILY_COMMAND
 from .foundation_bridge import ApprovalRefused, VoiceBridge
 from .pin_gate import is_critical_risk
 from .voice_config import (
+    call_rules_errors,
+    resolve_assistant_name,
+    resolve_call_rules,
     resolve_owner_pin_hash,
+    resolve_voice_choice,
     resolve_workspace_api_settings,
     resolve_workspace_dir,
 )
@@ -84,6 +106,41 @@ _MAX_BODY_BYTES = 64 * 1024
 _APPROVER = "owner via app"
 _REJECT_REASON = "rejected by owner in the app"
 _ACTION_ROUTE = re.compile(r"^/internal/queue/([^/]+)/(approve|reject)$")
+
+# The settings vocabulary (WP31): the six call-rule fields, in
+# company.yaml's ``call_rules`` section shape — the same keys the
+# POST body carries and the GET answer reports.
+_RULE_KEYS = (
+    "morning_time",
+    "quiet_start",
+    "quiet_end",
+    "urgent_limit",
+    "followup_gap_hours",
+    "followup_cap",
+)
+
+
+def _normalized_rule_values(updates: Mapping[str, Any]) -> dict[str, Any]:
+    """Validated rule updates in their canonical section shape.
+
+    Times become "HH:MM" strings, counts ints, the follow-up gap a
+    number of hours (an int when whole) — the shapes
+    resolve_call_rules reads and the file keeps. Callers validate
+    first (call_rules_errors), so every parse here succeeds.
+    """
+    rules = resolve_call_rules(updates)
+    by_key = {
+        "morning_time": rules.morning_call_time.strftime("%H:%M"),
+        "quiet_start": rules.quiet_start.strftime("%H:%M"),
+        "quiet_end": rules.quiet_end.strftime("%H:%M"),
+        "urgent_limit": rules.urgent_daily_limit,
+        "followup_cap": rules.followup_daily_cap,
+    }
+    gap_hours = rules.followup_gap.total_seconds() / 3600
+    by_key["followup_gap_hours"] = (
+        int(gap_hours) if float(gap_hours).is_integer() else gap_hours
+    )
+    return {key: by_key[key] for key in updates if key in by_key}
 
 
 # -- the latest scan ------------------------------------------------------------
@@ -146,6 +203,98 @@ def _run_date(run_id: str, started_at: Any) -> str | None:
     return None
 
 
+# -- writing settings back into company.yaml (WP31) ------------------------------
+# The settings write is line-based, for the same reason the web
+# service's company.yaml sync (WP29) is: the file is the owner's,
+# full of comments and sections this API does not own, so only the
+# lines under ``call_rules`` and ``assistant`` may change and
+# everything else is preserved byte for byte. A section that does
+# not exist yet is appended whole; the template's commented-out
+# call_rules example is comments, not a section, and is left alone.
+
+_TOP_LEVEL_KEY = re.compile(r"^([A-Za-z_][\w-]*):")
+_SECTION_KEY = re.compile(r"^(\s+)([A-Za-z_][\w-]*)\s*:")
+
+
+def _section_span(lines: list[str], name: str) -> tuple[int, int] | None:
+    """(header, end) line indexes of a top-level section, or None.
+
+    The body is ``lines[header + 1:end]``; end is the next top-level
+    key line or the end of the file. Comment lines never open a
+    section.
+    """
+    start: int | None = None
+    for i, line in enumerate(lines):
+        if line.startswith("#"):
+            continue
+        match = _TOP_LEVEL_KEY.match(line)
+        if match is None:
+            continue
+        if start is not None:
+            return start, i
+        if match.group(1) == name:
+            start = i
+    return (start, len(lines)) if start is not None else None
+
+
+def _yaml_scalar(value: Any) -> str:
+    """A settings value as a YAML scalar (strings quoted, as the template's are)."""
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _set_section_keys(
+    lines: list[str], name: str, values: Mapping[str, Any]
+) -> list[str]:
+    """``lines`` with each of ``values`` set under the section ``name``.
+
+    Existing key lines are rewritten in place with their indent
+    kept; missing keys join the end of the section's own key lines;
+    a missing section is appended at the end of the file.
+    """
+    span = _section_span(lines, name)
+    if span is None:
+        out = list(lines)
+        if out and out[-1] != "":
+            out.append("")
+        out.append(f"{name}:")
+        out.extend(f"  {key}: {_yaml_scalar(value)}" for key, value in values.items())
+        return out
+    start, end = span
+    out = list(lines)
+    remaining = dict(values)
+    last_key_line = start
+    for i in range(start + 1, end):
+        match = _SECTION_KEY.match(out[i])
+        if match is None:
+            continue
+        last_key_line = i
+        key = match.group(2)
+        if key in remaining:
+            out[i] = f"{match.group(1)}{key}: {_yaml_scalar(remaining.pop(key))}"
+    if remaining:
+        additions = [
+            f"  {key}: {_yaml_scalar(value)}" for key, value in remaining.items()
+        ]
+        out[last_key_line + 1 : last_key_line + 1] = additions
+    return out
+
+
+def apply_settings_to_company_yaml(
+    text: str,
+    *,
+    call_rules: Mapping[str, Any] | None = None,
+    assistant: Mapping[str, Any] | None = None,
+) -> str:
+    """The company.yaml text with the settings sections applied."""
+    lines = text.split("\n")
+    if call_rules:
+        lines = _set_section_keys(lines, "call_rules", call_rules)
+    if assistant:
+        lines = _set_section_keys(lines, "assistant", assistant)
+    result = "\n".join(lines)
+    return result if result.endswith("\n") else result + "\n"
+
+
 # -- the service ------------------------------------------------------------------
 
 
@@ -163,10 +312,15 @@ class WorkspaceApiService:
         *,
         pin_configured: bool,
         approver: str = _APPROVER,
+        env: Mapping[str, str] | None = None,
     ) -> None:
         self._bridge = bridge
         self._pin_configured = pin_configured
         self._approver = approver
+        # The worker's environment, for the resolutions where the
+        # deployment's variables outrank the workspace config (the
+        # assistant's name and voice, WP31). None means os.environ.
+        self._env = env
         self._mutation_lock = threading.Lock()
 
     # -- reads ---------------------------------------------------------
@@ -201,6 +355,130 @@ class WorkspaceApiService:
 
     def scan(self) -> tuple[int, dict[str, Any]]:
         return 200, {"scan": latest_daily_run(self._bridge.root)}
+
+    # -- settings (WP31) ------------------------------------------------
+
+    def settings(self) -> tuple[int, dict[str, Any]]:
+        """The worker's currently resolved settings, in the app's terms."""
+        return 200, {"settings": self._resolved_settings()}
+
+    def _resolved_settings(self) -> dict[str, Any]:
+        config = self._bridge.config
+        section = config.get("call_rules") if isinstance(config, Mapping) else None
+        delivery = config.get("delivery") if isinstance(config, Mapping) else None
+        briefing = (
+            delivery.get("briefing_time") if isinstance(delivery, Mapping) else None
+        )
+        rules = resolve_call_rules(
+            section if isinstance(section, Mapping) else None,
+            briefing_time=briefing,
+        )
+        gap_hours = rules.followup_gap.total_seconds() / 3600
+        return {
+            "morning_time": rules.morning_call_time.strftime("%H:%M"),
+            "quiet_start": rules.quiet_start.strftime("%H:%M"),
+            "quiet_end": rules.quiet_end.strftime("%H:%M"),
+            "urgent_limit": rules.urgent_daily_limit,
+            "followup_gap_hours": (
+                int(gap_hours) if float(gap_hours).is_integer() else gap_hours
+            ),
+            "followup_cap": rules.followup_daily_cap,
+            "assistant_name": resolve_assistant_name(self._env, config),
+            "voice": resolve_voice_choice(self._env, config),
+        }
+
+    def update_settings(
+        self, body: Mapping[str, Any]
+    ) -> tuple[int, dict[str, Any]]:
+        """Validate and apply one settings update; see the module docstring.
+
+        All-or-nothing: any unusable field is a 400 naming it and
+        nothing is written — not to the file, not to the live config.
+        A usable update is written to company.yaml atomically and
+        mirrored into the bridge's live config under the mutation
+        lock, so the driver's next planning cycle resolves the new
+        rules and the next call resolves the new name and voice.
+        """
+        with self._mutation_lock:
+            return self._update_settings(body)
+
+    def _update_settings(
+        self, body: Mapping[str, Any]
+    ) -> tuple[int, dict[str, Any]]:
+        rule_updates: dict[str, Any] = {}
+        for key in _RULE_KEYS:
+            if key in body and body[key] is not None:
+                rule_updates[key] = body[key]
+        errors = call_rules_errors(rule_updates)
+        assistant_updates: dict[str, str] = {}
+        for key, cap in (("assistant_name", 80), ("voice", 200)):
+            if key not in body or body[key] is None:
+                continue
+            value = body[key]
+            if not isinstance(value, str) or not value.strip():
+                errors[key] = f"{key} must be text"
+            elif len(value.strip()) > cap:
+                errors[key] = f"{key} is too long"
+            else:
+                assistant_updates[
+                    "name" if key == "assistant_name" else "voice"
+                ] = value.strip()
+        if errors:
+            return 400, {"error": "invalid_settings", "fields": errors}
+        changed = sorted(
+            list(rule_updates)
+            + (["assistant_name"] if "name" in assistant_updates else [])
+            + (["voice"] if "voice" in assistant_updates else [])
+        )
+        if not changed:
+            return 200, {"settings": self._resolved_settings(), "changed": []}
+        normalized = _normalized_rule_values(rule_updates)
+        path = self._bridge.root / "company.yaml"
+        try:
+            text = path.read_text(encoding="utf-8")
+            new_text = apply_settings_to_company_yaml(
+                text,
+                call_rules=normalized or None,
+                assistant=assistant_updates or None,
+            )
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(new_text, encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError:
+            logger.exception("workspace api: settings write to %s failed", path)
+            return 500, {"error": "config_write_failed"}
+        self._mirror_settings(normalized, assistant_updates)
+        logger.info("workspace api: settings updated (%s)", ", ".join(changed))
+        return 200, {"settings": self._resolved_settings(), "changed": changed}
+
+    def _mirror_settings(
+        self,
+        rule_values: Mapping[str, Any],
+        assistant_updates: Mapping[str, str],
+    ) -> None:
+        """Apply a written update to the bridge's live config mapping.
+
+        The bridge, its gateway and the scheduler driver all read
+        this one mapping; updating the two sections the settings own
+        in place is what lets a write take effect without a restart,
+        with no other key touched. A config that is not a plain
+        mutable mapping (never in production) simply skips the
+        mirror — the file is still the record, and a restart reads
+        it.
+        """
+        config = self._bridge.config
+        if not isinstance(config, dict):
+            return
+        if rule_values:
+            section = config.get("call_rules")
+            merged = dict(section) if isinstance(section, Mapping) else {}
+            merged.update(rule_values)
+            config["call_rules"] = merged
+        if assistant_updates:
+            section = config.get("assistant")
+            merged = dict(section) if isinstance(section, Mapping) else {}
+            merged.update(assistant_updates)
+            config["assistant"] = merged
 
     # -- mutations -------------------------------------------------------
 
@@ -348,6 +626,13 @@ def make_handler(service: WorkspaceApiService, token: str) -> type[BaseHTTPReque
                     status, payload = service.queue()
                 elif method == "GET" and path == "/internal/scan":
                     status, payload = service.scan()
+                elif method == "GET" and path == "/internal/settings":
+                    status, payload = service.settings()
+                elif method == "POST" and path == "/internal/settings":
+                    if body is None:
+                        status, payload = 400, {"error": "bad_json"}
+                    else:
+                        status, payload = service.update_settings(body)
                 elif method == "POST":
                     match = _ACTION_ROUTE.match(path)
                     if match is None:
@@ -437,6 +722,7 @@ def build_workspace_api_server(
         service = WorkspaceApiService(
             bridge,
             pin_configured=resolve_owner_pin_hash(env) is not None,
+            env=env,
         )
         handler = make_handler(service, settings.token or "")
         try:
