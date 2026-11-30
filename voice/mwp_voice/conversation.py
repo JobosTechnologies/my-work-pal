@@ -168,11 +168,19 @@ class ConversationEngine:
         business_name: str = "the business",
         owner_name: str = "the owner",
         pin_gate: PinGate | None = None,
+        caller_verified: bool = True,
+        caller_number: str | None = None,
     ) -> None:
         self._bridge = bridge
         self.assistant_name = assistant_name
         self.business_name = business_name
         self.owner_name = owner_name
+        # The caller check (WP22): an unverified inbound caller never
+        # reaches the brief or the queue — start() puts the call in
+        # limited mode, where the only capability is leaving a message.
+        # Outbound calls to the owner are verified by construction.
+        self.caller_verified = caller_verified
+        self._caller_number = caller_number
         # The PIN gate, when the call's owner channel supplies one. It
         # can only delay or hold a decision event; it holds no approval
         # power either (test_engine_holds_no_approval_power still holds:
@@ -205,6 +213,18 @@ class ConversationEngine:
             f"Hello, this is {self.assistant_name}, your assistant from "
             f"{self.business_name}."
         )
+        if not self.caller_verified:
+            # Limited mode (WP22): the caller's number is not the
+            # owner's. No brief, no queue, no owner name to confirm —
+            # just the offer to take a message.
+            self.state = "await_message"
+            result.say = [
+                opening,
+                "I can't share business details on this call, but I "
+                "can take a message for the owner. What would you "
+                "like me to pass on?",
+            ]
+            return self._emit(result)
         if not owner_confirmed:
             self.state = "await_owner_confirm"
             result.say = [opening, f"Am I speaking with {self.owner_name}?"]
@@ -235,6 +255,11 @@ class ConversationEngine:
         if norm in _REPEAT and self._last_say:
             result.say = _shorten(self._last_say)
             return self._emit(result, keep_last=True)
+        if self.state == "await_message":
+            # Limited mode routes before every other intent: a global
+            # intent answered normally could confirm queue state to an
+            # unverified caller (WP22).
+            return self._emit(self._handle_caller_message(text, result))
         if norm in _STOP:
             return self._emit(self._handle_stop(result))
         if norm in _OTHER:
@@ -362,6 +387,27 @@ class ConversationEngine:
         return False
 
     # -- state handlers ------------------------------------------------------
+
+    def _handle_caller_message(self, text: str, result: TurnResult) -> TurnResult:
+        """Limited mode (WP22): the caller's one capability — a message.
+
+        The first substantive thing the caller says is recorded in the
+        workspace as a note for the owner, and the call ends. A stop
+        intent ends the call with nothing recorded. Nothing about the
+        business is read, confirmed, or denied on the way.
+        """
+        if _normalize(text) in _STOP:
+            result.say = ["No problem. Goodbye."]
+            result.events.append(Event("call_ended", {"reason": "caller_left_no_message"}))
+            self._end(result)
+            return result
+        note_id = self._bridge.record_caller_note(text, caller=self._caller_number)
+        result.say = [
+            "Thank you — I've noted that for the owner. Goodbye."
+        ]
+        result.events.append(Event("caller_message", {"note_id": note_id}))
+        self._end(result)
+        return result
 
     def _handle_owner_confirm(self, text: str, result: TurnResult) -> TurnResult:
         decision = classify_decision(text)

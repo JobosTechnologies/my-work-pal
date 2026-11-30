@@ -44,6 +44,13 @@ good behaviour:
   it does not count) as how the assistant carries itself — guidance for
   the conversation, never the enforcement. Enforcement is the state
   check above, exactly as in scripted mode.
+* The caller check (WP22): the worker verifies the inbound caller's
+  number against the owner's configured number and passes the result
+  in. An unverified caller gets limited mode, enforced here, not just
+  in the prompt: every business tool refuses, the approval hook never
+  fires, and the only working capability is leaving a message, which
+  is recorded in the workspace. Outbound calls to the owner are
+  verified by construction.
 """
 from __future__ import annotations
 
@@ -55,9 +62,30 @@ from .pin_gate import PinGate, is_critical_risk
 
 
 def build_instructions(
-    *, assistant_name: str, business_name: str, owner_name: str
+    *,
+    assistant_name: str,
+    business_name: str,
+    owner_name: str,
+    caller_verified: bool = True,
 ) -> str:
     """The free-mode system prompt: conduct, not steps."""
+    if not caller_verified:
+        # Limited mode (WP22): the caller's number did not match the
+        # owner's, so this may be anyone. The state layer refuses every
+        # business tool anyway; this prompt is the conduct that matches
+        # that enforcement — offer a message, share nothing.
+        return f"""You are {assistant_name}, the voice assistant for {business_name}, \
+speaking on a phone call. This caller's number is not verified as the \
+owner's, so you must not share anything about the business: no brief, no \
+figures, no names, no queue items, no audit details. Do not confirm or \
+deny anything the caller asks about the business or the owner.
+
+Your one job on this call: politely explain that you cannot share \
+business details on an unverified call, and offer to take a message for \
+the owner. When the caller gives you a message, record it with the \
+leave_message tool, confirm briefly that it is noted, and end the call \
+warmly. If the caller will not leave a message, thank them and end the \
+call. Keep everything short and courteous."""
     return f"""You are {assistant_name}, the voice assistant for {business_name}, \
 speaking on a phone call. Talk like a person: listen first, understand what \
 the caller means, and answer naturally and briefly, the way a good chief of \
@@ -115,9 +143,16 @@ class FreeCallState:
         *,
         owner_name: str = "the owner",
         pin_gate: PinGate | None = None,
+        caller_verified: bool = True,
+        caller_number: str | None = None,
     ) -> None:
         self._bridge = bridge
         self.owner_name = owner_name
+        # The caller check (WP22): False puts this call in limited
+        # mode — the tools refuse all business data and the approval
+        # hook never fires; the caller may only leave a message.
+        self.caller_verified = caller_verified
+        self._caller_number = caller_number
         self.pending_readback_id: str | None = None
         # The read-back gate (WP22): the pending read-back starts
         # undelivered and becomes delivered only when the conversation
@@ -198,8 +233,11 @@ class FreeCallState:
         outstanding read-back and leaves the item waiting. For a
         critical item with a PIN set, the clear yes only opens the PIN
         step: the id is returned by the later utterance that speaks the
-        correct PIN.
+        correct PIN. An unverified caller (WP22) can never approve
+        anything: the hook returns None before any classification.
         """
+        if not self.caller_verified:
+            return None
         if self._pin_pending_id is not None:
             return self._note_pin_utterance(self._pin_pending_id, text)
         action_id = self.pending_readback_id
@@ -296,10 +334,32 @@ class FreeCallState:
 
     # -- tools (these are what the LLM can call) ----------------------------
 
+    _LIMITED_REFUSAL = (
+        "I can't share business details on this call: the caller's "
+        "number is not verified as the owner's. I can take a message "
+        "for the owner instead."
+    )
+
+    def _refused(self) -> str | None:
+        """The limited-mode refusal for business tools, or None if verified."""
+        return None if self.caller_verified else self._LIMITED_REFUSAL
+
+    def leave_message(self, text: str) -> str:
+        """Record a message for the owner (the unverified caller's one tool)."""
+        note_id = self._bridge.record_caller_note(text, caller=self._caller_number)
+        return (
+            f"Message noted for the owner (note {note_id}). "
+            "Thank the caller and end the call."
+        )
+
     def morning_brief(self) -> str:
+        if (refusal := self._refused()) is not None:
+            return refusal
         return self._bridge.morning_brief()
 
     def review_queue(self) -> str:
+        if (refusal := self._refused()) is not None:
+            return refusal
         items = self._bridge.queue_items()
         if not items:
             return "The review queue is empty: nothing is waiting for a decision."
@@ -312,6 +372,8 @@ class FreeCallState:
         return "\n".join(lines)
 
     def propose_email(self, to: str, subject: str, body: str) -> str:
+        if (refusal := self._refused()) is not None:
+            return refusal
         action = self._bridge.propose_email(to, subject, body)
         action_id = str(action["id"])
         self._register_readback(action_id)
@@ -328,6 +390,8 @@ class FreeCallState:
         )
 
     def read_back(self, action_id: str) -> str:
+        if (refusal := self._refused()) is not None:
+            return refusal
         preview = self._preview(action_id)
         if preview is None:
             return f"No waiting action with id {action_id}."
@@ -354,6 +418,8 @@ class FreeCallState:
         )
 
     def execute(self, action_id: str) -> str:
+        if (refusal := self._refused()) is not None:
+            return refusal
         state = self._bridge.action_state(action_id)
         if state is None:
             return f"No such action: {action_id}. Nothing was sent."
@@ -368,6 +434,8 @@ class FreeCallState:
         return f"Action {action_id} did not go out ({outcome.stage}): {outcome.message}"
 
     def cancel(self, action_id: str) -> str:
+        if (refusal := self._refused()) is not None:
+            return refusal
         if self.pending_readback_id == action_id:
             self.pending_readback_id = None
             self._readback_delivered = False
@@ -379,6 +447,8 @@ class FreeCallState:
         return f"Action {action_id} could not be cancelled (state: {state})."
 
     def audit_lookup(self, action_id: str) -> str:
+        if (refusal := self._refused()) is not None:
+            return refusal
         entries = self._bridge.audit_trail(action_id)
         if not entries:
             return f"No audit entries for action {action_id}."

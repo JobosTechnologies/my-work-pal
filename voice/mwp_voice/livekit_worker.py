@@ -44,6 +44,14 @@ Unset, calls keep the throwaway sample workspace. The deploy must mount
 persistent storage at that path; the code supports the stable path, the
 volume is the host's job (see voice/README.md).
 
+The caller check (WP22): an inbound call is verified only when the SIP
+caller's number (the participant's ``sip.phoneNumber`` attribute)
+matches ``MWP_OWNER_PHONE``; outbound calls are verified by
+construction. An unverified caller gets limited mode in both
+conversation layers: no brief, no queue, no approvals — only a message
+for the owner, recorded in the workspace. The check fails closed: a
+missing number is unverified.
+
 Outbound calling (WP7): the scheduler (scheduler.py) still owns every
 decision — when a call may be placed, quiet hours, retries, the urgent
 limit. This module only turns a decision into a ringing phone, and only
@@ -84,6 +92,7 @@ from .voice_config import (
     resolve_conversation_mode,
     resolve_llm_model,
     resolve_outbound_config,
+    resolve_owner_phone,
     resolve_owner_pin_hash,
     resolve_tts,
     resolve_turn_timing,
@@ -226,6 +235,7 @@ class _FreeAgent:
         business_name: str,
         owner_name: str,
         llm: Any,
+        caller_verified: bool = True,
     ) -> Any:
         from livekit.agents import Agent, function_tool
 
@@ -245,6 +255,7 @@ class _FreeAgent:
                         assistant_name=assistant_name,
                         business_name=business_name,
                         owner_name=owner_name,
+                        caller_verified=caller_verified,
                     ),
                     llm=llm,
                 )
@@ -256,10 +267,25 @@ class _FreeAgent:
                     f"from {business_name}.",
                     allow_interruptions=True,
                 )
+                if not caller_verified:
+                    # Limited mode (WP22): no owner name to confirm,
+                    # nothing about the business — just the offer to
+                    # take a message.
+                    await self.session.say(
+                        "I can't share business details on this call, "
+                        "but I can take a message for the owner.",
+                        allow_interruptions=True,
+                    )
+                    return
                 await self.session.say(
                     f"Am I speaking with {owner_name}?",
                     allow_interruptions=True,
                 )
+
+            @function_tool()
+            async def leave_message(self, text: str) -> str:
+                """Record a message for the owner. The one thing an unverified caller can do."""
+                return self._mwp_state.leave_message(text)
 
             @function_tool()
             async def morning_brief(self) -> str:
@@ -322,6 +348,73 @@ def outbound_wait_target(metadata: str | None) -> str | None:
     return f"sip-{to}"
 
 
+# ---------------------------------------------------------------------------
+# The inbound caller check (WP22). The public inbound number is public:
+# anyone can dial it, and before WP22 the only guard was a prompt line
+# asking who was speaking. These pure helpers read the SIP caller's
+# number from the room's participants and compare it with the owner's
+# configured number (MWP_OWNER_PHONE); the conversation layers enforce
+# the result as limited mode. Outbound calls ring the owner ourselves,
+# so they are verified by construction. A caller whose number is
+# missing or unmatched is unverified — the check fails closed.
+# ---------------------------------------------------------------------------
+
+
+def _number_digits(number: str | None) -> str:
+    return "".join(ch for ch in (number or "") if ch.isdigit())
+
+
+def phone_numbers_match(a: str | None, b: str | None) -> bool:
+    """Same phone number, tolerating a country-code prefix difference.
+
+    Exact digit equality, or — when both sides carry at least ten
+    digits — equality of the last ten (the national number), so a
+    caller ID presented without the country code still matches the
+    owner's E.164 configuration. Anything shorter or emptier never
+    matches.
+    """
+    da, db = _number_digits(a), _number_digits(b)
+    if not da or not db:
+        return False
+    if da == db:
+        return True
+    return len(da) >= 10 and len(db) >= 10 and da[-10:] == db[-10:]
+
+
+def inbound_caller_number(participants: Any) -> str | None:
+    """The SIP caller's number from the room's participants, or None.
+
+    LiveKit's inbound SIP participant carries ``sip.phoneNumber`` in
+    its attributes; the participant identity (the number itself) is
+    the fallback. WebRTC participants carry neither and yield None,
+    which the check treats as unverified.
+    """
+    participants = list(participants or [])
+    for participant in participants:
+        attributes = getattr(participant, "attributes", None) or {}
+        if isinstance(attributes, dict):
+            number = attributes.get("sip.phoneNumber")
+            if number:
+                return str(number)
+    for participant in participants:
+        identity = str(getattr(participant, "identity", "") or "")
+        digits = _number_digits(identity)
+        if len(digits) >= 7 and all(
+            ch.isdigit() or ch in "+ " for ch in identity.strip()
+        ):
+            return identity
+    return None
+
+
+def caller_is_verified(
+    *, outbound: bool, caller_number: str | None, owner_phone: str
+) -> bool:
+    """Whether this call may hear business data and give approvals."""
+    if outbound:
+        return True
+    return phone_numbers_match(caller_number, owner_phone)
+
+
 async def _await_callee(ctx: Any) -> None:
     """On an outbound job, wait until the person called has joined.
 
@@ -374,13 +467,40 @@ async def _entrypoint(ctx: Any) -> None:
     session = AgentSession(**session_kwargs)
     await ctx.connect()
     await _await_callee(ctx)
+    # The caller check (WP22): outbound jobs ring the owner ourselves
+    # (verified by construction); inbound jobs are verified only when
+    # the SIP caller's number matches the configured owner number.
+    # Anything else — a stranger, a WebRTC join, a missing number —
+    # runs the call in limited mode.
+    job_metadata = getattr(ctx.job, "metadata", None)
+    is_outbound = outbound_wait_target(job_metadata) is not None
+    room_participants: list[Any] = []
+    room = getattr(ctx, "room", None)
+    if room is not None:
+        room_participants = list(
+            (getattr(room, "remote_participants", None) or {}).values()
+        )
+    caller_number = (
+        None if is_outbound else inbound_caller_number(room_participants)
+    )
+    caller_verified = caller_is_verified(
+        outbound=is_outbound,
+        caller_number=caller_number,
+        owner_phone=resolve_owner_phone(),
+    )
     # The read-back delivery sink (WP22): whichever conversation layer
     # this call runs, it exposes note_spoken; the hook below feeds it
     # the session's own record of each assistant turn, so a read-back
     # counts as delivered only when its turn completed uninterrupted.
     delivery_sink: Any = None
     if resolve_conversation_mode() == "free":
-        state = FreeCallState(bridge, owner_name=owner_name, pin_gate=pin_gate)
+        state = FreeCallState(
+            bridge,
+            owner_name=owner_name,
+            pin_gate=pin_gate,
+            caller_verified=caller_verified,
+            caller_number=caller_number,
+        )
         delivery_sink = state
 
         def _on_owner_words(event: Any) -> None:
@@ -397,6 +517,7 @@ async def _entrypoint(ctx: Any) -> None:
             business_name=business_name,
             owner_name=owner_name,
             llm=resolve_llm_model(),
+            caller_verified=caller_verified,
         )
     else:
         engine = ConversationEngine(
@@ -405,6 +526,8 @@ async def _entrypoint(ctx: Any) -> None:
             business_name=business_name,
             owner_name=owner_name,
             pin_gate=pin_gate,
+            caller_verified=caller_verified,
+            caller_number=caller_number,
         )
         delivery_sink = engine
         agent = _EngineAgent.build(bridge, engine)

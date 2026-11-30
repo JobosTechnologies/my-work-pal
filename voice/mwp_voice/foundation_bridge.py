@@ -431,6 +431,58 @@ class VoiceBridge:
         except Exception:
             pass
 
+    def record_caller_note(self, text: str, caller: str | None = None) -> str:
+        """Record a message left by an unverified caller (WP22).
+
+        The note lands in the workspace's audit log — the record the
+        owner already reads — under a fresh note id, with the caller's
+        number as the target. Nothing else about the business is read
+        or written. Returns the note id. Best-effort like the other
+        audit writes: a logging failure must never break a call, but
+        the id is returned either way.
+        """
+        import uuid
+
+        note_id = f"note-{uuid.uuid4().hex[:12]}"
+        try:
+            from workspace_audit import audit_workspace_action
+
+            audit_workspace_action(
+                self._config,
+                "voice",
+                "caller.message",
+                "voice",
+                target=caller or "",
+                status="message_left",
+                extra={"note_id": note_id, "caller": caller or "", "message": text},
+            )
+        except Exception:
+            pass
+        return note_id
+
+    def caller_notes(self) -> list[dict[str, Any]]:
+        """Messages left by unverified callers, oldest first (WP22)."""
+        log = self._root / ".audit" / "workspace.log"
+        if not log.exists():
+            return []
+        notes = []
+        for line in log.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            entry = json.loads(line)
+            extra = entry.get("extra") or {}
+            note_id = entry.get("note_id") or extra.get("note_id")
+            if note_id and entry.get("status") == "message_left":
+                notes.append(
+                    {
+                        "note_id": note_id,
+                        "caller": entry.get("target") or extra.get("caller") or "",
+                        "message": extra.get("message", ""),
+                        "timestamp": entry.get("timestamp"),
+                    }
+                )
+        return notes
+
     def audit_trail(self, action_id: str) -> list[dict[str, Any]]:
         """This action's entries from the foundation audit log, in order."""
         log = self._root / ".audit" / "workspace.log"

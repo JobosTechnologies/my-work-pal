@@ -361,6 +361,7 @@ def test_free_agent_exposes_the_bridge_tools(tmp_path, monkeypatch):
     )
     names = {tool.info.name for tool in agent.tools}
     assert names == {
+        "leave_message",
         "morning_brief",
         "review_queue",
         "propose_email",
