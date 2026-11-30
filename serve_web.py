@@ -14,6 +14,9 @@ handful of routes before the file server sees them:
     GET  /api/me                                     session as JSON
     GET  /api/wizard                                 the wizard's state
     PUT  /api/wizard                                 merge a wizard update
+    GET  /api/queue                                  the real Review Queue (WP30)
+    GET  /api/scan                                   the latest daily scan (WP30)
+    POST /api/queue/<id>/approve, /api/queue/<id>/reject
     POST /auth/logout                                clear the cookie
 
 Everything else is served exactly as before. See docs/WEB_ACCOUNTS.md
@@ -23,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.parse
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -46,6 +50,7 @@ _AUTH_CALLBACKS = {
     "/auth/google/callback": "google",
     "/auth/microsoft/callback": "microsoft",
 }
+_QUEUE_ACTION = re.compile(r"^/api/queue/([^/]+)/(approve|reject)$")
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -162,23 +167,33 @@ class Handler(SimpleHTTPRequestHandler):
             return
         self._send_json(200, state)
 
-    def _api_wizard_put(self) -> None:
-        owner_id = self._session_owner_id()
-        if owner_id is None:
-            self._send_json(401, {"error": "not signed in"})
-            return
+    def _read_json_body(self, what: str):
+        """(payload, None) or (None, (status, error payload)).
+
+        An empty body reads as None; an oversized one is a 413 and a
+        malformed one a 400, in the wizard handler's original terms.
+        """
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
         if length > 65536:
-            self._send_json(413, {"error": "the wizard update is too large"})
-            return
+            return None, (413, {"error": f"{what} is too large"})
         raw = self.rfile.read(length) if length > 0 else b""
         try:
             payload = json.loads(raw.decode("utf-8")) if raw else None
         except (ValueError, UnicodeDecodeError):
-            self._send_json(400, {"error": "the wizard update must be JSON"})
+            return None, (400, {"error": f"{what} must be JSON"})
+        return payload, None
+
+    def _api_wizard_put(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        payload, error = self._read_json_body("the wizard update")
+        if error is not None:
+            self._send_json(error[0], error[1])
             return
         # The body can carry the step 6 PIN: it is never logged here or
         # in web_auth — it is hashed on arrival and only the hash kept.
@@ -191,6 +206,51 @@ class Handler(SimpleHTTPRequestHandler):
             self._send_json(400, {"error": str(exc)})
             return
         self._send_json(200, state)
+
+    # -- WP30 routes ------------------------------------------------------
+
+    def _api_queue(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        try:
+            status, payload = self._auth.queue_for(owner_id)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, payload)
+
+    def _api_scan(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        try:
+            status, payload = self._auth.scan_for(owner_id)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, payload)
+
+    def _api_queue_action(self, action_id: str, action: str) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        try:
+            if action == "approve":
+                payload, error = self._read_json_body("the approval")
+                if error is not None:
+                    self._send_json(error[0], error[1])
+                    return
+                status, result = self._auth.approve_for(owner_id, action_id, payload)
+            else:
+                status, result = self._auth.reject_for(owner_id, action_id)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, result)
 
     def _logout(self) -> None:
         body = b'{"ok": true}'
@@ -218,12 +278,24 @@ class Handler(SimpleHTTPRequestHandler):
         if parts.path == "/api/wizard":
             self._api_wizard_get()
             return
+        if parts.path == "/api/queue":
+            self._api_queue()
+            return
+        if parts.path == "/api/scan":
+            self._api_scan()
+            return
         super().do_GET()
 
     def do_POST(self):
         parts = urllib.parse.urlsplit(self.path)
         if parts.path == "/auth/logout":
             self._logout()
+            return
+        match = _QUEUE_ACTION.match(parts.path)
+        if match:
+            self._api_queue_action(
+                urllib.parse.unquote(match.group(1)), match.group(2)
+            )
             return
         self._send_json(404, {"error": "not found"})
 

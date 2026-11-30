@@ -22,6 +22,15 @@ docs/wiring-audit-2026-11-30.md. It adds:
   worker's exact PBKDF2 scheme (see :func:`hash_pin`), and stored as
   a hash in the business record; the raw PIN is never kept, logged,
   or echoed.
+* ``GET /api/queue``, ``GET /api/scan`` and
+  ``POST /api/queue/<id>/approve|reject`` (WP30) — the app's road to
+  the real Review Queue. The queue lives in the voice worker's
+  workspace, which this service cannot read, so these routes proxy
+  the worker's internal workspace API (see
+  :class:`WorkerApiClient`) for the one mapped business — the pilot.
+  An owner with no mapping gets the honest ``{"wired": false}``
+  state; a mapped owner whose worker does not answer gets a 502
+  with ``reachable: false``. Nothing here fabricates queue data.
 
 Accounts live in a SQLite database (``MWP_ACCOUNTS_DB``): an ``owners``
 table keyed by (provider, provider_subject) and a ``businesses`` table
@@ -58,6 +67,7 @@ import secrets
 import sqlite3
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -102,6 +112,23 @@ class Provider:
 
 
 @dataclass(frozen=True)
+class WorkerApiMapping:
+    """One business's road to a worker workspace API (WP30).
+
+    ``business_name`` names the business record this mapping serves;
+    None means "the only business" — the mapping applies when the
+    store holds exactly one business, which is the pilot deployment's
+    shape. The mapping list is built from the environment today (one
+    entry); a per-business map replaces that construction later
+    without changing the matching rule.
+    """
+
+    business_name: str | None
+    base_url: str
+    token: str
+
+
+@dataclass(frozen=True)
 class WebAuthConfig:
     public_base_url: str
     google_client_id: str
@@ -113,6 +140,10 @@ class WebAuthConfig:
     accounts_db: Path
     workspaces_dir: Path
     company_template: Path
+    # WP30: the pilot's worker workspace API (see WorkerApiMapping).
+    worker_api_base: str = ""
+    worker_api_token: str = ""
+    pilot_business_name: str = ""
 
     @classmethod
     def from_env(cls, env: dict | None = None) -> "WebAuthConfig":
@@ -131,7 +162,27 @@ class WebAuthConfig:
             accounts_db=Path(env.get("MWP_ACCOUNTS_DB", "accounts.db")),
             workspaces_dir=Path(env.get("MWP_WORKSPACES_DIR", "workspaces")),
             company_template=_REPO_ROOT / "examples" / "company.yaml",
+            worker_api_base=env.get("MWP_WORKER_API_BASE", "").rstrip("/"),
+            worker_api_token=env.get("MWP_WORKER_API_TOKEN", ""),
+            pilot_business_name=env.get("MWP_PILOT_BUSINESS_NAME", "").strip(),
         )
+
+    def worker_mappings(self) -> list[WorkerApiMapping]:
+        """The configured business → worker-API mappings (WP30).
+
+        Today the environment describes at most one: the pilot's.
+        No base URL or no token means no mapping at all — the queue
+        routes then answer ``wired: false`` for every owner.
+        """
+        if not self.worker_api_base or not self.worker_api_token:
+            return []
+        return [
+            WorkerApiMapping(
+                business_name=self.pilot_business_name or None,
+                base_url=self.worker_api_base,
+                token=self.worker_api_token,
+            )
+        ]
 
     def provider(self, name: str) -> Provider:
         if name == "google":
@@ -189,6 +240,107 @@ def http_get_json(url: str, access_token: str) -> dict:
             return json.loads(resp.read().decode("utf-8"))
     except Exception as exc:
         raise AuthError(f"profile read from {url} failed: {exc.__class__.__name__}") from exc
+
+
+# ---------------------------------------------------------------------------
+# The worker workspace API client (WP30)
+#
+# The voice worker serves its workspace (queue, latest scan, gateway
+# approvals) over a small internal HTTP API on Railway's private
+# network, gated by a shared secret. This client is the web service's
+# only road to it. The HTTP call sits behind one injectable seam
+# (``worker_http_json``) that the tests fake, exactly like the OAuth
+# provider calls above.
+
+WORKER_API_TIMEOUT_SECONDS = 5.0
+
+
+class WorkerApiUnreachable(Exception):
+    """The worker's workspace API did not answer (or answered nonsense)."""
+
+
+def worker_http_json(
+    method: str, url: str, token: str, body: dict | None, timeout: float
+) -> tuple[int, dict]:
+    """One JSON call to the worker API. Returns (status, payload).
+
+    A non-2xx status is still a *response* — the worker's 401/404/409
+    payloads are part of the contract and are returned, not raised.
+    Only a transport failure (no answer, a timeout, a body that is
+    not a JSON object) raises WorkerApiUnreachable: the caller must
+    never mistake silence for data.
+    """
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(
+        url,
+        data=data,
+        method=method,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status, raw = resp.status, resp.read()
+    except urllib.error.HTTPError as exc:
+        status, raw = exc.code, exc.read()
+    except Exception as exc:  # URLError, timeout, connection refused
+        raise WorkerApiUnreachable(
+            f"worker API {method} {url} did not answer: {exc.__class__.__name__}"
+        ) from exc
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except Exception as exc:
+        raise WorkerApiUnreachable(
+            f"worker API {method} {url} answered with a non-JSON body"
+        ) from exc
+    if not isinstance(payload, dict):
+        raise WorkerApiUnreachable(
+            f"worker API {method} {url} answered with a non-object body"
+        )
+    return status, payload
+
+
+class WorkerApiClient:
+    """Calls one worker's workspace API through the injectable seam."""
+
+    def __init__(
+        self,
+        mapping: WorkerApiMapping,
+        *,
+        http_json: Callable[..., tuple[int, dict]] | None = None,
+        timeout: float = WORKER_API_TIMEOUT_SECONDS,
+    ) -> None:
+        self._base = mapping.base_url.rstrip("/")
+        self._token = mapping.token
+        self._http = http_json or worker_http_json
+        self._timeout = timeout
+
+    def _call(
+        self, method: str, path: str, body: dict | None = None
+    ) -> tuple[int, dict]:
+        return self._http(
+            method, f"{self._base}{path}", self._token, body, self._timeout
+        )
+
+    def queue(self) -> tuple[int, dict]:
+        return self._call("GET", "/internal/queue")
+
+    def scan(self) -> tuple[int, dict]:
+        return self._call("GET", "/internal/scan")
+
+    def approve(self, action_id: str, readback_confirmed: bool) -> tuple[int, dict]:
+        quoted = urllib.parse.quote(action_id, safe="")
+        return self._call(
+            "POST",
+            f"/internal/queue/{quoted}/approve",
+            {"readback_confirmed": readback_confirmed},
+        )
+
+    def reject(self, action_id: str) -> tuple[int, dict]:
+        quoted = urllib.parse.quote(action_id, safe="")
+        return self._call("POST", f"/internal/queue/{quoted}/reject", {})
 
 
 def normalize_profile(provider_name: str, raw: dict) -> dict:
@@ -288,6 +440,11 @@ class AccountStore:
                 "SELECT * FROM owners WHERE id = ?", (owner_id,)
             ).fetchone()
         return dict(row) if row else None
+
+    def count_businesses(self) -> int:
+        with self._connect() as conn:
+            row = conn.execute("SELECT COUNT(*) AS n FROM businesses").fetchone()
+        return int(row["n"])
 
     def get_business(self, owner_id: str) -> dict | None:
         with self._connect() as conn:
@@ -451,12 +608,14 @@ class AuthService:
         *,
         http_post: Callable[[str, dict], dict] | None = None,
         http_get: Callable[[str, str], dict] | None = None,
+        worker_http: Callable[..., tuple[int, dict]] | None = None,
     ) -> None:
         self.config = config
         self.store = AccountStore(config.accounts_db)
         self.states = StateStore()
         self._http_post = http_post or http_post_form
         self._http_get = http_get or http_get_json
+        self._worker_http = worker_http
         # Boot on a fresh volume must just work: create the roots.
         self.config.workspaces_dir.mkdir(parents=True, exist_ok=True)
 
@@ -673,6 +832,121 @@ class AuthService:
             )
         if updated != text:
             path.write_text(updated, encoding="utf-8")
+
+    # -- the real queue (WP30) -----------------------------------------
+    #
+    # The Review Queue lives in the worker's workspace, not in this
+    # store. For the one mapped business (the pilot) these methods
+    # proxy the worker's internal workspace API; every other owner
+    # gets the honest not-wired state, and a mapped owner whose
+    # worker does not answer gets a 502 — never invented items.
+
+    def _business_or_raise(self, owner_id: str) -> dict:
+        business = self.store.get_business(owner_id)
+        if business is None:
+            raise AuthError("this account has no business record")
+        return business
+
+    def _worker_for(self, business: dict) -> WorkerApiClient | None:
+        """The worker client for this business, or None when unmapped.
+
+        A mapping with a name serves only that business; a nameless
+        mapping serves the store's only business (the pilot shape).
+        """
+        for mapping in self.config.worker_mappings():
+            if mapping.business_name is not None:
+                if business.get("business_name") == mapping.business_name:
+                    return WorkerApiClient(mapping, http_json=self._worker_http)
+            elif self.store.count_businesses() == 1:
+                return WorkerApiClient(mapping, http_json=self._worker_http)
+        return None
+
+    @staticmethod
+    def _not_wired_queue() -> dict:
+        return {
+            "wired": False,
+            "items": [],
+            "counts": {"waiting": 0, "total": 0, "by_state": {}},
+            "scan": None,
+        }
+
+    @staticmethod
+    def _unreachable(error: str) -> tuple[int, dict]:
+        return 502, {"wired": True, "reachable": False, "error": error}
+
+    def queue_for(self, owner_id: str) -> tuple[int, dict]:
+        """(status, payload) for GET /api/queue: items + latest scan."""
+        client = self._worker_for(self._business_or_raise(owner_id))
+        if client is None:
+            return 200, self._not_wired_queue()
+        try:
+            status, payload = client.queue()
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
+        if status != 200:
+            return self._unreachable("workspace_api_error")
+        scan = None
+        try:
+            scan_status, scan_payload = client.scan()
+            if scan_status == 200:
+                scan = scan_payload.get("scan")
+        except WorkerApiUnreachable:
+            scan = None  # the queue answered; the scan is best-effort
+        return 200, {
+            "wired": True,
+            "reachable": True,
+            "items": payload.get("items", []),
+            "counts": payload.get("counts", {}),
+            "scan": scan,
+        }
+
+    def scan_for(self, owner_id: str) -> tuple[int, dict]:
+        """(status, payload) for GET /api/scan: the latest daily run."""
+        client = self._worker_for(self._business_or_raise(owner_id))
+        if client is None:
+            return 200, {"wired": False, "scan": None}
+        try:
+            status, payload = client.scan()
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
+        if status != 200:
+            return self._unreachable("workspace_api_error")
+        return 200, {
+            "wired": True,
+            "reachable": True,
+            "scan": payload.get("scan"),
+        }
+
+    def approve_for(
+        self, owner_id: str, action_id: str, payload: object
+    ) -> tuple[int, dict]:
+        """(status, payload) for POST /api/queue/<id>/approve."""
+        readback = (
+            isinstance(payload, dict) and payload.get("readback_confirmed") is True
+        )
+        return self._queue_action(
+            owner_id, lambda client: client.approve(action_id, readback)
+        )
+
+    def reject_for(self, owner_id: str, action_id: str) -> tuple[int, dict]:
+        """(status, payload) for POST /api/queue/<id>/reject."""
+        return self._queue_action(
+            owner_id, lambda client: client.reject(action_id)
+        )
+
+    def _queue_action(self, owner_id: str, call) -> tuple[int, dict]:
+        client = self._worker_for(self._business_or_raise(owner_id))
+        if client is None:
+            return 409, {"wired": False, "error": "not_wired"}
+        try:
+            status, payload = call(client)
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
+        if status in (200, 404, 409):
+            # The worker's own verdict (settled, or a gate's 409 with
+            # its machine-readable reason) passes through untouched.
+            return status, {**payload, "wired": True, "reachable": True}
+        return self._unreachable("workspace_api_error")
 
 
 # ---------------------------------------------------------------------------

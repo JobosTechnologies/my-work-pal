@@ -5341,6 +5341,318 @@ Sample Co</div>
     }).catch(function(){});
   })();
 </script>
+<script>
+  // WP30: when the signed-in owner's business is wired to a real
+  // workspace (the pilot), the approval queue stops being the sample
+  // story and becomes the real Review Queue. /api/queue is answered
+  // by the web backend (web_auth.py), which proxies the worker's
+  // internal workspace API; approvals there go through the same
+  // gateway as a phone call's. Signed out, not wired, or any failure
+  // leaves the pilot preview exactly as it was. A wired workspace
+  // that does not answer still replaces the sample cards — showing
+  // sample approvals to a wired owner would be worse than an honest
+  // "not reachable" note. The simulation above stays only as this
+  // not-wired fallback.
+  (function(){
+    var REASONS = {
+      pin_required: 'This one needs your PIN on a call first, so it stays in your queue, unsent.',
+      readback_required: 'WorkPal still needs to read this one back before it can go. It stays in your queue.',
+      not_requested: 'That one is no longer waiting, so there was nothing to approve.',
+      approval_refused: 'The approval did not go through, so nothing was sent.',
+      not_actionable: 'That one is no longer waiting, so there was nothing to settle.'
+    };
+    var containers = [];
+    var sections = [];
+    var scanLine = null;
+
+    function make(tag, cls, text){
+      var node = document.createElement(tag);
+      if (cls) node.className = cls;
+      if (text != null) node.textContent = text;
+      return node;
+    }
+    function riskLabel(level){
+      return level ? level.charAt(0).toUpperCase() + level.slice(1) + ' risk' : '';
+    }
+    function riskClass(level){
+      if (level === 'high') return 'mwp-status mwp-status--critical';
+      if (level === 'medium') return 'mwp-status mwp-status--attention';
+      return 'mwp-status';
+    }
+    function scanText(scan){
+      if (!scan) return 'No scan has run on this workspace yet.';
+      var when = scan.date || '';
+      if (scan.started_at){
+        var d = new Date(scan.started_at);
+        if (!isNaN(d)) when = d.toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+      }
+      var outcome = { success: 'finished cleanly', degraded: 'finished, with warnings', failed: 'did not finish' }[scan.outcome] || scan.outcome || '';
+      return 'Last scan: ' + when + (outcome ? ' \u2014 ' + outcome : '') + '.';
+    }
+
+    function buildCard(item){
+      var card = make('article', 'mwp-panel mwp-panel--attention');
+      card.setAttribute('aria-label', 'Approval: ' + item.summary);
+      var head = make('div', 'mwp-panel__head');
+      var chip = make('span', 'mwp-status mwp-status--attention', 'Needs review');
+      head.appendChild(chip);
+      head.appendChild(make('span', 'mwp-spacer'));
+      if (item.risk_level) head.appendChild(make('span', riskClass(item.risk_level), riskLabel(item.risk_level)));
+      card.appendChild(head);
+      card.appendChild(make('h3', 'mwp-heading', item.summary));
+      if (item.to || item.subject){
+        var env = make('dl', 'mwp-envelope');
+        if (item.to){ env.appendChild(make('dt', null, 'To')); env.appendChild(make('dd', null, item.to)); }
+        if (item.subject){ env.appendChild(make('dt', null, 'Subject')); env.appendChild(make('dd', null, item.subject)); }
+        card.appendChild(env);
+      }
+      if (item.body) card.appendChild(make('div', 'mwp-draft', item.body));
+      if (item.why) card.appendChild(make('p', 'mwp-meta', 'Why: ' + item.why));
+
+      var rb = make('div', 'mwp-readback');
+      rb.hidden = true;
+      rb.appendChild(make('p', 'mwp-readback__title', 'WorkPal is reading this back to you'));
+      var rbLines = make('div', 'mwp-readback__lines');
+      rb.appendChild(rbLines);
+      var rbFoot = make('div', 'mwp-readback__foot');
+      rbFoot.hidden = true;
+      var yesBtn = make('button', 'mwp-btn mwp-btn--primary', 'Yes, send it');
+      yesBtn.type = 'button';
+      var noBtn = make('button', 'mwp-btn mwp-btn--secondary', 'Not yet');
+      noBtn.type = 'button';
+      rbFoot.appendChild(yesBtn);
+      rbFoot.appendChild(noBtn);
+      rb.appendChild(rbFoot);
+      card.appendChild(rb);
+
+      var actions = make('div', 'mwp-panel__foot');
+      var approveBtn = make('button', 'mwp-btn mwp-btn--primary', 'Approve and send');
+      approveBtn.type = 'button';
+      var rejectBtn = make('button', 'mwp-btn mwp-btn--secondary', 'Reject');
+      rejectBtn.type = 'button';
+      actions.appendChild(approveBtn);
+      actions.appendChild(rejectBtn);
+      card.appendChild(actions);
+      var note = make('div', 'decision-note');
+      note.setAttribute('role', 'status');
+      card.appendChild(note);
+      card.appendChild(make('p', 'mwp-meta', 'Nothing sends until you approve. WorkPal reads it back and waits for your yes.'));
+
+      var timer = null;
+      function setNote(text){
+        note.textContent = text;
+        note.classList.toggle('on', !!text);
+      }
+      function readbackLines(){
+        var lines = [];
+        if (item.to) lines.push('To: ' + item.to);
+        if (item.subject) lines.push('Subject: ' + item.subject);
+        if (item.body){
+          item.body.split('\n').forEach(function(line){
+            var t = line.replace(/^\s+|\s+$/g, '');
+            if (t) lines.push(t);
+          });
+        } else {
+          if (item.what) lines.push(item.what);
+          if (item.why) lines.push('Why: ' + item.why);
+        }
+        return lines;
+      }
+      function startReadback(){
+        if (timer) clearInterval(timer);
+        var lines = readbackLines();
+        var shown = 0;
+        rb.hidden = false;
+        rbFoot.hidden = true;
+        actions.style.display = 'none';
+        chip.className = 'mwp-status mwp-status--progress';
+        chip.textContent = 'Reading back';
+        setNote('WorkPal is reading this back to you. Nothing sends until you say yes.');
+        function paint(){
+          rbLines.innerHTML = '';
+          lines.forEach(function(line, i){
+            var s = make('span', 'mwp-readback__line' + (i < shown ? ' is-read' : ''), line);
+            rbLines.appendChild(s);
+          });
+          rbFoot.hidden = !(shown >= lines.length);
+        }
+        paint();
+        timer = setInterval(function(){
+          shown++;
+          if (shown >= lines.length) clearInterval(timer);
+          paint();
+        }, 450);
+      }
+      function stopReadback(text){
+        if (timer) clearInterval(timer);
+        rb.hidden = true;
+        actions.style.display = '';
+        chip.className = 'mwp-status mwp-status--attention';
+        chip.textContent = 'Needs review';
+        setNote(text);
+      }
+      function post(path, body){
+        return fetch(path, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body || {})
+        }).then(function(r){
+          return r.json().then(function(data){ return { status: r.status, data: data }; });
+        });
+      }
+      approveBtn.addEventListener('click', startReadback);
+      noBtn.addEventListener('click', function(){
+        stopReadback('Not sent. It stays in your queue, waiting for your yes.');
+      });
+      yesBtn.addEventListener('click', function(){
+        yesBtn.disabled = true;
+        noBtn.disabled = true;
+        post('/api/queue/' + encodeURIComponent(item.id) + '/approve', { readback_confirmed: true }).then(function(res){
+          yesBtn.disabled = false;
+          noBtn.disabled = false;
+          if (res.status === 200){
+            rb.hidden = true;
+            if (res.data.state === 'executed'){
+              chip.className = 'mwp-status mwp-status--positive';
+              chip.textContent = 'Sent';
+              setNote('Sent. It is on the record in your audit log.');
+            } else {
+              chip.className = 'mwp-status';
+              chip.textContent = 'Approved';
+              var msg = res.data.execution && res.data.execution.message ? res.data.execution.message : '';
+              setNote('Approved, but it did not run' + (msg ? ': ' + msg : '.'));
+            }
+            setTimeout(refresh, 2000);
+          } else if (res.status === 409){
+            stopReadback(REASONS[res.data.error] || 'That did not go through, so nothing was sent.');
+          } else if (res.status === 401){
+            stopReadback('Your session has ended. Sign in again to use the real queue.');
+          } else {
+            stopReadback('Your WorkPal workspace is not reachable right now. Nothing was sent.');
+          }
+        }).catch(function(){
+          yesBtn.disabled = false;
+          noBtn.disabled = false;
+          stopReadback('Your WorkPal workspace is not reachable right now. Nothing was sent.');
+        });
+      });
+      rejectBtn.addEventListener('click', function(){
+        rejectBtn.disabled = true;
+        post('/api/queue/' + encodeURIComponent(item.id) + '/reject', {}).then(function(res){
+          rejectBtn.disabled = false;
+          if (res.status === 200){
+            chip.className = 'mwp-status';
+            chip.textContent = 'Rejected';
+            actions.style.display = 'none';
+            setNote('Rejected. It is settled in your queue and will not send.');
+            setTimeout(refresh, 1600);
+          } else if (res.status === 409){
+            setNote(REASONS[res.data.error] || 'That one is no longer waiting.');
+          } else if (res.status === 401){
+            setNote('Your session has ended. Sign in again to use the real queue.');
+          } else {
+            setNote('Your WorkPal workspace is not reachable right now. Nothing was settled.');
+          }
+        }).catch(function(){
+          rejectBtn.disabled = false;
+          setNote('Your WorkPal workspace is not reachable right now. Nothing was settled.');
+        });
+      });
+      return card;
+    }
+
+    function render(data){
+      var items = data.items || [];
+      var waiting = data.counts && typeof data.counts.waiting === 'number' ? data.counts.waiting : items.length;
+      document.querySelectorAll('[data-approval-count]').forEach(function(elm){
+        elm.textContent = waiting;
+        elm.setAttribute('aria-label', waiting + ' waiting');
+        elm.style.display = waiting ? '' : 'none';
+      });
+      var badge = document.getElementById('tab-badge');
+      if (badge){
+        badge.textContent = waiting;
+        badge.classList.toggle('off', !waiting);
+      }
+      var lede = document.querySelector('[data-waiting-lede]');
+      if (lede) lede.textContent = waiting
+        ? 'Your brief is ready, and ' + waiting + (waiting === 1 ? ' draft is' : ' drafts are') + ' waiting for your yes.'
+        : 'Your brief is ready. Nothing is waiting on you.';
+      var needsLine = document.querySelector('[data-waiting-line]');
+      if (needsLine){
+        needsLine.textContent = waiting
+          ? (waiting === 1 ? 'Just one thing needs you, and one draft is waiting for your yes.' : waiting + ' things need you, and ' + waiting + ' drafts are waiting for your yes.')
+          : 'Nothing needs you right now.';
+        if (!scanLine){
+          scanLine = make('p', 'mwp-meta');
+          scanLine.setAttribute('data-scan-line', '');
+          needsLine.insertAdjacentElement('afterend', scanLine);
+        }
+        scanLine.textContent = scanText(data.scan);
+      }
+      sections.forEach(function(section){
+        var empty = section.querySelector('[data-queue-empty]');
+        if (empty) empty.hidden = waiting > 0;
+      });
+      containers.forEach(function(box){
+        box.innerHTML = '';
+        items.forEach(function(item){ box.appendChild(buildCard(item)); });
+      });
+    }
+
+    function renderUnreachable(){
+      document.querySelectorAll('[data-approval-count]').forEach(function(elm){
+        elm.textContent = '0';
+        elm.style.display = 'none';
+      });
+      var badge = document.getElementById('tab-badge');
+      if (badge){ badge.textContent = '0'; badge.classList.add('off'); }
+      sections.forEach(function(section){
+        var empty = section.querySelector('[data-queue-empty]');
+        if (empty) empty.hidden = true;
+      });
+      containers.forEach(function(box){
+        box.innerHTML = '';
+        box.appendChild(make('p', 'mwp-meta', 'Your WorkPal workspace is not reachable right now, so the queue cannot load. When it answers, your real queue appears here.'));
+      });
+    }
+
+    function takeover(data){
+      var seen = [];
+      document.querySelectorAll('[data-approval-card]').forEach(function(card){
+        card.style.display = 'none';
+        var section = card.closest('section');
+        if (section && seen.indexOf(section) === -1){
+          seen.push(section);
+          var box = make('div', 'mwp ds');
+          box.setAttribute('data-real-queue', '');
+          card.parentNode.insertAdjacentElement('afterend', box);
+          containers.push(box);
+        }
+      });
+      sections = seen;
+      if (data.reachable) render(data);
+      else renderUnreachable();
+    }
+
+    function refresh(){
+      fetch('/api/queue', { credentials: 'same-origin' }).then(function(r){
+        return r.json().then(function(data){ return { status: r.status, data: data }; });
+      }).then(function(res){
+        if (!res.data || !res.data.wired) return;
+        if (res.data.reachable) render(res.data);
+        else renderUnreachable();
+      }).catch(function(){});
+    }
+
+    fetch('/api/queue', { credentials: 'same-origin' }).then(function(r){
+      return r.json().then(function(data){ return { status: r.status, data: data }; });
+    }).then(function(res){
+      if (res.data && res.data.wired) takeover(res.data);
+    }).catch(function(){});
+  })();
+</script>
 </body>
 
 </html>

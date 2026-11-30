@@ -17,6 +17,10 @@ accounts. Code: `web_auth.py` (the flow and the store) wired into
 | `POST /auth/logout` | Clears the session cookie (`Max-Age=0`). |
 | `GET /api/wizard` | The signed-in owner's wizard state (WP29); 401 without a session. Never carries the PIN or its hash — only `pin_set`. |
 | `PUT /api/wizard` | Merges one wizard update into the owner's business record (WP29); 401 without a session, 400 on a validation failure, in which case nothing is stored. |
+| `GET /api/queue` | The real Review Queue for the mapped business (WP30): `{wired, reachable, items, counts, scan}`; `{"wired": false, ...}` when the owner has no worker mapping; 502 with `reachable: false` when the worker does not answer. 401 without a session. |
+| `GET /api/scan` | The latest daily run for the mapped business (WP30): `{wired, reachable, scan}`; same not-wired and 502 rules as `/api/queue`. |
+| `POST /api/queue/<id>/approve` | Approves one real queue item through the worker (WP30). Body: `{"readback_confirmed": true}` once the app has shown the read-back. The worker's verdict passes through: 200 with the settled state, or 409 with its reason (`readback_required`, `pin_required`, `not_requested`, `approval_refused`). 409 `not_wired` for an unmapped owner; 502 when the worker is silent. |
+| `POST /api/queue/<id>/reject` | Settles one real queue item as rejected through the worker (WP30); 200 with the new state, 409 `not_actionable` / `not_wired`, 502 when the worker is silent. |
 
 Everything else is served exactly as before: the landing at `/`, the
 app under `/app/`. The landing's Google and Microsoft buttons (signup
@@ -98,6 +102,115 @@ Deliberately still preview: the step 6 "test call" button plays the
 sample brief and is labelled that way on the page — a real test call
 waits on the carrier work (audit item 10). Step 3's connect button
 likewise connects nothing yet; the wizard records the choice.
+
+## The real queue (WP30)
+
+Audit item 11: the app's approval queue stops being a simulation for
+the business that has a real workspace. The queue itself lives in the
+voice worker's workspace (`state.db` on the worker's volume), which
+this service cannot read — so the worker serves its own workspace
+over a small internal HTTP API, and this service proxies it for the
+signed-in owner. Code: `voice/mwp_voice/workspace_api.py` on the
+worker (railway-worker branch), `WorkerApiClient` in `web_auth.py`,
+routes in `serve_web.py`, and a WP30 script block in the app page.
+
+### The worker's internal API (the contract)
+
+All routes require `Authorization: Bearer <MWP_WORKSPACE_API_TOKEN>`
+(constant-time compare; 401 otherwise). The API exists only when the
+token is set AND a real workspace is configured on the worker; there
+is no unauthenticated mode.
+
+| Route | Response |
+| --- | --- |
+| `GET /internal/queue` | `{"items": [...], "counts": {"waiting", "total", "by_state"}}`. Each item carries `id`, `summary`, `what`, `why`, `risk_level`, `risk_text`, `reversal`, the read-back fields `to`, `subject`, `body`, and `state` (`requested`). |
+| `GET /internal/scan` | `{"scan": {...} \| null}` — the latest daily run recorded in the workspace's `.runs`: `run_id`, `date`, `outcome`, `started_at`, `finished_at`. The scan counts the daily loop computes (scanned, findings, urgent) are logged at run time and not persisted in the run record, so the API does not invent them. |
+| `POST /internal/queue/<id>/approve` | Body `{"readback_confirmed": true}`. 200: `{"id", "state", "execution": {"ok", "stage", "message", "message_id"}}`. 404 `not_found`; 409 with `error` one of `readback_required`, `pin_required`, `not_requested`, `approval_refused`. |
+| `POST /internal/queue/<id>/reject` | 200: `{"id", "state"}` (`cancelled`). 404 `not_found`; 409 `not_actionable`. |
+
+Approvals run through the same door as a phone call's — the bridge's
+`ApprovalGateway.confirm` signs the yes, then the bridge executes
+through the foundation's guarded path; there is no parallel write
+path. The phone's two gates are not weakened for this channel, they
+become 409s:
+
+* **Read-back first.** On a call, a yes counts only after the item
+  has been read back in full. Here the read-back fields ride in the
+  queue payload, the app shows them in its read-back view, and only
+  then sends `readback_confirmed: true`. Without it: 409
+  `readback_required`, row unchanged.
+* **Then the PIN.** A critical item (foundation risk `high`) needs
+  the owner's PIN on a call whenever one is configured
+  (`MWP_OWNER_PIN_HASH`). This channel collects no PIN in WP30, so a
+  critical item with a PIN configured is 409 `pin_required` — the
+  owner approves that one on a call. With no PIN configured, the call
+  path proceeds after the read-back and notes the gap in the audit
+  log; the API mirrors that through the same pin gate, so the audit
+  record is identical (a `pin_not_configured` entry).
+
+Reject settles the row through the bridge's cancel — the foundation's
+dismissal path — with the reason "rejected by owner in the app". (A
+spoken "no" on a call only defers an item; the app's Reject is a
+deliberate dismissal, so it settles.)
+
+### Which owner is mapped
+
+`MWP_WORKER_API_BASE` + `MWP_WORKER_API_TOKEN` configure one mapping:
+the pilot's. It serves the business whose record name equals
+`MWP_PILOT_BUSINESS_NAME`; when that variable is unset, it serves the
+store's *only* business — and stops serving anyone the moment a
+second business exists, so the pilot queue can never leak to a later
+signup. The matching rule is shaped as a mapping list
+(`WebAuthConfig.worker_mappings()`), so a per-business map can
+replace the environment construction later without touching the
+routes. An unmapped owner gets `{"wired": false}` and the app keeps
+its pilot preview, labelling included.
+
+A mapped owner whose worker does not answer gets a 502 with
+`{"wired": true, "reachable": false}` — the app replaces the sample
+cards with an honest "not reachable" note rather than show sample
+approvals to a wired owner. Worker replies that are not the queue's
+200 (or an action's 200/404/409) become the same 502.
+
+### What the app does with it
+
+On load the app fetches `/api/queue`. Wired and reachable: the three
+sample approval cards hide, real cards render in their place in all
+three sections (home, Jobs, right rail) from the one payload, the
+counts and the brief lede tell the real waiting number, and a
+"Last scan" line appears under the needs-you line. Approve runs the
+same read-back flow as the preview (lines first, then "Yes, send
+it"), and only the yes sends `readback_confirmed`; a 409 reason is
+shown in plain words ("This one needs your PIN on a call first" for
+`pin_required`). Reject settles the item and the queue re-reads.
+Decisions re-fetch the queue, so every rendering settles together.
+Not wired or signed out: nothing changes — the in-page simulation is
+the fallback, with its preview labelling.
+
+### Environment (WP30 additions)
+
+Worker service (`my-work-pal`):
+
+| Variable | Required | Meaning |
+| --- | --- | --- |
+| `MWP_WORKSPACE_API_TOKEN` | yes, for WP30 | The shared secret the web service presents to the worker's internal API. The API does not exist without it. Any long random string; set the same value on both services. |
+| `MWP_WORKSPACE_API_PORT` | no | Port the internal API listens on. Default `8765`. An unusable value falls back to the default. |
+
+Web service (`my-work-pal-web`):
+
+| Variable | Required | Meaning |
+| --- | --- | --- |
+| `MWP_WORKER_API_BASE` | yes, for WP30 | Base URL of the worker's internal API, over Railway private networking: `http://my-work-pal.railway.internal:8765` (the worker service's internal hostname, port matching `MWP_WORKSPACE_API_PORT`). |
+| `MWP_WORKER_API_TOKEN` | yes, for WP30 | The same shared secret as the worker's `MWP_WORKSPACE_API_TOKEN`. |
+| `MWP_PILOT_BUSINESS_NAME` | no | The business record name the mapping serves. Unset means "the store's only business" (the pilot deployment's shape today). |
+
+Private networking note: Railway's service-to-service network is
+IPv6, so the worker's API server binds the IPv6 wildcard (dual-stack
+where the platform allows, IPv4 fallback where IPv6 is unavailable)
+and the web service reaches it at `my-work-pal.railway.internal` —
+the worker service's name as the hostname. The API is never given a
+public domain; the token is the only credential and the internal
+network the only road.
 
 ## Sessions
 
