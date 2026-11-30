@@ -52,6 +52,23 @@ conversation layers: no brief, no queue, no approvals — only a message
 for the owner, recorded in the workspace. The check fails closed: a
 missing number is unverified.
 
+Multi-customer routing (WP23): with ``MWP_BUSINESS_REGISTRY`` set, the
+one-business assumptions above become per-business. Each inbound job
+is routed by the number that was dialled (the SIP participant's
+``sip.trunkPhoneNumber`` attribute, with the dispatch metadata's
+business id as a second signal): the registry (business_registry.py)
+names the business, that business's workspace is opened
+(:func:`_bridge_for_business`, one bridge per business per process),
+and the caller check compares against THAT business's owner phone.
+A dialled number with no registered business opens nothing: the
+attempt is written to the central routing log beside the registry,
+and the caller hears one neutral "this number is not in service"
+line before the call ends. Outbound jobs the per-business scheduler
+drivers placed carry their business id in the dispatch metadata, so
+the answering worker opens the same business's workspace; the
+registry's owner-phone map is the fallback. With no registry
+configured, everything behaves exactly as WP20-WP22 left it.
+
 Outbound calling (WP7): the scheduler (scheduler.py) still owns every
 decision — when a call may be placed, quiet hours, retries, the urgent
 limit. This module only turns a decision into a ringing phone, and only
@@ -79,9 +96,15 @@ import os
 import sys
 import tempfile
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from .business_registry import (
+    BusinessRecord,
+    FileBusinessRegistry,
+    routing_log_for,
+)
 from .conversation import ConversationEngine
 from .foundation_bridge import VoiceBridge
 from .free_conversation import FreeCallState, build_instructions
@@ -89,6 +112,7 @@ from .pin_gate import DtmfPinBuffer
 from .voice_config import (
     OUTBOUND_TRUNK_NAME,
     OutboundConfig,
+    resolve_business_registry,
     resolve_conversation_mode,
     resolve_llm_model,
     resolve_outbound_config,
@@ -129,6 +153,207 @@ def _build_bridge() -> VoiceBridge:
     if _REAL_BRIDGE is None:
         _REAL_BRIDGE = VoiceBridge.open(workspace)
     return _REAL_BRIDGE
+
+
+# ---------------------------------------------------------------------------
+# Multi-customer routing (WP23). With MWP_BUSINESS_REGISTRY set, the
+# worker serves many businesses from one process: a registry maps each
+# business's own number to its workspace, and each business gets one
+# bridge, built on first use and reused, exactly as the single real
+# workspace is above. Without the setting there is no registry and the
+# WP22 single-business path runs untouched.
+# ---------------------------------------------------------------------------
+
+_REGISTRY: FileBusinessRegistry | None = None
+_REGISTRY_RESOLVED = False
+_BUSINESS_BRIDGES: dict[str, VoiceBridge] = {}
+
+
+def _business_registry() -> FileBusinessRegistry | None:
+    """The configured business registry, loaded once, or None."""
+    global _REGISTRY, _REGISTRY_RESOLVED
+    if not _REGISTRY_RESOLVED:
+        _REGISTRY_RESOLVED = True
+        path = resolve_business_registry()
+        if path:
+            _REGISTRY = FileBusinessRegistry(path)
+    return _REGISTRY
+
+
+def _bridge_for_business(record: BusinessRecord) -> VoiceBridge:
+    """The bridge over one business's workspace, built once per process.
+
+    A workspace that cannot be loaded raises — the call fails rather
+    than being served from another business's data or the sample.
+    """
+    bridge = _BUSINESS_BRIDGES.get(record.business_id)
+    if bridge is None:
+        bridge = VoiceBridge.open(record.workspace_root)
+        _BUSINESS_BRIDGES[record.business_id] = bridge
+    return bridge
+
+
+def inbound_dialed_number(
+    participants: Any, metadata: str | None = None
+) -> str | None:
+    """The number that was dialled to reach this call, or None.
+
+    LiveKit's inbound SIP participant carries the trunk's number — the
+    number dialled — in its ``sip.trunkPhoneNumber`` attribute. The
+    dispatch metadata is the fallback (``dialed_number``, then ``to``,
+    the shape hand-made dispatches use). WebRTC participants carry
+    neither and yield None, which routing treats as unknown.
+    """
+    for participant in list(participants or []):
+        attributes = getattr(participant, "attributes", None) or {}
+        if isinstance(attributes, dict):
+            number = attributes.get("sip.trunkPhoneNumber")
+            if number:
+                return str(number)
+    if metadata:
+        try:
+            meta = json.loads(metadata)
+        except (TypeError, ValueError):
+            meta = None
+        if isinstance(meta, dict):
+            for key in ("dialed_number", "trunkPhoneNumber", "to"):
+                if meta.get(key):
+                    return str(meta[key])
+    return None
+
+
+def resolve_inbound_route(
+    registry: FileBusinessRegistry,
+    *,
+    dialed_number: str | None,
+    caller_number: str | None = None,
+) -> BusinessRecord | None:
+    """Route one inbound call: the business whose number was dialled.
+
+    An unknown or unreadable dialled number returns None and is
+    written to the central routing log beside the registry — the one
+    record of a call that touched no workspace. Logging is
+    best-effort: a log failure must never break the call, and the
+    routing answer stands either way.
+    """
+    record = registry.by_number(dialed_number) if dialed_number else None
+    if record is not None:
+        return record
+    path = getattr(registry, "path", None)
+    if path is not None:
+        try:
+            routing_log_for(path).append(
+                "routing",
+                "unknown_number",
+                "call to a number with no registered business; no workspace opened",
+                dialed=dialed_number or "",
+                caller=caller_number or "",
+            )
+        except Exception:
+            pass
+    return None
+
+
+def _business_for_outbound(
+    registry: FileBusinessRegistry, metadata: str | None
+) -> BusinessRecord | None:
+    """The business an outbound job belongs to, from its dispatch metadata.
+
+    The per-business drivers stamp their business id into the metadata
+    (livekit_worker.place_outbound_call_async); that is the primary
+    signal. The destination number — the owner's phone — is the
+    fallback for dispatches placed any other way.
+    """
+    if not metadata:
+        return None
+    try:
+        meta = json.loads(metadata)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(meta, dict):
+        return None
+    record = registry.by_id(meta.get("business_id"))
+    if record is not None:
+        return record
+    return registry.by_owner_phone(meta.get("to"))
+
+
+def _route_inbound(
+    registry: FileBusinessRegistry,
+    *,
+    participants: Any,
+    metadata: str | None,
+    caller_number: str | None,
+) -> BusinessRecord | None:
+    """Route an inbound job: dispatch-metadata business id, else dialled number.
+
+    Provisioning (provisioning.py) stamps the business id into the
+    dispatch rule's agent metadata, so a call arriving through a
+    business's own rule names its business directly. The dialled
+    number is the primary mechanism and the fallback — it is what a
+    call is routed by when the metadata carries nothing.
+    """
+    if metadata:
+        try:
+            meta = json.loads(metadata)
+        except (TypeError, ValueError):
+            meta = None
+        if isinstance(meta, dict) and meta.get("business_id"):
+            record = registry.by_id(str(meta["business_id"]))
+            if record is not None:
+                return record
+    dialed = inbound_dialed_number(participants, metadata)
+    return resolve_inbound_route(
+        registry, dialed_number=dialed, caller_number=caller_number
+    )
+
+
+class _NotInServiceAgent:
+    """Factory for the one-line agent that answers an unknown number."""
+
+    LINE = "This number is not in service."
+
+    @staticmethod
+    def build() -> Any:
+        from livekit.agents import Agent
+
+        class NotInServiceAgent(Agent):
+            """Speaks the neutral line and nothing else; no tools, no data."""
+
+            def __init__(self) -> None:
+                super().__init__(
+                    instructions=(
+                        "You answer calls to numbers that are not in "
+                        "service. Say the not-in-service line and nothing "
+                        "else."
+                    )
+                )
+
+            async def on_enter(self) -> None:
+                await self.session.say(
+                    _NotInServiceAgent.LINE, allow_interruptions=False
+                )
+
+        return NotInServiceAgent()
+
+
+async def _speak_not_in_service(ctx: Any, session: Any) -> None:
+    """Answer with the neutral line, then end the call.
+
+    No workspace was opened and no business data exists in this call;
+    the line is all the caller gets. Deleting the room ends the call
+    for everyone; if that fails, the caller has still heard the line
+    and the agent has nothing more to say.
+    """
+    await session.start(_NotInServiceAgent.build(), room=ctx.room)
+    try:
+        from livekit import api
+
+        await ctx.api.room.delete_room(
+            api.DeleteRoomRequest(room=ctx.room.name)
+        )
+    except Exception:
+        pass
 
 
 class _EngineAgent:
@@ -435,17 +660,6 @@ async def _entrypoint(ctx: Any) -> None:
     from livekit import agents
     from livekit.agents import AgentSession
 
-    bridge = _build_bridge()
-    assistant_name = os.environ.get("MWP_ASSISTANT_NAME", "Pal")
-    business_name = os.environ.get("MWP_BUSINESS_NAME", "Sample Co")
-    owner_name = os.environ.get("MWP_OWNER_NAME", "the owner")
-    # The PIN gate for critical approvals (WP19): built here, on the
-    # worker's human-channel side, through the bridge — which wires its
-    # audit road and, on a real workspace, the persistent attempt store,
-    # so failed PIN attempts and holds survive across calls (WP22).
-    # With no MWP_OWNER_PIN_HASH configured it is the not-configured
-    # gate: approvals proceed on a clear yes, with the gap audit-logged.
-    pin_gate = bridge.make_pin_gate(resolve_owner_pin_hash())
     session_kwargs: dict[str, Any] = {}
     # Turn timing (WP19): how long the session waits before answering,
     # and how quickly it yields when the owner speaks. The framework
@@ -467,11 +681,6 @@ async def _entrypoint(ctx: Any) -> None:
     session = AgentSession(**session_kwargs)
     await ctx.connect()
     await _await_callee(ctx)
-    # The caller check (WP22): outbound jobs ring the owner ourselves
-    # (verified by construction); inbound jobs are verified only when
-    # the SIP caller's number matches the configured owner number.
-    # Anything else — a stranger, a WebRTC join, a missing number —
-    # runs the call in limited mode.
     job_metadata = getattr(ctx.job, "metadata", None)
     is_outbound = outbound_wait_target(job_metadata) is not None
     room_participants: list[Any] = []
@@ -483,10 +692,58 @@ async def _entrypoint(ctx: Any) -> None:
     caller_number = (
         None if is_outbound else inbound_caller_number(room_participants)
     )
+    # Routing (WP23): with a business registry configured, this call
+    # belongs to the business whose number was dialled (inbound) or
+    # whose driver placed it (outbound). That business's workspace is
+    # the call's workspace, and its owner phone is what the caller
+    # check compares against. An inbound call to a number with no
+    # registered business opens nothing: the attempt is already in the
+    # central routing log (resolve_inbound_route), and the caller
+    # hears the neutral not-in-service line before the call ends.
+    # Without a registry, the single business from the environment is
+    # the call's business, exactly as WP22 left it.
+    registry = _business_registry()
+    business: BusinessRecord | None = None
+    if registry is not None:
+        if is_outbound:
+            business = _business_for_outbound(registry, job_metadata)
+        else:
+            business = _route_inbound(
+                registry,
+                participants=room_participants,
+                metadata=job_metadata,
+                caller_number=caller_number,
+            )
+            if business is None:
+                await _speak_not_in_service(ctx, session)
+                return
+    if business is not None:
+        bridge = _bridge_for_business(business)
+        assistant_name = business.assistant_name or "Pal"
+        business_name = business.business_name
+        owner_name = business.owner_name or "the owner"
+        owner_phone = business.owner_phone
+    else:
+        bridge = _build_bridge()
+        assistant_name = os.environ.get("MWP_ASSISTANT_NAME", "Pal")
+        business_name = os.environ.get("MWP_BUSINESS_NAME", "Sample Co")
+        owner_name = os.environ.get("MWP_OWNER_NAME", "the owner")
+        owner_phone = resolve_owner_phone()
+    # The PIN gate for critical approvals (WP19): built here, on the
+    # worker's human-channel side, through the bridge — which wires its
+    # audit road and, on a real workspace, the persistent attempt store,
+    # so failed PIN attempts and holds survive across calls (WP22).
+    # With no MWP_OWNER_PIN_HASH configured it is the not-configured
+    # gate: approvals proceed on a clear yes, with the gap audit-logged.
+    pin_gate = bridge.make_pin_gate(resolve_owner_pin_hash())
+    # The caller check (WP22): outbound jobs ring the owner ourselves
+    # (verified by construction); inbound jobs are verified only when
+    # the SIP caller's number matches the owner number — in registry
+    # mode, the routed business's owner number.
     caller_verified = caller_is_verified(
         outbound=is_outbound,
         caller_number=caller_number,
-        owner_phone=resolve_owner_phone(),
+        owner_phone=owner_phone,
     )
     # The read-back delivery sink (WP22): whichever conversation layer
     # this call runs, it exposes note_spoken; the hook below feeds it
@@ -663,6 +920,8 @@ async def place_outbound_call_async(
     reason: str = "",
     config: OutboundConfig | None = None,
     lk: Any = None,
+    caller_id: str | None = None,
+    business_id: str | None = None,
 ) -> dict[str, str]:
     """Place one outbound call and put the agent in its room.
 
@@ -671,10 +930,21 @@ async def place_outbound_call_async(
     travels in the dispatch metadata and is never a decision made here.
     Waits until the callee answers, so the caller learns the outcome.
     Returns the room, trunk and participant identifiers for the call log.
+
+    WP23: ``caller_id`` overrides the from-number presented for this
+    one call (the SIP participant's ``sip_number``) — in registry mode
+    that is the calling business's own number, so the owner sees their
+    own business line calling, not a shared pilot number. The trunk
+    itself is still the configured one; the carrier account must allow
+    the trunk to send from the business's number. ``business_id``
+    rides in the dispatch metadata so the worker that answers opens
+    the same business's workspace.
     """
     config = resolve_outbound_config() if config is None else config
     if not config.provisioned:
         raise RuntimeError(NOT_PROVISIONED_MESSAGE)
+    if caller_id:
+        config = replace(config, caller_id=caller_id)
     from livekit import api
 
     own_client = lk is None
@@ -683,13 +953,18 @@ async def place_outbound_call_async(
     try:
         trunk_id = await ensure_outbound_trunk(lk, config)
         room_name = f"mwp-outbound-{uuid.uuid4().hex[:12]}"
+        dispatch_metadata: dict[str, str] = {
+            "direction": "outbound",
+            "reason": reason,
+            "to": to_number,
+        }
+        if business_id:
+            dispatch_metadata["business_id"] = business_id
         await lk.agent_dispatch.create_dispatch(
             api.CreateAgentDispatchRequest(
                 agent_name=AGENT_NAME,
                 room=room_name,
-                metadata=json.dumps(
-                    {"direction": "outbound", "reason": reason, "to": to_number}
-                ),
+                metadata=json.dumps(dispatch_metadata),
             )
         )
         participant = await lk.sip.create_sip_participant(
@@ -721,6 +996,8 @@ def place_outbound_call(
     reason: str = "",
     config: OutboundConfig | None = None,
     lk: Any = None,
+    caller_id: str | None = None,
+    business_id: str | None = None,
 ) -> dict[str, str]:
     """Synchronous form of :func:`place_outbound_call_async`.
 
@@ -732,7 +1009,14 @@ def place_outbound_call(
     if not config.provisioned:
         raise RuntimeError(NOT_PROVISIONED_MESSAGE)
     return asyncio.run(
-        place_outbound_call_async(to_number, reason=reason, config=config, lk=lk)
+        place_outbound_call_async(
+            to_number,
+            reason=reason,
+            config=config,
+            lk=lk,
+            caller_id=caller_id,
+            business_id=business_id,
+        )
     )
 
 
@@ -775,6 +1059,25 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 2
         print(f"Workspace: the real owner workspace at {workspace_dir}.")
+    registry_path = resolve_business_registry()
+    if registry_path and (argv is None or "download-files" not in argv):
+        # Fail loudly at start, not on the first call (WP23): a
+        # registry that cannot load would misroute real customers'
+        # calls, which is worse than a worker that will not start.
+        try:
+            businesses = FileBusinessRegistry(registry_path).all()
+        except Exception as exc:
+            print(
+                f"Business registry at {registry_path} failed to load: {exc}. "
+                "Fix MWP_BUSINESS_REGISTRY (or unset it for single-business "
+                "mode) and restart.",
+                file=sys.stderr,
+            )
+            return 2
+        print(
+            f"Business registry: {len(businesses)} business(es) routed "
+            "by their own numbers."
+        )
     outbound = resolve_outbound_config()
     if outbound.partial:
         print(
@@ -813,17 +1116,32 @@ def main(argv: list[str] | None = None) -> int:
     elif argv is None or "download-files" not in argv:
         print("Outbound calling: not provisioned (inbound only).")
     if argv is None or "download-files" not in argv:
-        # The scheduler driver (WP21, scheduler_driver.py): the consumer
-        # the planner's decisions always needed. It runs on its own
-        # thread and event loop, started here and never touched by a
-        # live call; it starts only when the driver is enabled, outbound
-        # is provisioned, and an owner phone is set (MWP_OWNER_PHONE),
-        # and a failure to start is logged inside the starter while the
-        # worker carries on. Live-call behaviour is unchanged either way.
-        from .scheduler_driver import start_driver_in_background
+        # The scheduler drivers: the consumers the planner's decisions
+        # always needed. They run on their own threads with their own
+        # event loops, started here and never touched by a live call; a
+        # failure to start is logged inside the starter while the
+        # worker carries on. In registry mode (WP23) there is one
+        # driver per business, each over that business's workspace and
+        # ringing that business's owner from that business's number;
+        # otherwise the single WP21 driver serves the environment's
+        # one business. Either way a driver starts only when it is
+        # enabled, outbound is provisioned, and an owner phone exists.
+        registry = _business_registry()
+        if registry is not None:
+            from .scheduler_driver import start_drivers_in_background
 
-        if start_driver_in_background(bridge_factory=_build_bridge) is not None:
-            print("Scheduler driver: running (planner decisions will be dialled).")
+            threads = start_drivers_in_background(
+                registry=registry, bridge_for=_bridge_for_business
+            )
+            if threads:
+                print(
+                    f"Scheduler drivers: running for {len(threads)} business(es)."
+                )
+        else:
+            from .scheduler_driver import start_driver_in_background
+
+            if start_driver_in_background(bridge_factory=_build_bridge) is not None:
+                print("Scheduler driver: running (planner decisions will be dialled).")
     agents.cli.run_app(
         agents.WorkerOptions(entrypoint_fnc=_entrypoint, agent_name=AGENT_NAME)
     )

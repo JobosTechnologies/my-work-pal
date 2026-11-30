@@ -53,6 +53,14 @@ the docs all agree:
   persistent storage at deploy time, or the state still dies with the
   container — see voice/README.md.
 
+* The business registry (WP23) — ``MWP_BUSINESS_REGISTRY`` (the path
+  of the registry file mapping each business's own phone number to
+  its workspace, owner phone and caller ID; see
+  business_registry.py). When set, the worker routes every call by
+  the number dialled and runs one scheduler driver per business.
+  When unset, the worker keeps the single-business behaviour above
+  (``MWP_WORKSPACE_DIR`` + ``MWP_OWNER_PHONE``).
+
 The defaults are the pilot's choices, recorded here once: the TTS voice is
 Cartesia's Jacqueline (American female, warm and natural — the voice
 LiveKit's own docs use as the sonic-3 example), and the LLM is Gemma 4
@@ -375,3 +383,19 @@ def resolve_workspace_dir(env: Mapping[str, str] | None = None) -> str | None:
     """The real workspace root (``MWP_WORKSPACE_DIR``), or None for sample mode."""
     env = os.environ if env is None else env
     return (env.get("MWP_WORKSPACE_DIR") or "").strip() or None
+
+
+# -- the business registry (WP23) ---------------------------------------------
+# MWP_BUSINESS_REGISTRY names the registry file (business_registry.py):
+# the central map from each business's own phone number to its
+# workspace root, owner phone and outbound caller ID. With it set, the
+# worker is multi-customer: inbound calls route by the number dialled,
+# each business's calls run on its own workspace, and the scheduler
+# runs one driver per business. Without it, nothing about WP20-WP22
+# changes: one workspace, one owner phone, one caller ID.
+
+
+def resolve_business_registry(env: Mapping[str, str] | None = None) -> str | None:
+    """The business registry file (``MWP_BUSINESS_REGISTRY``), or None."""
+    env = os.environ if env is None else env
+    return (env.get("MWP_BUSINESS_REGISTRY") or "").strip() or None
