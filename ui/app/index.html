@@ -483,6 +483,12 @@ a { color: inherit; }
   .right { border-left: 0; border-top: 1px solid var(--border); overflow: visible; display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-6); align-items: start; }
 }
 
+/* ---- Below 980px: the stacked rail goes single column, so its
+     cards get the full main width instead of half of it ---- */
+@media (max-width: 980px) {
+  .right { grid-template-columns: 1fr; }
+}
+
 /* ---- Below 760px: mobile app layout ---- */
 @media (max-width: 760px) {
   .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; grid-template-areas: "top" "stage" "tab"; }
@@ -745,6 +751,8 @@ body[data-view="apps"] .appsview { display: block; }
 @media (max-width: 760px) {
   .settings-wrap { padding: var(--space-6) var(--space-4); }
   .needs-line { text-align: left; }
+  .settings-row { flex-wrap: wrap; row-gap: 2px; }
+  .settings-row__value { text-align: left; }
 }
 
 /* ---- Call view: the in-app press-and-talk screen ----
@@ -1494,17 +1502,19 @@ body[data-view="customize"] .customview { display: block; }
 .ds .mwp-count { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: var(--radius-pill); background: var(--attention-surface); color: var(--attention); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .ds .mwp-panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-panel); padding: var(--space-24); }
 .ds .mwp-panel--attention { border-color: var(--attention); }
-.ds .mwp-panel__head { display: flex; align-items: center; gap: var(--space-8); margin-bottom: var(--space-16); }
+.ds .mwp-panel__head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8); row-gap: 6px; margin-bottom: var(--space-16); }
+.ds .mwp-panel__head .mwp-meta { white-space: nowrap; }
 .ds .mwp-panel__foot { display: flex; flex-wrap: wrap; gap: var(--space-8); margin-top: var(--space-24); }
 @media (max-width: 600px) {
 .ds .mwp-panel { padding: var(--space-16); }
 }
-.ds .mwp-source { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 2px 8px; border: 1px solid var(--border); border-radius: 6px; color: var(--text-muted); font-size: 12px; line-height: 18px; text-decoration: none; }
+.ds .mwp-source { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 2px 8px; border: 1px solid var(--border); border-radius: 6px; color: var(--text-muted); font-size: 12px; line-height: 18px; white-space: nowrap; text-decoration: none; }
 .ds .mwp-source:hover { color: var(--text); border-color: var(--control-border); }
-.ds .mwp-source span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds .mwp-source b { flex: none; }
+.ds .mwp-source span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ds .mwp-envelope { display: grid; grid-template-columns: 72px 1fr; gap: 6px var(--space-12); margin: var(--space-16) 0 0; font-size: 13px; line-height: 18px; }
 .ds .mwp-envelope dt { color: var(--text-muted); }
-.ds .mwp-envelope dd { margin: 0; color: var(--text); min-width: 0; overflow-wrap: anywhere; }
+.ds .mwp-envelope dd { margin: 0; color: var(--text); min-width: 0; overflow-wrap: break-word; }
 .ds .mwp-draft { margin-top: var(--space-16); padding: var(--space-16); background: var(--surface-raised); border-radius: var(--radius-control); font-size: 14px; line-height: 21px; color: var(--text); white-space: pre-line; }
 .ds .mwp-attach { display: inline-flex; align-items: center; gap: 6px; margin-top: var(--space-12); font-size: 13px; color: var(--text); }
 .ds .mwp-attach .mwp-icon { color: var(--text-muted); }
@@ -1543,6 +1553,23 @@ body[data-view="customize"] .customview { display: block; }
 .ds .mwp-toast .mwp-icon { color: var(--text-muted); }
 .ds .mwp-toast__msg { flex: 1; min-width: 0; }
 .ds .mwp-toast__timer { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+
+/* Narrow containers: the same panel renders in the wide main column
+   and in the 330px right rail, where the side-by-side envelope leaves
+   values about 158px and crushes them. When the card itself is
+   narrow, wherever it sits, the envelope stacks (label above value),
+   the panel tightens, and the actions grow into tappable rows that
+   fill the width. Viewport breakpoints cannot tell the rail card
+   from the main-column card; the card's own width can. */
+.ds:has(> .mwp-panel) { container-type: inline-size; }
+@container (max-width: 380px) {
+  .ds .mwp-panel { padding: var(--space-16); }
+  .ds .mwp-envelope { grid-template-columns: 1fr; gap: 2px; margin-top: var(--space-12); }
+  .ds .mwp-envelope dt { margin-top: var(--space-8); font-weight: 600; }
+  .ds .mwp-envelope dt:first-of-type { margin-top: 0; }
+  .ds .mwp-panel__foot .mwp-btn { flex: 1 1 130px; min-height: 44px; }
+  .ds .mwp-findings { grid-template-columns: 1fr; }
+}
 
 /* App glue for the ported components. */
 .greeting .mwp-display { font-family: var(--font-serif); font-weight: 400; }
