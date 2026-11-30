@@ -1,0 +1,488 @@
+#!/usr/bin/env python3
+"""WP30: the worker's internal workspace API — the app's road to the queue.
+
+The web service (the app) keeps its own accounts store, but the real
+Review Queue lives here, in the worker's workspace ``state.db``, and
+the latest scan lives in that workspace's ``.runs`` folders. The web
+service cannot read this worker's volume, so the worker serves its
+own workspace over a small internal HTTP API, reached server-to-server
+over Railway's private network and gated by a shared secret
+(``MWP_WORKSPACE_API_TOKEN``). The API exists only when that token is
+set AND a real workspace is configured (``MWP_WORKSPACE_DIR``); in
+sample mode, or with no token, nothing listens.
+
+Endpoints (all require ``Authorization: Bearer <token>``):
+
+* ``GET /internal/queue`` — the workspace's waiting Review Queue
+  items, with the fields the app renders (summary, what, why, risk,
+  and the read-back fields: to, subject, body), plus queue counts.
+* ``GET /internal/scan`` — the latest daily run's record from the
+  workspace's ``.runs`` (run id, date, outcome, start/finish), or
+  ``{"scan": null}`` when no daily run is recorded. The scan counts
+  the daily loop computes (scanned, findings, urgent) are logged at
+  run time and are not persisted in the run record, so the API does
+  not invent them.
+* ``POST /internal/queue/<id>/approve`` — approve one item through
+  the SAME door a call uses: the bridge's :class:`ApprovalGateway`
+  signs a clear yes, then the bridge executes through the
+  foundation's guarded path. The phone rules are not weakened for
+  this channel; the two gates the call enforces become 409s here:
+
+  - the read-back: on a call, a yes counts only after the item has
+    been read back in full. Here the read-back fields ride in the
+    queue payload, the app shows them in its confirmation view, and
+    the approve request must carry ``{"readback_confirmed": true}``
+    to say that presentation happened. Without it: 409
+    ``readback_required``, row unchanged.
+  - the PIN: a critical item (foundation risk ``high``) needs the
+    owner's PIN on a call whenever one is configured
+    (``MWP_OWNER_PIN_HASH``). This channel collects no PIN in WP30,
+    so a critical item with a PIN configured is 409 ``pin_required``
+    — the owner approves that one on a call. With no PIN configured,
+    the call path proceeds after the read-back and notes the gap in
+    the audit log; the API mirrors that exactly, through the same
+    pin gate's ``record_unconfigured_critical``.
+
+* ``POST /internal/queue/<id>/reject`` — settle a waiting item as
+  rejected: the bridge's cancel, the foundation's own dismissal
+  path, recorded with the reason "rejected by owner in the app".
+  (A spoken "no" on a call only defers an item; the app's Reject is
+  a deliberate dismissal, so it settles the row.)
+
+Failure containment is the house rule: the server runs on its own
+daemon thread, every handler error becomes a JSON 500 rather than a
+dropped connection, a bind failure logs and disables the API, and
+nothing here can raise into the worker or a live call. Mutations are
+serialised through one lock, so an app approval never interleaves
+with another app approval halfway through the gateway.
+"""
+from __future__ import annotations
+
+import hmac
+import json
+import logging
+import re
+import socket
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Callable, Mapping
+from urllib.parse import unquote, urlparse
+
+from .daily_loop import DAILY_COMMAND
+from .foundation_bridge import ApprovalRefused, VoiceBridge
+from .pin_gate import is_critical_risk
+from .voice_config import (
+    resolve_owner_pin_hash,
+    resolve_workspace_api_settings,
+    resolve_workspace_dir,
+)
+
+logger = logging.getLogger("mwp_voice.workspace_api")
+
+_MAX_BODY_BYTES = 64 * 1024
+_APPROVER = "owner via app"
+_REJECT_REASON = "rejected by owner in the app"
+_ACTION_ROUTE = re.compile(r"^/internal/queue/([^/]+)/(approve|reject)$")
+
+
+# -- the latest scan ------------------------------------------------------------
+
+
+def latest_daily_run(root: str | Path) -> dict[str, Any] | None:
+    """The workspace's latest recorded daily run, or None.
+
+    Reads only the engine's own run records under ``.runs``: a folder
+    whose ``summary.json`` names the daily command. The newest wins
+    (by the summary's ``started_at``, falling back to the run id,
+    whose UTC timestamp prefix sorts chronologically). Anything
+    unreadable is skipped, never an error — the same tolerance the
+    daily loop's due-ness check applies.
+    """
+    runs_dir = Path(root) / ".runs"
+    if not runs_dir.is_dir():
+        return None
+    try:
+        entries = list(runs_dir.iterdir())
+    except OSError:
+        return None
+    best: dict[str, Any] | None = None
+    best_key = ""
+    for entry in entries:
+        if not entry.is_dir():
+            continue
+        try:
+            summary = json.loads((entry / "summary.json").read_text())
+        except Exception:
+            continue  # an interrupted or unreadable run is not a record
+        if not isinstance(summary, Mapping):
+            continue
+        command = str(summary.get("command") or "")
+        if not command.startswith(DAILY_COMMAND):
+            continue
+        run_id = str(summary.get("run_id") or entry.name)
+        started_at = summary.get("started_at")
+        finished_at = summary.get("finished_at")
+        date = _run_date(run_id, started_at)
+        record = {
+            "run_id": run_id,
+            "date": date,
+            "outcome": summary.get("outcome"),
+            "started_at": started_at,
+            "finished_at": finished_at,
+        }
+        key = str(started_at or run_id)
+        if best is None or key > best_key:
+            best, best_key = record, key
+    return best
+
+
+def _run_date(run_id: str, started_at: Any) -> str | None:
+    """The run's calendar date (UTC), from its start time or its id."""
+    if isinstance(started_at, str) and len(started_at) >= 10:
+        return started_at[:10]
+    if len(run_id) >= 8 and run_id[:8].isdigit():
+        return f"{run_id[:4]}-{run_id[4:6]}-{run_id[6:8]}"
+    return None
+
+
+# -- the service ------------------------------------------------------------------
+
+
+class WorkspaceApiService:
+    """The API's logic, transport-free: (status, JSON payload) out.
+
+    Stands over one bridge — in production the worker's one cached
+    real-workspace bridge, shared with the calls, so the app and the
+    phone always see the same ``state.db`` rows.
+    """
+
+    def __init__(
+        self,
+        bridge: VoiceBridge,
+        *,
+        pin_configured: bool,
+        approver: str = _APPROVER,
+    ) -> None:
+        self._bridge = bridge
+        self._pin_configured = pin_configured
+        self._approver = approver
+        self._mutation_lock = threading.Lock()
+
+    # -- reads ---------------------------------------------------------
+
+    def queue(self) -> tuple[int, dict[str, Any]]:
+        items = [
+            {
+                "id": item.action_id,
+                "summary": item.summary,
+                "what": item.what,
+                "why": item.why,
+                "risk_level": item.risk_level,
+                "risk_text": item.risk_text,
+                "reversal": item.reversal,
+                "to": item.to,
+                "subject": item.subject,
+                "body": item.body,
+                "state": "requested",
+            }
+            for item in self._bridge.queue_items()
+        ]
+        summary = self._bridge.queue_summary()
+        by_state = summary.get("by_state") or {}
+        return 200, {
+            "items": items,
+            "counts": {
+                "waiting": by_state.get("requested", 0),
+                "total": summary.get("total", len(items)),
+                "by_state": by_state,
+            },
+        }
+
+    def scan(self) -> tuple[int, dict[str, Any]]:
+        return 200, {"scan": latest_daily_run(self._bridge.root)}
+
+    # -- mutations -------------------------------------------------------
+
+    def approve(
+        self, action_id: str, body: Mapping[str, Any] | None
+    ) -> tuple[int, dict[str, Any]]:
+        with self._mutation_lock:
+            return self._approve(action_id, body or {})
+
+    def _approve(
+        self, action_id: str, body: Mapping[str, Any]
+    ) -> tuple[int, dict[str, Any]]:
+        state = self._bridge.action_state(action_id)
+        if state is None:
+            return 404, {"error": "not_found", "id": action_id}
+        if state != "requested":
+            return 409, {
+                "error": "not_requested",
+                "id": action_id,
+                "state": state,
+            }
+        # The read-back gate, in the phone's order: a yes counts only
+        # once the item has been presented in full. The app attests
+        # the presentation; without the attestation nothing moves.
+        if body.get("readback_confirmed") is not True:
+            return 409, {
+                "error": "readback_required",
+                "id": action_id,
+                "state": state,
+            }
+        critical = is_critical_risk(self._bridge.risk_level(action_id))
+        if critical and self._pin_configured:
+            # The call would open the PIN step here. This channel
+            # collects no PIN in WP30, so the item waits for a call.
+            return 409, {
+                "error": "pin_required",
+                "id": action_id,
+                "state": state,
+            }
+        if critical:
+            # No PIN configured: the call path proceeds after the
+            # read-back and puts the gap on the audit record. Mirror
+            # it through the same gate so the record is identical.
+            gate = self._bridge.make_pin_gate(None)
+            gate.record_unconfigured_critical(action_id)
+        try:
+            self._bridge.gateway.confirm(action_id, "clear_yes", self._approver)
+        except ApprovalRefused as exc:
+            return 409, {
+                "error": "approval_refused",
+                "id": action_id,
+                "state": self._bridge.action_state(action_id),
+                "detail": str(exc),
+            }
+        outcome = self._bridge.execute(action_id)
+        return 200, {
+            "id": action_id,
+            "state": self._bridge.action_state(action_id),
+            "execution": {
+                "ok": outcome.ok,
+                "stage": outcome.stage,
+                "message": outcome.message,
+                "message_id": outcome.message_id,
+            },
+        }
+
+    def reject(self, action_id: str) -> tuple[int, dict[str, Any]]:
+        with self._mutation_lock:
+            state = self._bridge.action_state(action_id)
+            if state is None:
+                return 404, {"error": "not_found", "id": action_id}
+            if state not in ("requested", "approved"):
+                return 409, {
+                    "error": "not_actionable",
+                    "id": action_id,
+                    "state": state,
+                }
+            if not self._bridge.cancel(action_id, reason=_REJECT_REASON):
+                return 409, {
+                    "error": "not_actionable",
+                    "id": action_id,
+                    "state": self._bridge.action_state(action_id),
+                }
+            return 200, {
+                "id": action_id,
+                "state": self._bridge.action_state(action_id),
+            }
+
+
+# -- the HTTP adapter -------------------------------------------------------------
+
+
+def make_handler(service: WorkspaceApiService, token: str) -> type[BaseHTTPRequestHandler]:
+    """A request handler class serving ``service`` behind the token."""
+
+    class WorkspaceApiHandler(BaseHTTPRequestHandler):
+        server_version = "mwp-workspace-api"
+        # HTTP/1.0 (the BaseHTTPRequestHandler default): one request
+        # per connection, Content-Length always set — the simplest
+        # contract for a server-to-server internal API.
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            logger.debug("workspace api: " + format, *args)
+
+        # -- plumbing ---------------------------------------------------
+
+        def _authorized(self) -> bool:
+            header = self.headers.get("Authorization") or ""
+            return hmac.compare_digest(header, f"Bearer {token}")
+
+        def _send_json(self, status: int, payload: Mapping[str, Any]) -> None:
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _read_body(self) -> Mapping[str, Any] | None:
+            """The request's JSON object body; None when it is unusable."""
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                return None
+            if length <= 0:
+                return {}
+            if length > _MAX_BODY_BYTES:
+                return None
+            raw = self.rfile.read(length)
+            try:
+                parsed = json.loads(raw.decode("utf-8"))
+            except Exception:
+                return None
+            return parsed if isinstance(parsed, Mapping) else None
+
+        def _dispatch(
+            self, method: str, body: Mapping[str, Any] | None = None
+        ) -> None:
+            if not self._authorized():
+                self._send_json(401, {"error": "unauthorized"})
+                return
+            path = urlparse(self.path).path
+            try:
+                if method == "GET" and path == "/internal/queue":
+                    status, payload = service.queue()
+                elif method == "GET" and path == "/internal/scan":
+                    status, payload = service.scan()
+                elif method == "POST":
+                    match = _ACTION_ROUTE.match(path)
+                    if match is None:
+                        status, payload = 404, {"error": "not_found"}
+                    elif body is None:
+                        status, payload = 400, {"error": "bad_json"}
+                    elif match.group(2) == "approve":
+                        status, payload = service.approve(
+                            unquote(match.group(1)), body
+                        )
+                    else:
+                        status, payload = service.reject(
+                            unquote(match.group(1))
+                        )
+                else:
+                    status, payload = 404, {"error": "not_found"}
+            except Exception:
+                # A handler error is a JSON 500, never a dropped
+                # connection or a raised thread: the worker is host
+                # to this API, not its victim.
+                logger.exception("workspace api: %s %s failed", method, path)
+                status, payload = 500, {"error": "internal"}
+            self._send_json(status, payload)
+
+        # -- verbs --------------------------------------------------------
+
+        def do_GET(self) -> None:
+            self._dispatch("GET")
+
+        def do_POST(self) -> None:
+            self._dispatch("POST", self._read_body())
+
+    return WorkspaceApiHandler
+
+
+class _DualStackServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer on the IPv6 wildcard, dual-stack where allowed.
+
+    Railway's private networking is IPv6, so the API must listen on
+    ``::``; clearing IPV6_V6ONLY where the platform supports it keeps
+    IPv4 clients working too. Where IPv6 itself is unavailable the
+    builder falls back to the IPv4 wildcard.
+    """
+
+    address_family = socket.AF_INET6
+    daemon_threads = True
+
+    def server_bind(self) -> None:
+        try:
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        except (AttributeError, OSError):
+            pass  # dual-stack not offered here; IPv6-only still serves Railway
+        super().server_bind()
+
+
+class _V4Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+
+def build_workspace_api_server(
+    env: Mapping[str, str] | None = None,
+    *,
+    bridge_factory: Callable[[], VoiceBridge] | None = None,
+) -> ThreadingHTTPServer | None:
+    """The API server for this environment, or None when it stays off.
+
+    Off means: no token configured, or no real workspace (sample
+    mode) — the API serves a real workspace only, and there is no
+    unauthenticated mode. A bind failure logs and returns None: the
+    worker carries on without the API rather than not starting.
+    """
+    settings = resolve_workspace_api_settings(env)
+    if not settings.enabled:
+        return None
+    if not resolve_workspace_dir(env):
+        return None
+    if bridge_factory is None:
+        # Deferred: livekit_worker imports this module, so the
+        # default factory is resolved lazily to avoid a cycle. The
+        # factory returns the worker's one cached real-workspace
+        # bridge — the same bridge the calls use.
+        from .livekit_worker import _build_bridge
+
+        bridge_factory = _build_bridge
+    try:
+        bridge = bridge_factory()
+        service = WorkspaceApiService(
+            bridge,
+            pin_configured=resolve_owner_pin_hash(env) is not None,
+        )
+        handler = make_handler(service, settings.token or "")
+        try:
+            return _DualStackServer(("::", settings.port), handler)
+        except OSError:
+            logger.warning(
+                "workspace api: IPv6 bind failed; falling back to IPv4",
+                exc_info=True,
+            )
+            return _V4Server(("0.0.0.0", settings.port), handler)
+    except Exception:
+        logger.exception(
+            "workspace api failed to build; worker continues without it"
+        )
+        return None
+
+
+def start_workspace_api_in_background(
+    env: Mapping[str, str] | None = None,
+    *,
+    bridge_factory: Callable[[], VoiceBridge] | None = None,
+) -> threading.Thread | None:
+    """Start the workspace API on its own daemon thread; None when off.
+
+    The worker's live calls own the main loop; the API gets a thread
+    of its own so nothing it does — a slow state.db read, a foundation
+    hiccup, an outright bug — can reach a call in progress. Any
+    failure here is logged and swallowed for the same reason.
+    """
+    try:
+        server = build_workspace_api_server(env, bridge_factory=bridge_factory)
+        if server is None:
+            return None
+        thread = threading.Thread(
+            target=server.serve_forever,
+            name="mwp-workspace-api",
+            daemon=True,
+        )
+        thread.start()
+        logger.info(
+            "workspace api: listening on port %s",
+            server.server_address[1],
+        )
+        return thread
+    except Exception:
+        logger.exception(
+            "workspace api failed to start; worker continues without it"
+        )
+        return None

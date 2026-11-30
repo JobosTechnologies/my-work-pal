@@ -1187,6 +1187,18 @@ def main(argv: list[str] | None = None) -> int:
 
         if start_daily_loop_in_background() is not None:
             print("Daily loop: running (foundation daily loop on a timer).")
+        # The workspace API (WP30): the app's road to the real queue.
+        # It serves this worker's workspace (queue, latest scan, and
+        # approvals through the same gateway as a call's) to the web
+        # service over the internal network, and exists only when a
+        # shared-secret token is configured and a real workspace is
+        # loaded; otherwise the starter returns None and nothing
+        # listens. It shares the one cached real-workspace bridge
+        # (_build_bridge), so the app and the phone see the same rows.
+        from .workspace_api import start_workspace_api_in_background
+
+        if start_workspace_api_in_background(bridge_factory=_build_bridge) is not None:
+            print("Workspace API: running (the app reads the real queue).")
         # The scheduler drivers: the consumers the planner's decisions
         # always needed. They run on their own threads with their own
         # event loops, started here and never touched by a live call; a

@@ -65,6 +65,13 @@ the docs all agree:
   operating loop over the real workspace (``MWP_WORKSPACE_DIR`` mode
   only; sample mode never runs it), once per day, recorded by the
   engine itself under the workspace's ``.runs``. See daily_loop.py.
+* The workspace API (WP30) — ``MWP_WORKSPACE_API_TOKEN`` (the shared
+  secret the web service presents when it reads this workspace's queue
+  and scan over Railway's private network) and
+  ``MWP_WORKSPACE_API_PORT`` (default 8765). The API exists only when
+  a token is set AND a real workspace is configured; it is the app's
+  one road to the real Review Queue, and its approvals go through the
+  same gateway as a call's. See workspace_api.py.
 * The business registry (WP23) — ``MWP_BUSINESS_REGISTRY`` (the path
   of the registry file mapping each business's own phone number to
   its workspace, owner phone and caller ID; see
@@ -437,6 +444,60 @@ def resolve_daily_loop_settings(
         enabled=raw_switch not in _DRIVER_OFF_VALUES,
         tick_seconds=max(tick, MIN_DAILY_LOOP_TICK_SECONDS),
     )
+
+
+# -- the workspace API (WP30) ---------------------------------------------------
+# The app (the web service) cannot read this worker's volume, so the
+# worker serves its own workspace over a small internal HTTP API
+# (workspace_api.py): the queue, the latest scan, and approvals that
+# run through the same gateway as a call's. Two settings gate it: a
+# shared-secret token (unset means the API does not exist at all —
+# there is no unauthenticated mode) and the port it listens on.
+
+DEFAULT_WORKSPACE_API_PORT = 8765
+
+
+@dataclass(frozen=True)
+class WorkspaceApiSettings:
+    """The workspace API's switches, resolved from the environment."""
+
+    token: str | None = None
+    port: int = DEFAULT_WORKSPACE_API_PORT
+
+    @property
+    def enabled(self) -> bool:
+        """The API runs only when a token is configured for it."""
+        return self.token is not None
+
+
+def resolve_workspace_api_settings(
+    env: Mapping[str, str] | None = None,
+) -> WorkspaceApiSettings:
+    """Resolve the workspace API settings; unusable values fall back safely.
+
+    An empty or whitespace token counts as unset (the API stays off).
+    A port that does not parse, or parses outside 1-65535, falls back
+    to the default rather than taking the worker down with it.
+    """
+    env = os.environ if env is None else env
+    token = (env.get("MWP_WORKSPACE_API_TOKEN") or "").strip() or None
+    raw_port = (env.get("MWP_WORKSPACE_API_PORT") or "").strip()
+    port = DEFAULT_WORKSPACE_API_PORT
+    if raw_port:
+        try:
+            parsed = int(raw_port)
+        except ValueError:
+            parsed = -1
+        if 1 <= parsed <= 65535:
+            port = parsed
+        else:
+            logger.warning(
+                "MWP_WORKSPACE_API_PORT %r is not a usable port; "
+                "falling back to %d",
+                raw_port,
+                DEFAULT_WORKSPACE_API_PORT,
+            )
+    return WorkspaceApiSettings(token=token, port=port)
 
 
 # -- the real workspace (WP22) ------------------------------------------------
