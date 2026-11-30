@@ -94,6 +94,11 @@ class BusinessRecord:
     urgent_limit: int | None = None
     followup_gap_hours: float | None = None
     followup_cap: int | None = None
+    # WP29: the plan the owner chose in the setup wizard ("free",
+    # "workpal", "team"). The web service's account store has carried
+    # plan since WP28; the record reads it natively now. Records
+    # written before WP29 have no plan key and load as "free".
+    plan: str = "free"
 
     @property
     def effective_caller_id(self) -> str:
