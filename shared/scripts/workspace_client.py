@@ -174,6 +174,41 @@ class WorkspaceClient(abc.ABC):
         """Delete a contact PERMANENTLY (no trash step)."""
         raise NotImplementedError(f"{self.__class__.__name__} does not support contacts_delete")
 
+    # ── WP33 reads: file metadata + contact search ─────────────────────
+
+    def files_get(self, file_id: str) -> dict[str, Any]:
+        """One file's metadata (name, type, link, modified, owners...)."""
+        raise NotImplementedError(f"{self.__class__.__name__} does not support files_get")
+
+    def contacts_search(self, query: str, max_results: int = 25) -> list[dict[str, Any]]:
+        """Search contacts by name/email/phone text."""
+        raise NotImplementedError(f"{self.__class__.__name__} does not support contacts_search")
+
+    # ── Sheets (WP33) ──────────────────────────────────────────────────
+
+    def sheets_read(self, spreadsheet_id: str, cell_range: str | None = None) -> dict[str, Any]:
+        """Read a spreadsheet's values: {spreadsheet_id, range, values}."""
+        raise NotImplementedError(f"{self.__class__.__name__} does not support sheets_read")
+
+    def sheets_append_row(self, spreadsheet_id: str, values: list[Any],
+                          cell_range: str | None = None) -> dict[str, Any]:
+        """Append ONE row. A write: providers guard it as the queued
+        action ``sheets.append`` — it runs only as the execution of an
+        approved queue item, never as a direct skill call."""
+        raise NotImplementedError(f"{self.__class__.__name__} does not support sheets_append_row")
+
+    # ── Docs (WP33) ────────────────────────────────────────────────────
+
+    def docs_read(self, document_id: str) -> dict[str, Any]:
+        """Read a document's text: {id, title, text}."""
+        raise NotImplementedError(f"{self.__class__.__name__} does not support docs_read")
+
+    def docs_create(self, title: str, body: str, parent_id: str | None = None) -> dict[str, Any]:
+        """Create a document with approved content. A write: providers
+        guard it as the queued action ``docs.create`` — it runs only as
+        the execution of an approved queue item."""
+        raise NotImplementedError(f"{self.__class__.__name__} does not support docs_create")
+
     @abc.abstractmethod
     def health_check(self) -> bool:
         """Return True if the provider is healthy and authenticated."""

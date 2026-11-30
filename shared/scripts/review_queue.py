@@ -263,6 +263,15 @@ def _expected_effect(action_type: str, target: str, payload: Mapping[str, Any]) 
                 f"{payload.get('person_id') or target}.")
     if action_type == "contacts.delete":
         return f"Permanently delete contact {payload.get('person_id') or target} (no trash step)."
+    if action_type == "sheets.append":
+        values = payload.get("values") or []
+        cells = len(values) if isinstance(values, list) else 0
+        where = payload.get("range") or "the first sheet"
+        return (f"Append one row ({cells} cells) to spreadsheet "
+                f"{payload.get('spreadsheet_id') or target} ({where}).")
+    if action_type == "docs.create":
+        return (f"Create Google Doc {payload.get('title') or target!r} in Drive "
+                f"with the approved content ({len(str(payload.get('body') or ''))} characters).")
     if action_type == "notion.db.upsert":
         verb = "Update" if payload.get("page_id") else "Create"
         return (f"{verb} the Notion {payload.get('domain')} row for {payload.get('record_id')} "
@@ -313,6 +322,8 @@ def _reversal_hint(action_type: str) -> str:
         "contacts.create": "Delete the created contact.",
         "contacts.update": "No prior values are recorded — re-enter the old values by hand if you have them.",
         "contacts.delete": "Permanent — no undo. Recreate the contact by hand from your own records.",
+        "sheets.append": "Delete the appended row in the spreadsheet.",
+        "docs.create": "Trash the created document in Drive.",
         "notion.db.upsert": "Restore the prior version from the Notion page history.",
         "notion.page.create": "Delete (archive) the created Notion page.",
         "notion.page.update": "Restore the prior version from the Notion page history.",

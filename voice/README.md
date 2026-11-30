@@ -406,6 +406,69 @@ executed on A's line writes only A's audit log and state.db, and
 A's driver rings A's owner from A's number while writing nothing
 into B's workspace. Full suite: 211 passed.
 
+## The Google tools beyond mail and calendar (WP33)
+
+Audit item 6, code side: the worker's direct `google_api` path now
+covers Drive, Contacts, Sheets and Docs the same way it covers Gmail
+and Calendar — the provider client (`providers/google_workspace.py`)
+shells out to `google_api.py`, reads flow into the daily loop, and
+writes exist ONLY as queued actions through the approval gateway.
+Outlook and Slack are not here; they ride the connector-hub path later.
+
+Reads (no queue, same surfaces as the Gmail/Calendar reads):
+
+| Tool | Client method | CLI | Used by |
+| --- | --- | --- | --- |
+| Drive search | `files_search` | `drive search` | the brief's Drive source |
+| Drive metadata | `files_get` | `drive get` | skills needing one file's facts |
+| Contacts search | `contacts_search` | `contacts search` | brief/skills (list was already there) |
+| Sheets values | `sheets_read` | `sheets get` | skills reading a named sheet |
+| Docs text | `docs_read` | `docs get` | skills reading a named doc |
+
+The daily loop gained a `drive` source (recent files, recent-first):
+`daily_briefing.collect_drive`, rendered in the text brief and the
+chief-of-staff daily summary next to gmail/calendar. When the provider
+cannot read files, the source is an "unavailable" envelope carrying
+the reason instead of a silent empty section.
+
+Queued writes (medium risk in `action_risk.py`, approval-gated in
+`workspace_guardrails.py` — they change only the owner's own workspace,
+reach nobody outside, and undo by hand; NOT high like `gmail.send`,
+which reaches other people):
+
+| Action | Client method | CLI | Prepare with |
+| --- | --- | --- | --- |
+| `sheets.append` | `sheets_append_row` | `sheets append` | `sheets_docs_actions.py prepare-append` |
+| `docs.create` | `docs_create` | `docs create` | `sheets_docs_actions.py prepare-doc` |
+
+`docs.create` is the one Drive write path for new documents: the CLI
+uploads the approved text through Drive with a Google-Doc conversion
+metadata, so there is no second file-creation route. Contacts has no
+writes in this build. Execution goes prepare → approve
+(`review_queue.py`) → execute (`webhook_events.py` →
+`action_execution.run_approved` → the @guarded provider method), and
+lands in the workspace audit log like every other write.
+
+Scopes: `google_api.py`'s `TOOL_SCOPES` declares what each command
+needs; `google_oauth.REQUIRED_SCOPES` and the connections template ask
+for the union at consent (added in WP33: `drive.readonly`, `drive`,
+`contacts.readonly`, `spreadsheets.readonly`, `spreadsheets`). A token
+granted earlier carries only its original scopes: a tool whose scope
+is absent fails with a `SCOPE_NOT_GRANTED` error naming the missing
+scope — before any API call when the token record names its scopes,
+and translated from Google's insufficient-scopes 403 otherwise. The
+brief and the queue show that outcome; a raw 403 never leaks through.
+
+Live proof, once `MWP_GOOGLE_OAUTH_CLIENT_SECRET` lands on the worker
+(the pending sitting item): the owner re-runs the one-time Google
+sign-in so the token picks up the WP33 scopes, then one real read and
+one approved write per tool — `drive search`/`drive get` in the
+morning brief, one `contacts search`, one `sheets get`, and one
+approved `sheets.append` + one approved `docs.create` executed from
+the queue — each confirmed in `.audit/workspace.log`. That is the
+audit's "done when" for item 6. Tests (all seams faked):
+`tests/test_google_tools_wp33.py` (22 tests).
+
 ## Run the proof
 
 From the repo root, with the foundation venv:
@@ -418,7 +481,7 @@ PYTHONPATH=voice .venv/bin/python -m pytest tests/test_voice_bridge.py \
     tests/test_voice_free_mode.py tests/test_voice_pin.py \
     tests/test_voice_followup.py tests/test_voice_driver.py \
     tests/test_voice_safety.py tests/test_voice_multi_customer.py \
-    tests/test_google_api_cli.py
+    tests/test_google_api_cli.py tests/test_google_tools_wp33.py
 ```
 
 `tests/test_voice_livekit.py` additionally drives the engine through a real

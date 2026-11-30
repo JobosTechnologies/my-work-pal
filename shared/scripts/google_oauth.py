@@ -72,13 +72,25 @@ DEFAULT_CLIENT_SECRET_ENV = "MWP_GOOGLE_OAUTH_CLIENT_SECRET"
 # the registration must match character for character.
 DEFAULT_REDIRECT_URI = "https://labs.jobos.us/oauth/google/callback"
 
-# The least-access set decided in WP5 — one scope per capability.
+# The least-access set — one scope per capability. WP5 decided the
+# original five (mail + calendar); WP33 adds the Drive/Contacts/Sheets/
+# Docs set so a fresh consent covers the whole tool surface in one pass.
+# Existing tokens keep only the scopes they were granted: a tool whose
+# scope is absent from the token fails with SCOPE_NOT_GRANTED (see
+# google_api.py's TOOL_SCOPES) until the owner re-runs the sign-in.
 REQUIRED_SCOPES = (
     "https://www.googleapis.com/auth/gmail.readonly",
     "https://www.googleapis.com/auth/gmail.compose",
     "https://www.googleapis.com/auth/gmail.send",
     "https://www.googleapis.com/auth/calendar.readonly",
     "https://www.googleapis.com/auth/calendar.events",
+    # WP33 — Drive (reads + the docs.create upload-convert write path),
+    # Contacts reads, Sheets read + append.
+    "https://www.googleapis.com/auth/drive.readonly",
+    "https://www.googleapis.com/auth/drive",
+    "https://www.googleapis.com/auth/contacts.readonly",
+    "https://www.googleapis.com/auth/spreadsheets.readonly",
+    "https://www.googleapis.com/auth/spreadsheets",
 )
 
 HttpPost = Callable[[str, dict[str, str]], "tuple[int, Mapping[str, Any]]"]

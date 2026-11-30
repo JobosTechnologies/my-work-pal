@@ -32,6 +32,13 @@ MEDIUM_RISK_TYPES: set[str] = {
     "contacts.create",
     "contacts.update",
     "drive.upload",
+    # WP33 writes, calibrated like drive.upload / contacts.create: they
+    # change only the owner's own workspace content, reach nobody
+    # outside the business, and are undone by hand (delete the row /
+    # trash the doc). NOT high like gmail.send or calendar.create,
+    # which reach other people and cannot be taken back.
+    "sheets.append",
+    "docs.create",
     "gmail.archive",
     "mail.move",
     "bookkeeper.invoice.record",
@@ -51,6 +58,11 @@ LOW_RISK_TYPES: set[str] = {
     "contacts.list",
     "drive.search",
     "gmail.search",
+    # WP33 reads (never queued in practice; classified for completeness).
+    "contacts.search",
+    "files.get",
+    "sheets.read",
+    "docs.read",
     "pipeline.deal.add_note",
     "pipeline.deal.link_document",
     # Mirrors the operator's own records into their own Notion; Notion keeps
@@ -97,6 +109,12 @@ _ACTION_EXPLANATIONS: dict[str, str] = {
     "drive.search": "Searching Drive reads metadata or file listings without changing workspace data.",
     "gmail.search": "Searching Gmail reads message listings without changing mailbox data.",
     "drive.download": "Downloading Drive files reads existing data without modifying the workspace.",
+    "sheets.append": "Appending a row adds data to one of the owner's spreadsheets; delete the row to undo it. It reaches nobody outside the business.",
+    "docs.create": "Creating a document adds a new file to the owner's Drive; trash it to undo it. It reaches nobody outside the business.",
+    "sheets.read": "Reading spreadsheet values changes nothing.",
+    "docs.read": "Reading a document's text changes nothing.",
+    "contacts.search": "Searching contacts reads the address book without changing it.",
+    "files.get": "Reading one file's metadata changes nothing.",
 }
 
 

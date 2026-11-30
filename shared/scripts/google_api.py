@@ -41,21 +41,43 @@ addressing — the stored token already acts as the owner, user id ``me``):
         [--attendees CSV]
     calendar update (ID | --event-id ID) [--json JSON] [--field VALUE ...]
     calendar delete ID
-    drive search QUERY [--max N]          drive upload PATH [--parent ID]
+    drive search QUERY [--max N]          drive get ID
+    drive upload PATH [--parent ID]
     drive download (ID | --file-id ID) [--output PATH]
     drive delete ID                       drive create-folder NAME [--parent ID]
     drive share ID --email E --role R
-    contacts list [--max N]
+    contacts list [--max N]               contacts search QUERY [--max N]
     contacts create [--given-name] [--family-name] [--email] [--phone]
         [--organization] [--note]
     contacts update --person-id ID [field flags]
     contacts delete --person-id ID
+    sheets get SPREADSHEET_ID [--range A1]
+    sheets append SPREADSHEET_ID --values JSON [--range A1]
+    docs get DOC_ID                       docs create --title T --body TEXT
+        [--parent ID]
 
 Output shapes mirror the sample provider: messages carry
 id/from/sender/to/subject/date/thread_id/snippet/body/tags/unread/
 has_attachments; events carry id/summary/title/start/end as strings,
 attendees as email strings; files carry id/name/mimeType; contacts
 carry name/emails/phones.
+
+Scopes (WP33)
+-------------
+Every Drive/Contacts/Sheets/Docs command declares the OAuth scopes it
+needs in ``TOOL_SCOPES`` below; ``google_oauth.REQUIRED_SCOPES`` asks
+for the same set at consent time, and the workspace connections
+template lists it too. The scopes a token actually carries are fixed at
+consent: when the stored token record names its granted scopes and none
+of a command's acceptable scopes is among them, the command fails
+BEFORE any API call with a ``SCOPE_NOT_GRANTED`` error naming the
+missing scope and the fix (the owner re-runs the one-time sign-in) — a
+raw Google 403 never leaks through, and a Google 403 that reports
+insufficient scopes is translated into the same error. Token records
+written before scope recording existed (no ``scope`` field) cannot be
+checked locally and are allowed through; Google's answer is still
+translated as above. Gmail/Calendar predate the map: their scopes are
+the original five and are covered by every token issued so far.
 """
 from __future__ import annotations
 
@@ -79,6 +101,48 @@ CALENDAR_API = "https://www.googleapis.com/calendar/v3/calendars/primary"
 DRIVE_API = "https://www.googleapis.com/drive/v3"
 DRIVE_UPLOAD_API = "https://www.googleapis.com/upload/drive/v3"
 PEOPLE_API = "https://people.googleapis.com/v1"
+SHEETS_API = "https://sheets.googleapis.com/v4/spreadsheets"
+DOCS_API = "https://docs.googleapis.com/v1/documents"
+
+# ─── OAuth scopes per tool (WP33) ─────────────────────────────────────
+# The scope map for the four WP33 tools. ``google_oauth.REQUIRED_SCOPES``
+# carries the union a fresh consent asks for. A command runs when ANY of
+# its acceptable scopes is in the token's granted set (broader scopes
+# cover narrower reads, e.g. full ``drive`` covers ``drive.readonly``).
+SCOPE_DRIVE_READONLY = "https://www.googleapis.com/auth/drive.readonly"
+SCOPE_DRIVE = "https://www.googleapis.com/auth/drive"
+SCOPE_CONTACTS_READONLY = "https://www.googleapis.com/auth/contacts.readonly"
+SCOPE_CONTACTS = "https://www.googleapis.com/auth/contacts"
+SCOPE_SPREADSHEETS_READONLY = "https://www.googleapis.com/auth/spreadsheets.readonly"
+SCOPE_SPREADSHEETS = "https://www.googleapis.com/auth/spreadsheets"
+SCOPE_DOCUMENTS_READONLY = "https://www.googleapis.com/auth/documents.readonly"
+SCOPE_DOCUMENTS = "https://www.googleapis.com/auth/documents"
+
+# (service, command) -> acceptable scopes, most specific first.
+TOOL_SCOPES: dict[tuple[str, str], tuple[str, ...]] = {
+    ("drive", "search"): (SCOPE_DRIVE_READONLY, SCOPE_DRIVE),
+    ("drive", "get"): (SCOPE_DRIVE_READONLY, SCOPE_DRIVE),
+    ("drive", "download"): (SCOPE_DRIVE_READONLY, SCOPE_DRIVE),
+    ("drive", "upload"): (SCOPE_DRIVE,),
+    ("drive", "delete"): (SCOPE_DRIVE,),
+    ("drive", "create-folder"): (SCOPE_DRIVE,),
+    ("drive", "share"): (SCOPE_DRIVE,),
+    ("contacts", "list"): (SCOPE_CONTACTS_READONLY, SCOPE_CONTACTS),
+    ("contacts", "search"): (SCOPE_CONTACTS_READONLY, SCOPE_CONTACTS),
+    ("contacts", "create"): (SCOPE_CONTACTS,),
+    ("contacts", "update"): (SCOPE_CONTACTS,),
+    ("contacts", "delete"): (SCOPE_CONTACTS,),
+    ("sheets", "get"): (SCOPE_SPREADSHEETS_READONLY, SCOPE_SPREADSHEETS, SCOPE_DRIVE_READONLY, SCOPE_DRIVE),
+    ("sheets", "append"): (SCOPE_SPREADSHEETS,),
+    ("docs", "get"): (SCOPE_DOCUMENTS_READONLY, SCOPE_DOCUMENTS, SCOPE_DRIVE_READONLY, SCOPE_DRIVE),
+    # docs create goes through the Drive upload-convert path (one write
+    # path for file creation), so it needs the full Drive scope.
+    ("docs", "create"): (SCOPE_DRIVE,),
+}
+
+
+def scopes_for(service: str, command: str) -> tuple[str, ...]:
+    return TOOL_SCOPES.get((service, command), ())
 
 DEFAULT_TOKEN_PATH = "~/.myworkpal/jobos/google-token.json"
 DEFAULT_CLIENT_ID_ENV = "MWP_GOOGLE_OAUTH_CLIENT_ID"
@@ -95,6 +159,14 @@ class GoogleApiError(RuntimeError):
 class NotAuthenticatedError(GoogleApiError):
     """No usable token. The literal NOT_AUTHENTICATED marker is kept in
     the message because google_client.py keys auth failures off it."""
+
+
+class ScopeNotGrantedError(GoogleApiError):
+    """The stored token does not carry a scope the tool needs (WP33).
+
+    The SCOPE_NOT_GRANTED marker leads the message so the brief and the
+    review queue can show the outcome plainly instead of a raw API 403.
+    """
 
 
 # ─── HTTP layer (injectable for tests) ────────────────────────────────
@@ -221,6 +293,43 @@ class TokenStore:
             )
         return record
 
+    def granted_scopes(self) -> set[str] | None:
+        """The scopes the stored token record says were granted.
+
+        None when the record does not name its scopes (tokens written
+        before scope recording existed) — callers treat that as
+        "cannot verify locally", never as "no scopes".
+        """
+        try:
+            record = self.load_record()
+        except GoogleApiError:
+            return None
+        raw = record.get("scope")
+        if isinstance(raw, str) and raw.strip():
+            return set(raw.split())
+        if isinstance(raw, (list, tuple)) and raw:
+            return {str(s) for s in raw}
+        return None
+
+    def require_scopes(self, acceptable: tuple[str, ...], *, tool: str = "") -> None:
+        """Fail with SCOPE_NOT_GRANTED when the token provably lacks a scope.
+
+        Passes silently when the token carries any acceptable scope, and
+        when the record does not name its scopes (legacy tokens).
+        """
+        if not acceptable:
+            return
+        granted = self.granted_scopes()
+        if granted is None or any(scope in granted for scope in acceptable):
+            return
+        label = f" for {tool}" if tool else ""
+        raise ScopeNotGrantedError(
+            f"SCOPE_NOT_GRANTED: the stored Google token does not include "
+            f"the scope this tool needs{label} ({acceptable[0]}). The "
+            "owner re-runs the one-time Google sign-in so consent asks "
+            "for it; no API call was made."
+        )
+
     def _refresh(self, record: Mapping[str, Any]) -> dict[str, Any] | None:
         """Refresh via google_oauth when the client env vars are present.
 
@@ -301,8 +410,12 @@ class GoogleApi:
                     "revoked access; the one-time sign-in must be repeated."
                 )
         if status >= 400:
-            raise GoogleApiError(_error_message(status, payload, method, url))
+            _raise_api_error(status, payload, method, url)
         return payload
+
+    def require_scopes(self, service: str, command: str) -> None:
+        """Check the token against TOOL_SCOPES for one command (WP33)."""
+        self.store.require_scopes(scopes_for(service, command), tool=f"{service} {command}")
 
     def _call(self, method, url, token, params, json_body, data, timeout):
         headers = {"Authorization": f"Bearer {token}"}
@@ -330,6 +443,23 @@ def _error_message(status: int, payload: Any, method: str, url: str) -> str:
     elif isinstance(payload, (bytes, str)):
         detail = str(payload)[:300]
     return f"Google API {method} {url} failed ({status})" + (f": {detail}" if detail else "")
+
+
+def _raise_api_error(status: int, payload: Any, method: str, url: str) -> None:
+    """Raise for an API failure, translating scope 403s (WP33).
+
+    A Google 403 reporting insufficient authentication scopes becomes a
+    SCOPE_NOT_GRANTED error so the raw API response never leaks into the
+    brief or the review queue.
+    """
+    detail = _error_message(status, payload, method, url)
+    if status == 403 and "insufficient" in detail.lower() and "scope" in detail.lower():
+        raise ScopeNotGrantedError(
+            "SCOPE_NOT_GRANTED: Google reports the stored token lacks a "
+            "scope this tool needs. The owner re-runs the one-time Google "
+            "sign-in so consent asks for it."
+        )
+    raise GoogleApiError(detail)
 
 
 # ─── Shape helpers (mirror the sample provider's contract) ───────────
@@ -708,6 +838,7 @@ def cmd_calendar_delete(api: GoogleApi, args: argparse.Namespace) -> dict[str, A
 
 
 def cmd_drive_search(api: GoogleApi, args: argparse.Namespace) -> list[dict[str, Any]]:
+    api.require_scopes("drive", "search")
     listing = api.request(
         "GET", f"{DRIVE_API}/files",
         params={
@@ -718,7 +849,36 @@ def cmd_drive_search(api: GoogleApi, args: argparse.Namespace) -> list[dict[str,
     return [shape_file(f) for f in (listing or {}).get("files") or []]
 
 
+def cmd_drive_get(api: GoogleApi, args: argparse.Namespace) -> dict[str, Any]:
+    """One file's metadata (WP33 read)."""
+    api.require_scopes("drive", "get")
+    rec = api.request(
+        "GET", f"{DRIVE_API}/files/{args.file_id}",
+        params={
+            "fields": "id,name,mimeType,webViewLink,modifiedTime,trashed,"
+                      "size,parents,description,owners(displayName,emailAddress)",
+        },
+    ) or {}
+    out = shape_file(rec)
+    if rec.get("size") is not None:
+        try:
+            out["size"] = int(rec["size"])
+        except (TypeError, ValueError):
+            out["size"] = rec["size"]
+    if rec.get("parents"):
+        out["parents"] = list(rec["parents"])
+    if rec.get("description"):
+        out["description"] = str(rec["description"])
+    owners = [
+        str(o.get("emailAddress") or o.get("displayName") or "")
+        for o in rec.get("owners") or [] if isinstance(o, Mapping)
+    ]
+    out["owners"] = [o for o in owners if o]
+    return out
+
+
 def cmd_drive_upload(api: GoogleApi, args: argparse.Namespace) -> dict[str, Any]:
+    api.require_scopes("drive", "upload")
     path = Path(args.file_path).expanduser()
     if not path.is_file():
         raise GoogleApiError(f"upload file not found: {path}")
@@ -745,9 +905,7 @@ def cmd_drive_upload(api: GoogleApi, args: argparse.Namespace) -> dict[str, Any]
         timeout=120,
     )
     if resp.status_code >= 400:
-        raise GoogleApiError(
-            _error_message(resp.status_code, _safe_json(resp), "POST", "drive upload")
-        )
+        _raise_api_error(resp.status_code, _safe_json(resp), "POST", "drive upload")
     return shape_file(_safe_json(resp) or {})
 
 
@@ -759,6 +917,7 @@ def _safe_json(resp: Any) -> Any:
 
 
 def cmd_drive_download(api: GoogleApi, args: argparse.Namespace) -> dict[str, Any]:
+    api.require_scopes("drive", "download")
     file_id = args.file_id_flag or args.file_id
     if not file_id:
         raise GoogleApiError("drive download needs a file id (positional or --file-id)")
@@ -776,15 +935,14 @@ def cmd_drive_download(api: GoogleApi, args: argparse.Namespace) -> dict[str, An
         timeout=120,
     )
     if resp.status_code >= 400:
-        raise GoogleApiError(
-            _error_message(resp.status_code, _safe_json(resp), "GET", "drive download")
-        )
+        _raise_api_error(resp.status_code, _safe_json(resp), "GET", "drive download")
     path = Path(output).expanduser()
     path.write_bytes(resp.content)
     return {"id": file_id, "path": str(path), "size": len(resp.content)}
 
 
 def cmd_drive_delete(api: GoogleApi, args: argparse.Namespace) -> dict[str, Any]:
+    api.require_scopes("drive", "delete")
     # Trash (reversible), matching the foundation's files_trash contract —
     # NOT files.delete, which is permanent.
     updated = api.request(
@@ -796,6 +954,7 @@ def cmd_drive_delete(api: GoogleApi, args: argparse.Namespace) -> dict[str, Any]
 
 
 def cmd_drive_create_folder(api: GoogleApi, args: argparse.Namespace) -> dict[str, Any]:
+    api.require_scopes("drive", "create-folder")
     body: dict[str, Any] = {
         "name": args.name,
         "mimeType": "application/vnd.google-apps.folder",
@@ -807,6 +966,7 @@ def cmd_drive_create_folder(api: GoogleApi, args: argparse.Namespace) -> dict[st
 
 
 def cmd_drive_share(api: GoogleApi, args: argparse.Namespace) -> dict[str, Any]:
+    api.require_scopes("drive", "share")
     created = api.request(
         "POST", f"{DRIVE_API}/files/{args.file_id}/permissions",
         json_body={"type": "user", "role": args.role, "emailAddress": args.email},
@@ -825,11 +985,27 @@ _PERSON_FIELDS = "names,emailAddresses,phoneNumbers,organizations,biographies"
 
 
 def cmd_contacts_list(api: GoogleApi, args: argparse.Namespace) -> list[dict[str, Any]]:
+    api.require_scopes("contacts", "list")
     listing = api.request(
         "GET", f"{PEOPLE_API}/people/me/connections",
         params={"personFields": _PERSON_FIELDS, "pageSize": args.max},
     )
     return [shape_contact(p) for p in (listing or {}).get("connections") or []]
+
+
+def cmd_contacts_search(api: GoogleApi, args: argparse.Namespace) -> list[dict[str, Any]]:
+    """Search the owner's contacts by name/email/phone text (WP33 read)."""
+    api.require_scopes("contacts", "search")
+    found = api.request(
+        "GET", f"{PEOPLE_API}/people:searchContacts",
+        params={"query": args.query, "readMask": _PERSON_FIELDS, "pageSize": args.max},
+    )
+    people = []
+    for hit in (found or {}).get("results") or []:
+        person = hit.get("person") if isinstance(hit, Mapping) else None
+        if isinstance(person, Mapping):
+            people.append(shape_contact(person))
+    return people
 
 
 def _contact_body(fields: Mapping[str, Any]) -> dict[str, Any]:
@@ -850,6 +1026,7 @@ def _contact_body(fields: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def cmd_contacts_create(api: GoogleApi, args: argparse.Namespace) -> dict[str, Any]:
+    api.require_scopes("contacts", "create")
     fields = {
         "given_name": args.given_name, "family_name": args.family_name,
         "email": args.email, "phone": args.phone,
@@ -864,6 +1041,7 @@ def cmd_contacts_create(api: GoogleApi, args: argparse.Namespace) -> dict[str, A
 
 
 def cmd_contacts_update(api: GoogleApi, args: argparse.Namespace) -> dict[str, Any]:
+    api.require_scopes("contacts", "update")
     fields = {
         "given_name": args.given_name, "family_name": args.family_name,
         "email": args.email, "phone": args.phone,
@@ -886,8 +1064,150 @@ def cmd_contacts_update(api: GoogleApi, args: argparse.Namespace) -> dict[str, A
 
 
 def cmd_contacts_delete(api: GoogleApi, args: argparse.Namespace) -> dict[str, Any]:
+    api.require_scopes("contacts", "delete")
     api.request("DELETE", f"{PEOPLE_API}/{args.person_id}:deleteContact")
     return {"status": "deleted", "person_id": args.person_id}
+
+
+# ─── Sheets commands (WP33) ───────────────────────────────────────────
+
+
+def _sheets_range(args: argparse.Namespace) -> str:
+    """The values range: explicit --range, else the first sheet's grid.
+
+    A range with no sheet name addresses the first visible sheet, which
+    is what the brief and the queue payloads mean by "the sheet".
+    """
+    return str(getattr(args, "range", None) or "A1:Z1000")
+
+
+def cmd_sheets_get(api: GoogleApi, args: argparse.Namespace) -> dict[str, Any]:
+    api.require_scopes("sheets", "get")
+    rng = _sheets_range(args)
+    rec = api.request(
+        "GET", f"{SHEETS_API}/{args.spreadsheet_id}/values/{rng}",
+        params={"valueRenderOption": "FORMATTED_VALUE"},
+    ) or {}
+    return {
+        "spreadsheet_id": args.spreadsheet_id,
+        "range": rec.get("range") or rng,
+        "values": rec.get("values") or [],
+    }
+
+
+def _parse_rows(raw: str) -> list[list[Any]]:
+    """--values JSON: a list of rows, or one flat row of cell values."""
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        raise GoogleApiError(f"sheets append --values must be JSON: {exc}") from exc
+    if not isinstance(data, list) or not data:
+        raise GoogleApiError("sheets append --values must be a non-empty JSON array")
+    if all(isinstance(row, list) for row in data):
+        return data
+    if any(isinstance(row, list) for row in data):
+        raise GoogleApiError("sheets append --values mixes rows and bare values")
+    return [data]
+
+
+def cmd_sheets_append(api: GoogleApi, args: argparse.Namespace) -> dict[str, Any]:
+    api.require_scopes("sheets", "append")
+    rows = _parse_rows(args.values)
+    rng = _sheets_range(args)
+    rec = api.request(
+        "POST", f"{SHEETS_API}/{args.spreadsheet_id}/values/{rng}:append",
+        params={"valueInputOption": "USER_ENTERED", "insertDataOption": "INSERT_ROWS"},
+        json_body={"range": rng, "majorDimension": "ROWS", "values": rows},
+    ) or {}
+    updates = rec.get("updates") or {}
+    return {
+        "spreadsheet_id": rec.get("spreadsheetId") or args.spreadsheet_id,
+        "updated_range": updates.get("updatedRange") or "",
+        "updated_rows": updates.get("updatedRows") or 0,
+        "updated_cells": updates.get("updatedCells") or 0,
+    }
+
+
+# ─── Docs commands (WP33) ─────────────────────────────────────────────
+
+_DOCS_GOOGLE_DOC_MIME = "application/vnd.google-apps.document"
+
+
+def _doc_element_text(element: Mapping[str, Any]) -> str:
+    """Plain text from one Docs structural element (paragraph/table)."""
+    if not isinstance(element, Mapping):
+        return ""
+    paragraph = element.get("paragraph")
+    if isinstance(paragraph, Mapping):
+        parts = []
+        for run in paragraph.get("elements") or []:
+            text_run = run.get("textRun") if isinstance(run, Mapping) else None
+            if isinstance(text_run, Mapping):
+                parts.append(str(text_run.get("content") or ""))
+        return "".join(parts)
+    table = element.get("table")
+    if isinstance(table, Mapping):
+        rows = []
+        for row in table.get("tableRows") or []:
+            cells = []
+            for cell in (row or {}).get("tableCells") or []:
+                cell_text = "".join(
+                    _doc_element_text(el) for el in (cell or {}).get("content") or []
+                )
+                cells.append(cell_text.strip())
+            rows.append("\t".join(cells))
+        return "\n".join(rows) + ("\n" if rows else "")
+    return ""
+
+
+def cmd_docs_get(api: GoogleApi, args: argparse.Namespace) -> dict[str, Any]:
+    api.require_scopes("docs", "get")
+    rec = api.request("GET", f"{DOCS_API}/{args.document_id}") or {}
+    body = rec.get("body") or {}
+    text = "".join(
+        _doc_element_text(el) for el in body.get("content") or [] if isinstance(el, Mapping)
+    )
+    return {
+        "id": rec.get("documentId") or args.document_id,
+        "title": str(rec.get("title") or ""),
+        "text": text,
+    }
+
+
+def cmd_docs_create(api: GoogleApi, args: argparse.Namespace) -> dict[str, Any]:
+    """Create a Google Doc from approved text (WP33 queued write).
+
+    One write path for file creation: a Drive multipart upload whose
+    metadata converts the plain-text body into a native Google Doc —
+    the same upload machinery as ``drive upload``, with in-memory
+    content instead of a file on disk.
+    """
+    api.require_scopes("docs", "create")
+    import requests
+
+    metadata: dict[str, Any] = {"name": args.title, "mimeType": _DOCS_GOOGLE_DOC_MIME}
+    if args.parent:
+        metadata["parents"] = [args.parent]
+    boundary = "mwp-doc-create-boundary"
+    token = api.store.access_token()
+    body = (
+        f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"
+        + json.dumps(metadata)
+        + f"\r\n--{boundary}\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n"
+    ).encode("utf-8") + str(args.body or "").encode("utf-8") + f"\r\n--{boundary}--".encode("utf-8")
+    resp = requests.post(
+        f"{DRIVE_UPLOAD_API}/files",
+        params={"uploadType": "multipart", "fields": "id,name,mimeType,webViewLink,modifiedTime,trashed"},
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": f"multipart/related; boundary={boundary}",
+        },
+        data=body,
+        timeout=120,
+    )
+    if resp.status_code >= 400:
+        _raise_api_error(resp.status_code, _safe_json(resp), "POST", "docs create")
+    return shape_file(_safe_json(resp) or {})
 
 
 # ─── CLI ──────────────────────────────────────────────────────────────
@@ -962,6 +1282,8 @@ def build_parser() -> argparse.ArgumentParser:
     d = drive.add_subparsers(dest="command", required=True)
     p = d.add_parser("search"); p.add_argument("query"); p.add_argument("--max", type=int, default=10)
     p.set_defaults(fn=cmd_drive_search)
+    p = d.add_parser("get"); p.add_argument("file_id")
+    p.set_defaults(fn=cmd_drive_get)
     p = d.add_parser("upload"); p.add_argument("file_path"); p.add_argument("--parent")
     p.set_defaults(fn=cmd_drive_upload)
     p = d.add_parser("download")
@@ -982,6 +1304,8 @@ def build_parser() -> argparse.ArgumentParser:
     k = contacts.add_subparsers(dest="command", required=True)
     p = k.add_parser("list"); p.add_argument("--max", type=int, default=50)
     p.set_defaults(fn=cmd_contacts_list)
+    p = k.add_parser("search"); p.add_argument("query"); p.add_argument("--max", type=int, default=25)
+    p.set_defaults(fn=cmd_contacts_search)
     for name, fn in (("create", cmd_contacts_create), ("update", cmd_contacts_update)):
         p = k.add_parser(name)
         if name == "update":
@@ -991,6 +1315,27 @@ def build_parser() -> argparse.ArgumentParser:
         p.set_defaults(fn=fn)
     p = k.add_parser("delete"); p.add_argument("--person-id", required=True)
     p.set_defaults(fn=cmd_contacts_delete)
+
+    sheets = services.add_parser("sheets", help="Sheets commands (WP33)")
+    s = sheets.add_subparsers(dest="command", required=True)
+    p = s.add_parser("get")
+    p.add_argument("spreadsheet_id"); p.add_argument("--range")
+    p.set_defaults(fn=cmd_sheets_get)
+    p = s.add_parser("append")
+    p.add_argument("spreadsheet_id")
+    p.add_argument("--values", required=True, help="JSON array of rows, or one flat row")
+    p.add_argument("--range")
+    p.set_defaults(fn=cmd_sheets_append)
+
+    docs = services.add_parser("docs", help="Docs commands (WP33)")
+    o = docs.add_subparsers(dest="command", required=True)
+    p = o.add_parser("get"); p.add_argument("document_id")
+    p.set_defaults(fn=cmd_docs_get)
+    p = o.add_parser("create")
+    p.add_argument("--title", required=True)
+    p.add_argument("--body", required=True)
+    p.add_argument("--parent")
+    p.set_defaults(fn=cmd_docs_create)
 
     return parser
 

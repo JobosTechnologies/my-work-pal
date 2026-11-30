@@ -42,7 +42,7 @@ except Exception as exc:  # pragma: no cover
     )
     raise SystemExit(2)
 
-SOURCE_NAMES = ["gmail", "calendar", "deadlines", "pipeline", "todos", "invoices", "email_org"]
+SOURCE_NAMES = ["gmail", "calendar", "deadlines", "pipeline", "todos", "invoices", "email_org", "drive"]
 
 
 def today() -> str:
@@ -503,6 +503,47 @@ def collect_calendar(config: Any, project_root: Path) -> list[dict[str, Any]]:
     return loaded if isinstance(loaded, list) else [loaded]
 
 
+def collect_drive(config: Any, project_root: Path) -> list[dict[str, Any]] | dict[str, Any]:
+    """Recent Drive files (WP33) — read-only, like collect_gmail.
+
+    Recent-first, trash excluded, capped at 10 items. When the provider
+    cannot read files this returns an "unavailable" envelope (never
+    raises) whose error carries the reason — including a
+    SCOPE_NOT_GRANTED line from google_api.py — so the brief shows WHY
+    Drive is quiet instead of a silent empty section.
+    """
+    ensure_workspace_config(config)
+    client = _get_workspace_client(config)
+    if not client.supports("files.search"):
+        return {
+            "status": "unavailable",
+            "items": [],
+            "error": f"provider {client.provider_name} does not support files.search",
+        }
+    files = client.files_search("trashed = false", max_results=25)
+    if not files:
+        error = str(getattr(client, "last_files_error", "") or "")
+        if error:
+            status = "unavailable" if ("SCOPE_NOT_GRANTED" in error or "NOT_AUTHENTICATED" in error) else "failed"
+            return {"status": status, "items": [], "error": error}
+        return []
+    recent = sorted(
+        (f for f in files if isinstance(f, dict)),
+        key=lambda f: str(f.get("modifiedTime") or ""),
+        reverse=True,
+    )
+    return [
+        {
+            "id": f.get("id"),
+            "name": f.get("name"),
+            "mimeType": f.get("mimeType"),
+            "webViewLink": f.get("webViewLink"),
+            "modifiedTime": f.get("modifiedTime"),
+        }
+        for f in recent[:10]
+    ]
+
+
 def collect_deadlines(config: Any, project_root: Path) -> list[dict[str, Any]]:
     candidates = [
         PLUGIN_ROOT / "skills" / "deadline-tracker" / "scripts" / "deadlines.py",
@@ -741,6 +782,7 @@ def collect(config_path: str | None, workspace_input: dict[str, Any] | None = No
         "todos": collect_todos,
         "invoices": collect_invoices,
         "email_org": collect_email_org,
+        "drive": collect_drive,
     }
     if workspace_input is not None:
         # Fetch/compute split: the agent already fetched mail + calendar via its
@@ -804,6 +846,9 @@ def render(briefing: dict[str, Any]) -> str:
 
     lines.extend(render_source("Gmail", "📧", sources["gmail"], _gmail_line))
     lines.append("")
+    if "drive" in sources:
+        lines.extend(render_source("Drive", "📁", sources["drive"], lambda i: f"{i.get('name')} ({i.get('modifiedTime') or 'date unknown'})"))
+        lines.append("")
     lines.extend(render_source("Pipeline", "📊", sources["pipeline"], lambda i: f"{i.get('client_name')} — {i.get('stage')} ({i.get('stale_days')} days idle)"))
     lines.append("")
     lines.extend(render_source("Todos", "✅", sources["todos"], lambda i: f"{i.get('title')} [{i.get('priority')}] due {i.get('due') or 'none'}"))

@@ -4,6 +4,15 @@
 Wraps the existing google_api.py subprocess calls behind a clean interface.
 Write methods use guardrails (confirm_action) and return ActionResult dicts.
 All write actions are audited via workspace_audit.
+
+WP33 extends the same path to Drive metadata, Contacts search, Sheets
+and Docs: reads (files_get, contacts_search, sheets_read, docs_read)
+shell out like the other reads; the two writes (sheets_append_row →
+action ``sheets.append``, docs_create → action ``docs.create``) are
+@guarded and run only as the execution of an approved queue item.
+Scope handling lives in google_api.py (TOOL_SCOPES): a token missing a
+tool's scope surfaces as a SCOPE_NOT_GRANTED error string from the CLI,
+never a raw 403.
 """
 from __future__ import annotations
 
@@ -502,6 +511,10 @@ class GoogleWorkspaceClient(WorkspaceClient):
         self.delegate_email = str(google_cfg.get("delegate_email", ""))
         self.account_alias = str(google_cfg.get("account_alias", ""))
         self._script = _find_google_api_script()
+        # WP33: the last files-read failure text (e.g. a SCOPE_NOT_GRANTED
+        # line from google_api.py), so surfaces like the daily brief can
+        # show WHY Drive is quiet instead of a silent empty list.
+        self.last_files_error: str | None = None
 
     def acting_identity(self, family: str) -> str | None:
         """Domain-wide delegation impersonates delegate_email; that is who acts."""
@@ -564,10 +577,51 @@ class GoogleWorkspaceClient(WorkspaceClient):
         cmd = self._build_cmd("drive", "search", query, "--max", str(max_results))
         rc, out, err = self._run(cmd)
         if rc != 0:
-            warnings.warn(f"files_search failed: {err.strip() or out.strip()}")
+            self.last_files_error = (err.strip() or out.strip()) or "files_search failed"
+            warnings.warn(f"files_search failed: {self.last_files_error}")
             return []
+        self.last_files_error = None
         result = self._parse_json(out)
         return result if isinstance(result, list) else []
+
+    def files_get(self, file_id: str) -> dict[str, Any]:
+        """One file's metadata (WP33 read). {} on failure, with the
+        reason kept on last_files_error (SCOPE_NOT_GRANTED included)."""
+        cmd = self._build_cmd("drive", "get", file_id)
+        rc, out, err = self._run(cmd)
+        if rc != 0:
+            self.last_files_error = (err.strip() or out.strip()) or "files_get failed"
+            warnings.warn(f"files_get failed: {self.last_files_error}")
+            return {}
+        self.last_files_error = None
+        result = self._parse_json(out)
+        return result[0] if result and isinstance(result[0], dict) else {}
+
+    def sheets_read(self, spreadsheet_id: str, cell_range: str | None = None) -> dict[str, Any]:
+        """Read a spreadsheet's values (WP33 read).
+
+        Unlike the list reads this RAISES on failure: a caller asking for
+        one named sheet needs the real reason (notably SCOPE_NOT_GRANTED)
+        rather than a silent empty grid.
+        """
+        cmd = self._build_cmd("sheets", "get", spreadsheet_id)
+        if cell_range:
+            cmd.extend(["--range", cell_range])
+        rc, out, err = self._run(cmd)
+        if rc != 0:
+            raise RuntimeError(err.strip() or out.strip() or "sheets_read failed")
+        result = self._parse_json(out)
+        return result[0] if result and isinstance(result[0], dict) else {}
+
+    def docs_read(self, document_id: str) -> dict[str, Any]:
+        """Read a document's text (WP33 read). Raises on failure, like
+        sheets_read — the reason (notably SCOPE_NOT_GRANTED) matters."""
+        cmd = self._build_cmd("docs", "get", document_id)
+        rc, out, err = self._run(cmd)
+        if rc != 0:
+            raise RuntimeError(err.strip() or out.strip() or "docs_read failed")
+        result = self._parse_json(out)
+        return result[0] if result and isinstance(result[0], dict) else {}
 
     def mail_list_tags(self) -> list[dict[str, Any]]:
         """List all Gmail labels (tags). Read-only — no mutation."""
@@ -590,6 +644,44 @@ class GoogleWorkspaceClient(WorkspaceClient):
     @guarded("drive.upload", target_arg="file_path", audit_provider="google_api")
     def files_upload(self, file_path: str, parent_id: str | None = None) -> dict[str, Any]:
         cmd = self._build_cmd("drive", "upload", file_path)
+        if parent_id:
+            cmd.extend(["--parent", parent_id])
+        rc, out, err = self._run(cmd)
+        if rc != 0:
+            raise RuntimeError(err.strip() or out.strip())
+        try:
+            return json.loads(out) if out else {}
+        except json.JSONDecodeError:
+            return {"raw": out.strip()}
+
+    @guarded("sheets.append", target_arg="spreadsheet_id", audit_provider="google_api")
+    def sheets_append_row(self, spreadsheet_id: str, values: list[Any],
+                          cell_range: str | None = None) -> dict[str, Any]:
+        """Append ONE row (WP33 queued write, action ``sheets.append``).
+
+        Runs only as the guarded execution of an approved queue item —
+        the approval gateway sets the env flags @guarded checks.
+        """
+        cmd = self._build_cmd(
+            "sheets", "append", spreadsheet_id,
+            "--values", json.dumps([list(values)]),
+        )
+        if cell_range:
+            cmd.extend(["--range", cell_range])
+        rc, out, err = self._run(cmd)
+        if rc != 0:
+            raise RuntimeError(err.strip() or out.strip())
+        try:
+            return json.loads(out) if out else {}
+        except json.JSONDecodeError:
+            return {"raw": out.strip()}
+
+    @guarded("docs.create", target_arg="title", audit_provider="google_api")
+    def docs_create(self, title: str, body: str, parent_id: str | None = None) -> dict[str, Any]:
+        """Create a Google Doc from approved content (WP33 queued write,
+        action ``docs.create``). The CLI performs it through the Drive
+        upload-convert path — one write path for file creation."""
+        cmd = self._build_cmd("docs", "create", "--title", title, "--body", body)
         if parent_id:
             cmd.extend(["--parent", parent_id])
         rc, out, err = self._run(cmd)
@@ -876,6 +968,17 @@ class GoogleWorkspaceClient(WorkspaceClient):
         rc, out, err = self._run(cmd)
         if rc != 0:
             warnings.warn(f"contacts_list failed: {err.strip() or out.strip()}")
+            return []
+        result = self._parse_json(out)
+        return result if isinstance(result, list) else []
+
+    def contacts_search(self, query: str, max_results: int = 25) -> list[dict[str, Any]]:
+        """Search contacts by text (WP33 read). CLI route only — the
+        People search endpoint needs no service account."""
+        cmd = self._build_cmd("contacts", "search", query, "--max", str(max_results))
+        rc, out, err = self._run(cmd)
+        if rc != 0:
+            warnings.warn(f"contacts_search failed: {err.strip() or out.strip()}")
             return []
         result = self._parse_json(out)
         return result if isinstance(result, list) else []

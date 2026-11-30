@@ -415,7 +415,10 @@ class SampleGoogleWorkspaceClient(WorkspaceClient):
     # ── Files / contacts ───────────────────────────────────────────────
 
     def files_search(self, query: str, max_results: int = 10) -> list[dict[str, Any]]:
-        needle = str(query or "").replace("name contains", "").strip().strip("'\"").lower()
+        # Only a `name contains 'x'` query filters; anything else (e.g.
+        # the brief's "trashed = false" recency query) matches all seeds.
+        raw = str(query or "")
+        needle = raw.replace("name contains", "").strip().strip("'\"").lower() if "name contains" in raw else ""
         hits = [dict(f) for f in self._files if not needle or needle in f["name"].lower()]
         return hits[:max_results]
 
@@ -425,5 +428,21 @@ class SampleGoogleWorkspaceClient(WorkspaceClient):
         self._files.append(record)
         return dict(record)
 
+    def files_get(self, file_id: str) -> dict[str, Any]:
+        for f in self._files:
+            if f.get("id") == file_id:
+                return dict(f)
+        return {}
+
     def contacts_list(self, max_results: int = 50) -> list[dict[str, Any]]:
         return [dict(c) for c in self._contacts[:max_results]]
+
+    def contacts_search(self, query: str, max_results: int = 25) -> list[dict[str, Any]]:
+        needle = str(query or "").lower()
+        hits = [
+            dict(c) for c in self._contacts
+            if not needle
+            or needle in str(c.get("name", "")).lower()
+            or any(needle in e.lower() for e in c.get("emails") or [])
+        ]
+        return hits[:max_results]

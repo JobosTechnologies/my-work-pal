@@ -54,6 +54,10 @@ WRITE_ACTIONS: frozenset[str] = frozenset({
     "contacts.create",
     "contacts.update",
     "contacts.delete",
+    # WP33 writes (google_api provider; see SAFE_WRITE_ACTIONS for why
+    # they are approval-gated, not destructive-gated).
+    "sheets.append",
+    "docs.create",
     "mail.archive",      # m365 move -> Archive (reversible)
     "mail.unarchive",    # m365 move -> Inbox
     "mail.trash",        # m365 move -> Deleted Items (30-day recoverable)
@@ -92,6 +96,11 @@ READ_ACTIONS: frozenset[str] = frozenset({
     "files.list",
     "files.read",
     "contacts.list",
+    # WP33 reads.
+    "files.get",
+    "contacts.search",
+    "sheets.read",
+    "docs.read",
     # NOTE: "unknown" is intentionally NOT in READ_ACTIONS. Unknown action
     # IDs must be denied by default-deny, not allowed as reads. Event
     # classification's "unknown" category is separate from executable
@@ -145,6 +154,12 @@ SAFE_WRITE_ACTIONS: frozenset[str] = frozenset({
     "gmail.label",
     "gmail.create_label",
     "contacts.create",   # creates a new contact, destroys nothing
+    # WP33 writes: both create NEW content in the owner's own workspace
+    # (an appended row; a new document) and destroy nothing — undo is
+    # delete-the-row / trash-the-doc by hand. Same class as drive.upload
+    # and contacts.create, so they gate on the approval alone.
+    "sheets.append",
+    "docs.create",
     # contacts.update deliberately NOT here: a supplied field REPLACES the
     # existing value with no prior-value record to reverse from. It sits in
     # DESTRUCTIVE_ACTIONS, so AUTO_APPROVE alone cannot run it — it needs the

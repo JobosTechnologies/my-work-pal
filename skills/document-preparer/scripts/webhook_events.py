@@ -59,6 +59,10 @@ ACTION_APPROVAL_CLI = {
     "drive.trash": "delete_actions.py",
     "drive.upload": "drive_file.py",
     "drive.download": "drive_file.py",
+    # WP33 queued writes are prepared by sheets_docs_actions.py and
+    # executed through this module's generic execute path.
+    "sheets.append": "sheets_docs_actions.py",
+    "docs.create": "sheets_docs_actions.py",
 }
 
 
@@ -363,6 +367,20 @@ def cmd_execute(args: argparse.Namespace) -> int:
             )
         if action_type == "contacts.delete":
             return client.contacts_delete(person_id=payload.get("person_id") or action.get("target", ""))
+        # WP33 queued writes — guarded provider methods; the approval
+        # gateway (run_approved) is the only way they ever run.
+        if action_type == "sheets.append":
+            return client.sheets_append_row(
+                spreadsheet_id=payload.get("spreadsheet_id") or action.get("target", ""),
+                values=list(payload.get("values") or []),
+                cell_range=payload.get("range") or None,
+            )
+        if action_type == "docs.create":
+            return client.docs_create(
+                title=payload.get("title") or action.get("target", ""),
+                body=payload.get("body", ""),
+                parent_id=payload.get("parent_id") or None,
+            )
         raise NotAttempted(f"Unknown action type: {action_type}")
 
     out = run_approved(cfg, action, get_workspace_client(cfg), dispatch, accept_non_dict=True)

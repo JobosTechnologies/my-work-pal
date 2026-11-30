@@ -65,6 +65,15 @@ CAPABILITIES: dict[str, dict[str, bool]] = {
         "contacts.create": True,
         "contacts.update": True,
         "contacts.delete": True,
+        # WP33 — Drive metadata + Contacts search reads, Sheets, Docs.
+        # The queued writes are the action types themselves
+        # ("sheets.append", "docs.create"); the reads use read-shaped keys.
+        "files.get": True,
+        "contacts.search": True,
+        "sheets.read": True,
+        "sheets.append": True,
+        "docs.read": True,
+        "docs.create": True,
     },
     # WP5 sample provider — providers.sample_google_workspace. Seeded data,
     # no credentials, no network; mirrors the google_api surface the brief
@@ -93,6 +102,14 @@ CAPABILITIES: dict[str, dict[str, bool]] = {
         "contacts.create": False,
         "contacts.update": False,
         "contacts.delete": False,
+        # WP33 — the sample seeds files/contacts, so those two reads work;
+        # it has no Sheets/Docs data, so those stay off.
+        "files.get": True,
+        "contacts.search": True,
+        "sheets.read": False,
+        "sheets.append": False,
+        "docs.read": False,
+        "docs.create": False,
     },
     # Microsoft 365 (Graph) provider — providers.m365_graph.M365GraphClient.
     # Every neutral action below is implemented over Microsoft Graph REST v1.0.
@@ -136,6 +153,14 @@ CAPABILITIES: dict[str, dict[str, bool]] = {
         "contacts.create": False,
         "contacts.update": False,
         "contacts.delete": False,
+        # WP33 — Sheets/Docs ride the Google path; the Graph equivalents
+        # are not wired (they belong to the hub/Outlook pass later).
+        "files.get": False,
+        "contacts.search": False,
+        "sheets.read": False,
+        "sheets.append": False,
+        "docs.read": False,
+        "docs.create": False,
     },
     # Claude-native agent provider — actions are performed by the agent/tools,
     # not by script-callable provider methods, so every script-callable action
@@ -164,6 +189,12 @@ CAPABILITIES: dict[str, dict[str, bool]] = {
         "contacts.create": False,
         "contacts.update": False,
         "contacts.delete": False,
+        "files.get": False,
+        "contacts.search": False,
+        "sheets.read": False,
+        "sheets.append": False,
+        "docs.read": False,
+        "docs.create": False,
     },
 }
 
@@ -220,6 +251,13 @@ PROVIDER_RECOMMENDATIONS: dict[str, str] = {
     "contacts.create": "google_api",
     "contacts.update": "google_api",
     "contacts.delete": "google_api",
+    # WP33
+    "files.get": "google_api",
+    "contacts.search": "google_api",
+    "sheets.read": "google_api",
+    "sheets.append": "google_api",
+    "docs.read": "google_api",
+    "docs.create": "google_api",
 }
 
 
