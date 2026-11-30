@@ -384,6 +384,25 @@ class VoiceBridge:
         action_type = str(action.get("type") or action.get("action_type") or "")
         return get_action_risk(action_type)
 
+    def make_pin_gate(self, stored_hash: str | None) -> Any:
+        """A PIN gate wired to this workspace (WP22).
+
+        The audit road is the bridge's own, as before. On a real
+        workspace the gate also gets the workspace's attempt store
+        (``pin_attempts.json`` beside ``state.db``: counts only, never
+        digits), so failed attempts and holds persist across calls.
+        On the throwaway sample workspace the gate stays in-memory,
+        like everything else there.
+        """
+        from .pin_gate import JsonFilePinAttemptStore, PinGate
+
+        store = (
+            JsonFilePinAttemptStore(self._root / "pin_attempts.json")
+            if self._real
+            else None
+        )
+        return PinGate(stored_hash, audit=self.note_pin_audit, store=store)
+
     def note_pin_audit(self, action_id: str, status: str, detail: str = "") -> None:
         """Append one PIN-gate record to the foundation audit log.
 

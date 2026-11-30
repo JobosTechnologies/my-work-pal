@@ -31,9 +31,13 @@ good behaviour:
 * A critical item (foundation risk ``high``) with an owner PIN set adds
   the PIN step on the same road (WP19, pin_gate.py): the clear yes opens
   the step, and the gateway is handed the decision only after the hook
-  verifies the owner's spoken PIN. Three failed attempts hold the
-  approval, audit-logged; no PIN configured means the yes proceeds with
-  the gap on the audit record. The LLM's part is only to ask for the
+  verifies the owner's PIN — spoken, or typed on the phone keypad
+  (WP22: DTMF digits never become speech or transcript). Failed
+  attempts persist across calls (WP22): an item whose attempts were
+  exhausted on an earlier call is locked, its PIN step does not open,
+  and the hold clears only when the owner handles the item in the
+  queue. No PIN configured means the yes proceeds with the gap on the
+  audit record. The LLM's part is only to ask for the
   PIN and wait — verification is worker code, like the yes itself.
 * The system prompt carries the conduct (confirm the owner before sharing
   anything, read back recipient + subject before any send, a clear yes or
@@ -80,7 +84,8 @@ else, it is not a yes: ask again, simply. If they say no, leave the item \
 waiting and move on.
 - Some items are critical (sending an email is one). For those, a clear \
 yes may not be the last step: if the owner has set a call PIN, ask them \
-to say their PIN digits after the yes, and wait for them to say it. The \
+for their PIN after the yes — they can say the digits or type them on \
+the phone keypad — and wait for it. The \
 PIN is checked outside your tools, and until it checks out the action \
 is not approved and the execute tool will refuse. Do not argue with a \
 refusal and do not retry blindly: ask for the PIN, or ask again.
@@ -216,6 +221,17 @@ class FreeCallState:
         gate = self._pin_gate
         if gate is not None and is_critical_risk(self._bridge.risk_level(action_id)):
             if gate.configured:
+                if gate.is_locked(action_id):
+                    # Held since an earlier call (WP22): the PIN step
+                    # does not open until the owner clears the hold by
+                    # handling the item in the queue. If they already
+                    # have, the hold clears and the ground has moved —
+                    # the gateway will refuse a stale approval anyway.
+                    if self._bridge.action_state(action_id) != "requested":
+                        gate.clear(action_id)
+                    else:
+                        gate.record_hold(action_id)
+                    return None
                 gate.begin(action_id)
                 self._pin_pending_id = action_id
                 return None
@@ -240,7 +256,25 @@ class FreeCallState:
             self.pending_readback_id = None
             self._readback_delivered = False
             return None
-        check = gate.check(action_id, text)
+        return self._judge_pin(action_id, gate.check(action_id, text))
+
+    def note_pin_entry(self, digits: str) -> str | None:
+        """Judge a keypad-entered PIN while the PIN step is open (WP22).
+
+        The worker feeds this from the room's DTMF events. The digits
+        are judged exactly like a spoken PIN, but they never pass
+        through speech: no transcript holds them, and the gate records
+        counts only. Returns the approved action id, like the spoken
+        path, or None.
+        """
+        action_id = self._pin_pending_id
+        gate = self._pin_gate
+        if action_id is None or gate is None:
+            return None
+        return self._judge_pin(action_id, gate.check_digits(action_id, digits))
+
+    def _judge_pin(self, action_id: str, check: Any) -> str | None:
+        """The shared tail of the spoken and keypad PIN paths."""
         if check.verified:
             self._pin_pending_id = None
             return self._confirm(action_id)
@@ -297,6 +331,22 @@ class FreeCallState:
         preview = self._preview(action_id)
         if preview is None:
             return f"No waiting action with id {action_id}."
+        gate = self._pin_gate
+        if (
+            gate is not None
+            and gate.is_locked(action_id)
+            and self._bridge.action_state(action_id) == "requested"
+        ):
+            # Held since an earlier call (WP22): there is no read-back
+            # to give, because this call cannot approve the item. Say
+            # so plainly instead of walking the owner into a dead PIN
+            # step.
+            return (
+                f"Action {action_id} is held from failed PIN attempts "
+                "on an earlier call. It cannot be approved on a call "
+                "until the owner clears the hold in the app. It is "
+                "still waiting, unsent."
+            )
         self._register_readback(action_id)
         return (
             "Read this back to the owner and ask for a clear yes:\n"

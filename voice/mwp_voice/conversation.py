@@ -247,7 +247,7 @@ class ConversationEngine:
         if self.state == "await_decision":
             return self._emit(self._handle_decision(text, result))
         if self.state == "await_pin":
-            return self._emit(self._handle_pin(text, result))
+            return self._emit(self._pin_turn(text, result))
         if (
             self.state == "done"
             and self._last_executed is not None
@@ -271,6 +271,20 @@ class ConversationEngine:
             self._end(result)
             return self._emit(result)
         return self._emit(self._handle_unknown(result))
+
+    def hear_pin(self, digits: str) -> TurnResult:
+        """Process a keypad-entered PIN (WP22): digits, never speech.
+
+        The worker feeds this from the room's DTMF events while the PIN
+        step is open. The digits are judged exactly like a spoken PIN,
+        but they are never written into the transcript — the record
+        shows only that a keypad entry happened. Outside the PIN step
+        this is a no-op: stray keypad presses decide nothing.
+        """
+        if self._ended or self.state != "await_pin" or self._pin_action_id is None:
+            return TurnResult()
+        self.transcript.append(("owner", "(PIN entered on the keypad)"))
+        return self._emit(self._pin_turn(digits, TurnResult(), keypad=True))
 
     def on_approved(self, action_id: str) -> TurnResult:
         """The driver calls this with the gateway's approved action id.
@@ -398,6 +412,35 @@ class ConversationEngine:
             self._unknown_streak = 0
             if self._pin_gate is not None and is_critical_risk(item.risk_level):
                 if self._pin_gate.configured:
+                    if self._pin_gate.is_locked(item.action_id):
+                        # Held since an earlier call (WP22): the PIN
+                        # step does not open until the owner clears the
+                        # hold by handling the item in the queue.
+                        if self._bridge.action_state(item.action_id) != "requested":
+                            # It was handled: the hold clears, and the
+                            # ground has moved — say so and move on.
+                            self._pin_gate.clear(item.action_id)
+                            result.say = [
+                                "That one is no longer waiting, so there "
+                                "is nothing to approve."
+                            ]
+                            result.say.extend(self._advance_lines())
+                            return result
+                        self._pin_gate.record_hold(item.action_id)
+                        result.say = [
+                            "That one is held from PIN attempts on an "
+                            "earlier call, so I cannot take its PIN today. "
+                            "It stays in your queue, unsent. You can clear "
+                            "the hold in the app."
+                        ]
+                        result.events.append(
+                            Event(
+                                "held_open",
+                                {"action_id": item.action_id, "reason": "pin_hold_locked"},
+                            )
+                        )
+                        result.say.extend(self._advance_lines())
+                        return result
                     # Critical, and the owner set a PIN: the yes opens
                     # the PIN step; the decision event waits for it.
                     self._pin_gate.begin(item.action_id)
@@ -406,7 +449,7 @@ class ConversationEngine:
                     result.say = [
                         "Thank you. This one reaches outside the business, "
                         "so I need your PIN before it goes out. "
-                        "Please say your PIN digits."
+                        "Please say your PIN digits, or type them on your keypad."
                     ]
                     result.events.append(
                         Event("pin_requested", {"action_id": item.action_id})
@@ -481,7 +524,7 @@ class ConversationEngine:
         result.events.append(Event("decision_made", data))
         return result
 
-    def _handle_pin(self, text: str, result: TurnResult) -> TurnResult:
+    def _pin_turn(self, text: str, result: TurnResult, *, keypad: bool = False) -> TurnResult:
         """The PIN step for a critical item whose owner already said yes.
 
         The yes is on the record; what is decided here is only whether
@@ -517,7 +560,7 @@ class ConversationEngine:
             )
             result.say.extend(self._advance_lines())
             return result
-        check = gate.check(item.action_id, text)
+        check = gate.check_digits(item.action_id, text) if keypad else gate.check(item.action_id, text)
         if check.verified:
             self._pin_action_id = None
             self.state = "await_decision"

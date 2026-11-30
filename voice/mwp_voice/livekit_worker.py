@@ -77,7 +77,7 @@ from typing import Any
 from .conversation import ConversationEngine
 from .foundation_bridge import VoiceBridge
 from .free_conversation import FreeCallState, build_instructions
-from .pin_gate import PinGate
+from .pin_gate import DtmfPinBuffer
 from .voice_config import (
     OUTBOUND_TRUNK_NAME,
     OutboundConfig,
@@ -347,10 +347,12 @@ async def _entrypoint(ctx: Any) -> None:
     business_name = os.environ.get("MWP_BUSINESS_NAME", "Sample Co")
     owner_name = os.environ.get("MWP_OWNER_NAME", "the owner")
     # The PIN gate for critical approvals (WP19): built here, on the
-    # worker's human-channel side, with the bridge as its audit road.
+    # worker's human-channel side, through the bridge — which wires its
+    # audit road and, on a real workspace, the persistent attempt store,
+    # so failed PIN attempts and holds survive across calls (WP22).
     # With no MWP_OWNER_PIN_HASH configured it is the not-configured
     # gate: approvals proceed on a clear yes, with the gap audit-logged.
-    pin_gate = PinGate(resolve_owner_pin_hash(), audit=bridge.note_pin_audit)
+    pin_gate = bridge.make_pin_gate(resolve_owner_pin_hash())
     session_kwargs: dict[str, Any] = {}
     # Turn timing (WP19): how long the session waits before answering,
     # and how quickly it yields when the owner speaks. The framework
@@ -423,6 +425,58 @@ async def _entrypoint(ctx: Any) -> None:
             )
 
     session.on("conversation_item_added", _on_conversation_item)
+
+    # Keypad PIN entry (WP22): on SIP calls the room emits
+    # sip_dtmf_received with each keypad digit. Digits are collected
+    # only while a PIN step is open, submitted on '#', and judged by
+    # the gate through the conversation layer's keypad path — they
+    # never become speech, never enter a transcript, and are never
+    # logged. On non-SIP calls the event simply never fires.
+    dtmf_buffer = DtmfPinBuffer()
+
+    async def _speak_engine_result(result: Any) -> None:
+        """Speak a scripted-engine result produced off the llm_node path.
+
+        Mirrors the agent's llm_node gateway handling: a completed
+        clear-yes decision is handed to the gateway here, on the
+        worker's human-channel side, and the outcome is spoken.
+        """
+        lines = list(result.say)
+        for event in result.events:
+            if event.kind == "decision_made" and event.data.get("decision") == "clear_yes":
+                try:
+                    approved = bridge.gateway.confirm(
+                        event.data["action_id"],
+                        "clear_yes",
+                        event.data.get("approver", delivery_sink.owner_name),
+                    )
+                except Exception:
+                    lines.append("That approval did not go through, so nothing was sent.")
+                    continue
+                lines.extend(delivery_sink.on_approved(approved["id"]).say)
+        for line in lines:
+            await session.say(line, allow_interruptions=True)
+
+    def _on_dtmf(dtmf: Any) -> None:
+        digit = getattr(dtmf, "digit", "") or ""
+        if not digit or delivery_sink is None:
+            return
+        if isinstance(delivery_sink, FreeCallState):
+            if delivery_sink.pin_pending_id is None:
+                return
+            submitted = dtmf_buffer.feed(digit)
+            if submitted is not None:
+                delivery_sink.note_pin_entry(submitted)
+        else:
+            if getattr(delivery_sink, "state", "") != "await_pin":
+                return
+            submitted = dtmf_buffer.feed(digit)
+            if submitted is not None:
+                asyncio.ensure_future(
+                    _speak_engine_result(delivery_sink.hear_pin(submitted))
+                )
+
+    ctx.room.on("sip_dtmf_received", _on_dtmf)
     await session.start(agent, room=ctx.room)
 
 
