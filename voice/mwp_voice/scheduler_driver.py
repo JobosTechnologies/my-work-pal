@@ -58,6 +58,13 @@ Safety, in the order it is checked:
   tick error, logs it, and continues; the worker starts the driver on
   its own thread with its own event loop, and a failure to start is
   logged while the worker carries on inbound-only.
+
+WP23 makes the driver plural: with a business registry configured
+(business_registry.py), build_drivers_from_registry builds one driver
+per business — that business's planner, call log (inside its own
+workspace), owner phone and caller ID — and start_drivers_in_background
+runs them side by side. Single-business mode is unchanged: the
+environment's one owner phone, the environment's caller ID.
 """
 from __future__ import annotations
 
@@ -113,11 +120,21 @@ class SchedulerDriver:
         dial: DialCallable | None = None,
         outbound_config: OutboundConfig | None = None,
         tick_seconds: float = 60.0,
+        caller_id: str | None = None,
+        business_id: str | None = None,
     ) -> None:
         self.planner = planner
         self.owner_phone = owner_phone
         self.bridge = bridge
         self.tick_seconds = tick_seconds
+        # WP23: in registry mode a driver serves ONE business, and its
+        # calls present that business's own number as caller ID and
+        # carry its business id in the dispatch metadata, so the worker
+        # that answers the call opens the same business's workspace.
+        # Both stay None in single-business mode, where the dial is
+        # invoked exactly as WP21 invoked it.
+        self.caller_id = caller_id
+        self.business_id = business_id
         self._item_pending_fn = item_pending_fn
         self._outbound_config = (
             resolve_outbound_config() if outbound_config is None else outbound_config
@@ -147,13 +164,27 @@ class SchedulerDriver:
 
     async def _dial_number(self, reason: str) -> dict[str, str]:
         if self._dial is not None:
+            if self.caller_id or self.business_id:
+                # Registry mode (WP23): a custom dial used here must
+                # accept the business's caller ID and id alongside the
+                # destination, the way place_outbound_call_async does.
+                return await self._dial(
+                    self.owner_phone,
+                    reason=reason,
+                    caller_id=self.caller_id,
+                    business_id=self.business_id,
+                )
             return await self._dial(self.owner_phone, reason=reason)
         # Lazy import: livekit_worker imports this module from main(),
         # and this module must stay importable without livekit present.
         from .livekit_worker import place_outbound_call_async
 
         return await place_outbound_call_async(
-            self.owner_phone, reason=reason, config=self._outbound_config
+            self.owner_phone,
+            reason=reason,
+            config=self._outbound_config,
+            caller_id=self.caller_id,
+            business_id=self.business_id,
         )
 
     def _item_pending(self, item_id: str) -> bool | None:
@@ -471,3 +502,109 @@ def start_driver_in_background(
     except Exception:
         logger.exception("scheduler driver failed to start; worker continues without it")
         return None
+
+
+# -- one driver per business (WP23) ----------------------------------------------
+# In registry mode there is no single owner phone to serve: each
+# business in the registry gets its own driver, built over that
+# business's workspace, ringing that business's owner from that
+# business's own number. The planner, the call log and the bridge are
+# all per business — one business's morning brief, follow-ups and caps
+# can never touch another's, because they share nothing but the tick.
+
+
+def build_drivers_from_registry(
+    registry: Any,
+    *,
+    bridge_for: Callable[[Any], Any] | None = None,
+    dial: DialCallable | None = None,
+    outbound_config: OutboundConfig | None = None,
+    env: Mapping[str, str] | None = None,
+) -> list[SchedulerDriver]:
+    """One driver per registered business, or [] when drivers are off.
+
+    The guards mirror build_driver_from_env: the driver switch off, or
+    outbound unprovisioned, means no drivers at all — a normal state,
+    reported by the empty list, never an error. ``bridge_for`` resolves
+    a business record to its workspace bridge (the worker passes its
+    per-business bridge cache); without it, drivers still place morning
+    and urgent calls but skip queue-driven calls, exactly as a
+    bridgeless single-business driver does.
+    """
+    env = os.environ if env is None else env
+    driver_settings = resolve_driver_settings(env)
+    if not driver_settings.enabled:
+        return []
+    outbound = (
+        resolve_outbound_config(env) if outbound_config is None else outbound_config
+    )
+    if not outbound.provisioned:
+        return []
+    drivers: list[SchedulerDriver] = []
+    for record in registry.all():
+        if not record.owner_phone:
+            continue  # a business with no owner phone has nobody to ring
+        settings = CallSettings(
+            owner_name=record.owner_name or "the owner",
+            business_name=record.business_name,
+            assistant_name=record.assistant_name or "Pal",
+            timezone=record.timezone or "America/New_York",
+        )
+        # The call log lives in the business's own workspace: one
+        # business's calling history is that business's data.
+        call_log = CallLog(Path(record.workspace_root) / "call-log.jsonl")
+        planner = OutboundPlanner(settings, call_log)
+        drivers.append(
+            SchedulerDriver(
+                planner,
+                owner_phone=record.owner_phone,
+                bridge=bridge_for(record) if bridge_for is not None else None,
+                dial=dial,
+                outbound_config=outbound,
+                tick_seconds=driver_settings.tick_seconds,
+                caller_id=record.effective_caller_id or None,
+                business_id=record.business_id,
+            )
+        )
+    return drivers
+
+
+def start_drivers_in_background(
+    *,
+    registry: Any,
+    bridge_for: Callable[[Any], Any] | None = None,
+    env: Mapping[str, str] | None = None,
+) -> list[threading.Thread]:
+    """Start every business's driver, each on its own thread and loop.
+
+    Same safety shape as start_driver_in_background, per business: a
+    driver that fails to build or start is logged and skipped while
+    the others — and the worker's live calls — carry on.
+    """
+    threads: list[threading.Thread] = []
+    try:
+        drivers = build_drivers_from_registry(
+            registry, bridge_for=bridge_for, env=env
+        )
+    except Exception:
+        logger.exception("scheduler drivers failed to build; worker continues without them")
+        return threads
+    for driver in drivers:
+
+        def _run(driver: SchedulerDriver = driver) -> None:
+            try:
+                asyncio.run(driver.run())
+            except Exception:
+                logger.exception(
+                    "scheduler driver for business %s stopped unexpectedly",
+                    driver.business_id,
+                )
+
+        thread = threading.Thread(
+            target=_run,
+            name=f"mwp-scheduler-driver-{driver.business_id}",
+            daemon=True,
+        )
+        thread.start()
+        threads.append(thread)
+    return threads
