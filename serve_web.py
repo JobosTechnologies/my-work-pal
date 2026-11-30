@@ -1,26 +1,179 @@
 #!/usr/bin/env python3
-"""Serve My Work Pal as a static site: landing page plus the app.
+"""Serve My Work Pal: landing page, the app, and accounts (WP28).
 
 Stdlib only. The landing page (ui/landing) is served at the root and
-routes in the browser by hash (#/signup, #/welcome/1, ...), so the
-server only ever serves files: index.html at the root and the
-sample-brief audio under assets/. Paths under /app/ serve the app
-(ui/app), with /app and /app/ both serving its index.html.
+routes in the browser by hash (#/signup, #/welcome/1, ...). Paths under
+/app/ serve the app (ui/app), with /app and /app/ both serving its
+index.html.
+
+On top of the static files, the WP28 backend (web_auth.py) answers a
+handful of routes before the file server sees them:
+
+    GET  /auth/google/start, /auth/microsoft/start   begin OAuth sign-in
+    GET  /auth/google/callback, /auth/microsoft/callback
+    GET  /api/me                                     session as JSON
+    POST /auth/logout                                clear the cookie
+
+Everything else is served exactly as before. See docs/WEB_ACCOUNTS.md
+for the environment the auth routes need.
 """
 from __future__ import annotations
 
+import json
 import os
+import urllib.parse
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+from web_auth import (
+    SESSION_COOKIE,
+    SESSION_TTL_SECONDS,
+    AuthError,
+    AuthService,
+    NotConfigured,
+    WebAuthConfig,
+)
 
 BASE = Path(__file__).resolve().parent / "ui"
 LANDING_ROOT = BASE / "landing"
 APP_ROOT = BASE / "app"
 
+_AUTH_STARTS = {"/auth/google/start": "google", "/auth/microsoft/start": "microsoft"}
+_AUTH_CALLBACKS = {
+    "/auth/google/callback": "google",
+    "/auth/microsoft/callback": "microsoft",
+}
+
 
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(LANDING_ROOT), **kwargs)
+
+    # -- WP28 routes ----------------------------------------------------
+
+    @property
+    def _auth(self) -> AuthService:
+        return self.server.auth_service  # type: ignore[attr-defined]
+
+    def _send_json(self, status: int, payload: dict) -> None:
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_text(self, status: int, text: str) -> None:
+        body = text.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _redirect(self, location: str, extra_headers: list[tuple[str, str]] = ()) -> None:
+        self.send_response(302)
+        self.send_header("Location", location)
+        for name, value in extra_headers:
+            self.send_header(name, value)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _cookie_header(self, value: str, max_age: int) -> str:
+        parts = [
+            f"{SESSION_COOKIE}={value}",
+            "Path=/",
+            "HttpOnly",
+            "SameSite=Lax",
+            f"Max-Age={max_age}",
+        ]
+        if self._auth.config.public_base_url.startswith("https://"):
+            parts.append("Secure")
+        return "; ".join(parts)
+
+    def _session_cookie_value(self) -> str | None:
+        header = self.headers.get("Cookie") or ""
+        for part in header.split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == SESSION_COOKIE:
+                return value
+        return None
+
+    def _auth_start(self, provider: str) -> None:
+        try:
+            url = self._auth.authorize_url(provider)
+        except NotConfigured as exc:
+            self._send_text(503, str(exc))
+            return
+        self._redirect(url)
+
+    def _auth_callback(self, provider: str, query: dict) -> None:
+        code = (query.get("code") or [""])[0]
+        state = (query.get("state") or [None])[0]
+        try:
+            owner = self._auth.handle_callback(provider, code, state)
+        except NotConfigured as exc:
+            self._send_text(503, str(exc))
+            return
+        except AuthError as exc:
+            self._send_text(400, f"Sign-in did not complete: {exc}")
+            return
+        cookie = self._cookie_header(
+            self._auth.session_value_for(owner["id"]), SESSION_TTL_SECONDS
+        )
+        self._redirect("/app/", [("Set-Cookie", cookie)])
+
+    def _api_me(self) -> None:
+        found = self._auth.owner_for_session(self._session_cookie_value())
+        if found is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        owner, business = found
+        self._send_json(
+            200,
+            {
+                "email": owner["email"],
+                "name": owner["name"],
+                "provider": owner["provider"],
+                "business_id": business["business_id"],
+                "business_name": business["business_name"],
+                "plan": business.get("plan", "free"),
+            },
+        )
+
+    def _logout(self) -> None:
+        body = b'{"ok": true}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Set-Cookie", self._cookie_header("", 0))
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    # -- HTTP verbs -------------------------------------------------------
+
+    def do_GET(self):
+        parts = urllib.parse.urlsplit(self.path)
+        if parts.path in _AUTH_STARTS:
+            self._auth_start(_AUTH_STARTS[parts.path])
+            return
+        if parts.path in _AUTH_CALLBACKS:
+            query = urllib.parse.parse_qs(parts.query)
+            self._auth_callback(_AUTH_CALLBACKS[parts.path], query)
+            return
+        if parts.path == "/api/me":
+            self._api_me()
+            return
+        super().do_GET()
+
+    def do_POST(self):
+        parts = urllib.parse.urlsplit(self.path)
+        if parts.path == "/auth/logout":
+            self._logout()
+            return
+        self._send_json(404, {"error": "not found"})
+
+    # -- static files (unchanged behavior) --------------------------------
 
     def send_head(self):
         # Route /app and /app/... to the app tree, everything else to
@@ -41,6 +194,12 @@ class Handler(SimpleHTTPRequestHandler):
             super().log_message(fmt, *args)
 
 
+def make_server(port: int, auth_service: AuthService | None = None) -> ThreadingHTTPServer:
+    server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    server.auth_service = auth_service or AuthService(WebAuthConfig.from_env())  # type: ignore[attr-defined]
+    return server
+
+
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", "8080"))
-    ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+    make_server(port).serve_forever()

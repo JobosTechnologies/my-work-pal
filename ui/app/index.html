@@ -5317,6 +5317,30 @@ Sample Co</div>
     });
   })();
 </script>
+<script>
+  // WP28: with a real account session, the account chip shows the
+  // signed-in owner instead of the pilot sample identity. /api/me is
+  // answered by the web backend (web_auth.py); a 401 or any failure
+  // leaves the pilot preview labeling exactly as it was.
+  (function(){
+    fetch('/api/me', { credentials: 'same-origin' }).then(function(r){
+      return r.ok ? r.json() : null;
+    }).then(function(me){
+      if (!me || !me.email) return;
+      var initials = (me.name || me.email).trim().split(/\s+/).map(function(w){ return w.charAt(0); }).slice(0, 2).join('').toUpperCase();
+      document.querySelectorAll('.account').forEach(function(btn){
+        var nameEl = btn.querySelector('.who b');
+        var subEl = btn.querySelector('.who span');
+        var avatar = btn.querySelector('.avatar');
+        if (nameEl) nameEl.textContent = me.name || me.email;
+        if (subEl) subEl.textContent = me.email;
+        if (avatar) avatar.textContent = initials;
+        btn.setAttribute('aria-label', (me.name || me.email) + ', ' + (me.business_name || 'My Work Pal') + ' \u2014 open settings');
+        btn.title = 'Signed in as ' + me.email;
+      });
+    }).catch(function(){});
+  })();
+</script>
 </body>
 
 </html>
