@@ -40,6 +40,13 @@ docs/wiring-audit-2026-11-30.md. It adds:
   business record. For an unmapped owner the record is the only
   store and the answer carries ``wired: false``. A mapped owner
   whose worker does not answer gets a 502 and nothing is mirrored.
+* ``GET /api/billing``, ``POST /api/billing/start-trial``,
+  ``POST /api/billing/portal`` and ``POST /api/billing/webhook``
+  (WP32) — Stripe billing, in web_billing.py. A paid plan starts
+  from Settings as a 14-day trial with the card taken at trial
+  start; the record's ``plan`` moves only on a signature-verified
+  webhook, never on the browser's return from Checkout. With no
+  Stripe key set, the surface answers 503 ``billing_not_configured``.
 
 Accounts live in a SQLite database (``MWP_ACCOUNTS_DB``): an ``owners``
 table keyed by (provider, provider_subject) and a ``businesses`` table
@@ -84,6 +91,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
+
+from web_billing import BillingError, BillingService
 
 # The registered apps (public identifiers, not secrets).
 GOOGLE_CLIENT_ID = "405208189499-3q9gbpc4idggq2eq8bmupncvkk3hk6md.apps.googleusercontent.com"
@@ -157,6 +166,14 @@ class WebAuthConfig:
     worker_api_base: str = ""
     worker_api_token: str = ""
     pilot_business_name: str = ""
+    # WP32: Stripe billing (web_billing.py). The secret key and the
+    # webhook secret are secrets, env only, never in code; the price
+    # ids are identifiers Stripe issues per product, also env so a
+    # test-mode and a live-mode deployment never share a record.
+    stripe_secret_key: str = ""
+    stripe_webhook_secret: str = ""
+    stripe_price_workpal: str = ""
+    stripe_price_team: str = ""
 
     @classmethod
     def from_env(cls, env: dict | None = None) -> "WebAuthConfig":
@@ -178,6 +195,10 @@ class WebAuthConfig:
             worker_api_base=env.get("MWP_WORKER_API_BASE", "").rstrip("/"),
             worker_api_token=env.get("MWP_WORKER_API_TOKEN", ""),
             pilot_business_name=env.get("MWP_PILOT_BUSINESS_NAME", "").strip(),
+            stripe_secret_key=env.get("STRIPE_SECRET_KEY", ""),
+            stripe_webhook_secret=env.get("STRIPE_WEBHOOK_SECRET", ""),
+            stripe_price_workpal=env.get("STRIPE_PRICE_WORKPAL", ""),
+            stripe_price_team=env.get("STRIPE_PRICE_TEAM", ""),
         )
 
     def worker_mappings(self) -> list[WorkerApiMapping]:
@@ -407,6 +428,17 @@ def new_business_record(
         "followup_gap_hours": None,
         "followup_cap": None,
         "plan": "free",
+        # WP32: the Stripe billing state (web_billing.py). ``plan``
+        # above stays the app's source of truth and moves only on a
+        # verified webhook; this section carries Stripe's ids and
+        # the subscription's own state beside it.
+        "billing": {
+            "stripe_customer_id": None,
+            "stripe_subscription_id": None,
+            "billing_status": "none",
+            "trial_end": None,
+            "current_period_end": None,
+        },
     }
 
 
@@ -471,6 +503,35 @@ class AccountStore:
                 "SELECT record FROM businesses WHERE owner_id = ?", (owner_id,)
             ).fetchone()
         return json.loads(row["record"]) if row else None
+
+    def find_business_by_stripe_customer(
+        self, customer_id: str
+    ) -> tuple[str, dict] | None:
+        """(owner_id, record) whose billing names this Stripe customer.
+
+        The webhook's road back to a record (WP32): Stripe events
+        carry the customer id, not the owner. The store is small (one
+        row per owner), so a scan is the honest lookup; records
+        written before WP32 have no billing section and never match.
+        """
+        if not customer_id:
+            return None
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT owner_id, record FROM businesses"
+            ).fetchall()
+        for row in rows:
+            try:
+                record = json.loads(row["record"])
+            except ValueError:
+                continue
+            billing = record.get("billing")
+            if (
+                isinstance(billing, dict)
+                and billing.get("stripe_customer_id") == customer_id
+            ):
+                return row["owner_id"], record
+        return None
 
     def save_business(self, owner_id: str, business: dict) -> None:
         """Replace an owner's business record (the wizard's writes)."""
@@ -628,6 +689,7 @@ class AuthService:
         http_post: Callable[[str, dict], dict] | None = None,
         http_get: Callable[[str, str], dict] | None = None,
         worker_http: Callable[..., tuple[int, dict]] | None = None,
+        stripe_http: Callable[..., tuple[int, dict]] | None = None,
     ) -> None:
         self.config = config
         self.store = AccountStore(config.accounts_db)
@@ -635,6 +697,18 @@ class AuthService:
         self._http_post = http_post or http_post_form
         self._http_get = http_get or http_get_json
         self._worker_http = worker_http
+        # WP32: Stripe billing over the same store (web_billing.py).
+        self.billing = BillingService(
+            secret_key=config.stripe_secret_key,
+            webhook_secret=config.stripe_webhook_secret,
+            prices={
+                "workpal": config.stripe_price_workpal,
+                "team": config.stripe_price_team,
+            },
+            public_base_url=config.public_base_url,
+            store=self.store,
+            http=stripe_http,
+        )
         # Boot on a fresh volume must just work: create the roots.
         self.config.workspaces_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1035,6 +1109,39 @@ class AuthService:
             "reachable": True,
             "settings": result.get("settings", {}),
         }
+
+    # -- billing (WP32) ---------------------------------------------
+    #
+    # Stripe billing lives in web_billing.py's BillingService over
+    # this same store. The plan the app shows is the record's
+    # ``plan`` field, and it moves only when a signature-verified
+    # webhook says so — the browser's return from Checkout is never
+    # evidence of anything.
+
+    def billing_for(self, owner_id: str) -> tuple[int, dict]:
+        """(status, payload) for GET /api/billing."""
+        return 200, self.billing.summary(self._business_or_raise(owner_id))
+
+    def start_trial_for(
+        self, owner_id: str, payload: object
+    ) -> tuple[int, dict]:
+        """(status, payload) for POST /api/billing/start-trial.
+
+        Raises BillingError on a bad plan (the handler answers 400).
+        """
+        self._business_or_raise(owner_id)
+        return self.billing.start_trial(owner_id, payload)
+
+    def portal_for(self, owner_id: str) -> tuple[int, dict]:
+        """(status, payload) for POST /api/billing/portal."""
+        self._business_or_raise(owner_id)
+        return self.billing.portal(owner_id)
+
+    def handle_billing_webhook(
+        self, raw_body: bytes, signature_header: str | None
+    ) -> tuple[int, dict]:
+        """(status, payload) for POST /api/billing/webhook (no session)."""
+        return self.billing.handle_webhook(raw_body, signature_header)
 
 
 # ---------------------------------------------------------------------------

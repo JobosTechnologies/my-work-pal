@@ -1,0 +1,525 @@
+#!/usr/bin/env python3
+"""Stripe billing for the My Work Pal web service (WP32).
+
+Audit item 13, the last item on the wiring list: the plan an owner
+picked in the wizard (WP29) becomes a real subscription. The rules
+come from docs/decisions-2026-11-29.md and they are not negotiable:
+
+* "No card to start" stays the launch copy. Signing up and choosing
+  a plan in the wizard never touches Stripe.
+* A paid plan (WorkPal $79/mo, WorkPal Team $149/mo) starts with a
+  14-day trial, and the card goes on file when the trial starts —
+  not at signup. Starting the trial is a Settings action: it creates
+  a Stripe Checkout Session in subscription mode with
+  ``trial_period_days=14`` and payment collection on, so Stripe
+  takes the card up front and charges it when the trial ends.
+* The business record's ``plan`` field is the app's source of truth,
+  and it changes only from a verified Stripe webhook event (or the
+  subscription a ``checkout.session.completed`` event points at,
+  fetched back from Stripe) — never from the browser returning from
+  Checkout. A success URL is a browser claim; a signed webhook is
+  Stripe's word.
+* The WP22 safety gate stands: this code only ever runs on test-mode
+  keys supplied by the environment, and with no key set the billing
+  surface answers 503 ``billing_not_configured`` — never a fake
+  checkout, never a dead button presented as live.
+
+The record gains a ``billing`` section next to the top-level
+``plan``::
+
+    "billing": {
+        "stripe_customer_id": "cus_..." | None,
+        "stripe_subscription_id": "sub_..." | None,
+        "billing_status": "none" | "trialing" | "active"
+                          | "past_due" | "canceled",
+        "trial_end": ISO-8601 | None,
+        "current_period_end": ISO-8601 | None,
+    }
+
+Records written before WP32 have no section; every read merges the
+defaults above, so they behave as free/none until a webhook says
+otherwise.
+
+All Stripe traffic goes through one injectable seam
+(:func:`stripe_http`), the same pattern as the OAuth provider calls
+in web_auth.py, and the webhook signature check is implemented here
+(HMAC-SHA256 over ``<timestamp>.<raw body>``, five-minute tolerance)
+because the service is standard-library only — no Stripe SDK.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+from typing import Callable
+
+STRIPE_API_BASE = "https://api.stripe.com"
+TRIAL_PERIOD_DAYS = 14
+WEBHOOK_TOLERANCE_SECONDS = 300
+
+PAID_PLANS = ("workpal", "team")
+# A subscription in one of these states already exists: starting
+# another checkout would double-subscribe the owner.
+LIVE_BILLING_STATUSES = ("trialing", "active", "past_due")
+
+# Stripe subscription status -> the record's billing_status.
+_STATUS_MAP = {
+    "trialing": "trialing",
+    "active": "active",
+    "past_due": "past_due",
+    "unpaid": "past_due",
+    "paused": "past_due",
+    "canceled": "canceled",
+    "incomplete": "none",
+    "incomplete_expired": "none",
+}
+
+
+class BillingError(Exception):
+    """A billing request failed validation; nothing was stored."""
+
+
+class StripeUnreachable(Exception):
+    """Stripe did not answer (or answered nonsense)."""
+
+
+def default_billing() -> dict:
+    """The billing section of a business that has never paid."""
+    return {
+        "stripe_customer_id": None,
+        "stripe_subscription_id": None,
+        "billing_status": "none",
+        "trial_end": None,
+        "current_period_end": None,
+    }
+
+
+def billing_of(business: dict) -> dict:
+    """A record's billing section, defaults merged in."""
+    section = default_billing()
+    stored = business.get("billing")
+    if isinstance(stored, dict):
+        section.update({k: stored.get(k) for k in section})
+    return section
+
+
+# ---------------------------------------------------------------------------
+# The Stripe HTTP seam (the tests fake this)
+
+
+def stripe_http(
+    method: str, path: str, secret_key: str, form: dict | None
+) -> tuple[int, dict]:
+    """One call to the Stripe API. Returns (status, payload).
+
+    Stripe's API is form-encoded; ``form`` is a flat dict whose keys
+    already carry Stripe's bracket notation (``line_items[0][price]``).
+    A non-2xx status is still a *response* — Stripe's error payloads
+    are part of the contract and are returned, not raised. Only a
+    transport failure (or a body that is not a JSON object) raises
+    StripeUnreachable: the caller must never mistake silence for data.
+    """
+    url = f"{STRIPE_API_BASE}{path}"
+    data = None
+    if form:
+        encoded = urllib.parse.urlencode(form)
+        if method == "GET":
+            url = f"{url}?{encoded}"
+        else:
+            data = encoded.encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        method=method,
+        headers={
+            "Authorization": f"Bearer {secret_key}",
+            "Content-Type": "application/x-www-form-urlencoded",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            status, raw = resp.status, resp.read()
+    except urllib.error.HTTPError as exc:
+        status, raw = exc.code, exc.read()
+    except Exception as exc:  # URLError, timeout, connection refused
+        raise StripeUnreachable(
+            f"Stripe {method} {path} did not answer: {exc.__class__.__name__}"
+        ) from exc
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except Exception as exc:
+        raise StripeUnreachable(
+            f"Stripe {method} {path} answered with a non-JSON body"
+        ) from exc
+    if not isinstance(payload, dict):
+        raise StripeUnreachable(
+            f"Stripe {method} {path} answered with a non-object body"
+        )
+    return status, payload
+
+
+# ---------------------------------------------------------------------------
+# Webhook signatures (Stripe's scheme, implemented — no SDK)
+
+
+def verify_stripe_signature(
+    raw_body: bytes,
+    header: str | None,
+    secret: str,
+    *,
+    now: float | None = None,
+    tolerance: int = WEBHOOK_TOLERANCE_SECONDS,
+) -> bool:
+    """True when ``header`` is a live Stripe signature for the body.
+
+    The header is ``t=<unix>,v1=<hex>[,v1=<hex>...]``; the signed
+    payload is ``<t>.<raw body>`` under HMAC-SHA256 with the webhook
+    secret. Any one matching ``v1`` is enough (Stripe sends several
+    during secret rotation). A timestamp outside the tolerance is a
+    replay and fails, exactly as Stripe's own libraries treat it.
+    """
+    if not header or not secret:
+        return False
+    timestamp: str | None = None
+    signatures: list[str] = []
+    for part in header.split(","):
+        key, _, value = part.strip().partition("=")
+        if key == "t":
+            timestamp = value
+        elif key == "v1":
+            signatures.append(value)
+    if timestamp is None or not signatures:
+        return False
+    try:
+        sent_at = int(timestamp)
+    except ValueError:
+        return False
+    current = int(time.time() if now is None else now)
+    if abs(current - sent_at) > tolerance:
+        return False
+    signed = f"{timestamp}.".encode("utf-8") + raw_body
+    expected = hmac.new(
+        secret.encode("utf-8"), signed, hashlib.sha256
+    ).hexdigest()
+    return any(hmac.compare_digest(expected, sig) for sig in signatures)
+
+
+def _iso(unix_seconds: object) -> str | None:
+    """A Stripe unix timestamp as ISO-8601 UTC, or None."""
+    if not unix_seconds:
+        return None
+    try:
+        moment = datetime.fromtimestamp(int(unix_seconds), tz=timezone.utc)
+    except (TypeError, ValueError, OSError):
+        return None
+    return moment.isoformat()
+
+
+# ---------------------------------------------------------------------------
+# The service
+
+
+class BillingService:
+    """Stripe billing over the accounts store (WP32).
+
+    ``store`` is web_auth's AccountStore, taken duck-typed (this
+    module imports nothing from web_auth): it needs ``get_business``,
+    ``save_business``, ``get_owner_by_id`` and
+    ``find_business_by_stripe_customer``.
+    """
+
+    def __init__(
+        self,
+        *,
+        secret_key: str,
+        webhook_secret: str,
+        prices: dict[str, str],
+        public_base_url: str,
+        store,
+        http: Callable[..., tuple[int, dict]] | None = None,
+    ) -> None:
+        self._secret_key = secret_key
+        self._webhook_secret = webhook_secret
+        self._prices = dict(prices)
+        self._base_url = public_base_url.rstrip("/")
+        self._store = store
+        self._http = http or stripe_http
+
+    @property
+    def configured(self) -> bool:
+        """Billing is live only when a (test-mode) secret key is set."""
+        return bool(self._secret_key)
+
+    def price_for(self, plan: str) -> str:
+        return self._prices.get(plan, "")
+
+    def plan_for_price(self, price_id: object) -> str | None:
+        for plan, configured_price in self._prices.items():
+            if configured_price and configured_price == price_id:
+                return plan
+        return None
+
+    def _call(
+        self, method: str, path: str, form: dict | None = None
+    ) -> tuple[int, dict]:
+        return self._http(method, path, self._secret_key, form)
+
+    @staticmethod
+    def _not_configured() -> tuple[int, dict]:
+        return 503, {"error": "billing_not_configured", "configured": False}
+
+    # -- reads ------------------------------------------------------------
+
+    def summary(self, business: dict) -> dict:
+        """GET /api/billing's payload, straight from the record."""
+        billing = billing_of(business)
+        return {
+            "plan": business.get("plan", "free"),
+            "billing_status": billing["billing_status"],
+            "trial_end": billing["trial_end"],
+            "current_period_end": billing["current_period_end"],
+            "configured": self.configured,
+        }
+
+    # -- starting a trial ---------------------------------------------------
+
+    def start_trial(self, owner_id: str, payload: object) -> tuple[int, dict]:
+        """POST /api/billing/start-trial: a Checkout URL for the trial.
+
+        Creates the Stripe customer on first use and keeps it — the
+        customer id is saved before the Checkout Session is made, so
+        a failed session never orphans a second customer on retry.
+        The record's plan does NOT change here: only a webhook moves
+        it (see the module docstring).
+        """
+        if not isinstance(payload, dict):
+            raise BillingError("the trial request must be a JSON object")
+        plan = payload.get("plan")
+        if plan not in PAID_PLANS:
+            raise BillingError("plan must be one of: " + ", ".join(PAID_PLANS))
+        if not self.configured or not self.price_for(plan):
+            return self._not_configured()
+        business = self._store.get_business(owner_id)
+        if business is None:
+            raise BillingError("this account has no business record")
+        billing = billing_of(business)
+        if billing["billing_status"] in LIVE_BILLING_STATUSES:
+            return 409, {
+                "error": "already_subscribed",
+                "billing_status": billing["billing_status"],
+            }
+        customer_id = billing.get("stripe_customer_id")
+        if not customer_id:
+            owner = self._store.get_owner_by_id(owner_id) or {}
+            try:
+                status, created = self._call(
+                    "POST",
+                    "/v1/customers",
+                    {
+                        "email": owner.get("email", ""),
+                        "name": business.get("business_name", ""),
+                        "metadata[owner_id]": owner_id,
+                        "metadata[business_id]": business.get("business_id", ""),
+                    },
+                )
+            except StripeUnreachable:
+                return 502, {"error": "stripe_unreachable"}
+            if status != 200 or not created.get("id"):
+                return 502, {"error": "stripe_error"}
+            customer_id = created["id"]
+            billing["stripe_customer_id"] = customer_id
+            business["billing"] = billing
+            self._store.save_business(owner_id, business)
+        try:
+            status, session = self._call(
+                "POST",
+                "/v1/checkout/sessions",
+                {
+                    "mode": "subscription",
+                    "customer": customer_id,
+                    "client_reference_id": business.get("business_id", ""),
+                    "line_items[0][price]": self.price_for(plan),
+                    "line_items[0][quantity]": "1",
+                    # The decisions record: 14-day trial, card on file
+                    # when the trial starts (Checkout's collection is
+                    # on by default; naming it keeps it that way).
+                    "subscription_data[trial_period_days]": str(TRIAL_PERIOD_DAYS),
+                    "subscription_data[metadata][business_id]": business.get(
+                        "business_id", ""
+                    ),
+                    "payment_method_collection": "always",
+                    "metadata[owner_id]": owner_id,
+                    "metadata[business_id]": business.get("business_id", ""),
+                    "success_url": f"{self._base_url}/app/?billing=success",
+                    "cancel_url": f"{self._base_url}/app/?billing=cancelled",
+                },
+            )
+        except StripeUnreachable:
+            return 502, {"error": "stripe_unreachable"}
+        if status != 200 or not session.get("url"):
+            return 502, {"error": "stripe_error"}
+        return 200, {"url": session["url"]}
+
+    # -- the billing portal -------------------------------------------------
+
+    def portal(self, owner_id: str) -> tuple[int, dict]:
+        """POST /api/billing/portal: a Billing Portal session URL."""
+        if not self.configured:
+            return self._not_configured()
+        business = self._store.get_business(owner_id)
+        if business is None:
+            raise BillingError("this account has no business record")
+        customer_id = billing_of(business).get("stripe_customer_id")
+        if not customer_id:
+            return 409, {"error": "no_billing_account"}
+        try:
+            status, session = self._call(
+                "POST",
+                "/v1/billing_portal/sessions",
+                {
+                    "customer": customer_id,
+                    "return_url": f"{self._base_url}/app/",
+                },
+            )
+        except StripeUnreachable:
+            return 502, {"error": "stripe_unreachable"}
+        if status != 200 or not session.get("url"):
+            return 502, {"error": "stripe_error"}
+        return 200, {"url": session["url"]}
+
+    # -- webhooks -----------------------------------------------------------
+
+    def handle_webhook(
+        self, raw_body: bytes, signature_header: str | None
+    ) -> tuple[int, dict]:
+        """POST /api/billing/webhook: Stripe's word, applied.
+
+        A bad signature is a 400 and the record is never touched.
+        An event about a customer this service does not know is a
+        200 ``ignored`` — Stripe retries non-200s for days, and an
+        unknown customer is not an error worth retrying.
+        """
+        if not self._webhook_secret:
+            return self._not_configured()
+        if not verify_stripe_signature(raw_body, signature_header, self._webhook_secret):
+            return 400, {"error": "bad_signature"}
+        try:
+            event = json.loads(raw_body.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return 400, {"error": "bad_payload"}
+        if not isinstance(event, dict):
+            return 400, {"error": "bad_payload"}
+        event_type = event.get("type", "")
+        data = event.get("data")
+        obj = data.get("object") if isinstance(data, dict) else None
+        if not isinstance(obj, dict):
+            obj = {}
+        handled = True
+        if event_type in (
+            "customer.subscription.created",
+            "customer.subscription.updated",
+        ):
+            handled = self._apply_subscription(obj, deleted=False)
+        elif event_type == "customer.subscription.deleted":
+            handled = self._apply_subscription(obj, deleted=True)
+        elif event_type == "checkout.session.completed":
+            handled = self._apply_checkout_completed(obj)
+        elif event_type == "invoice.payment_failed":
+            handled = self._apply_payment_failed(obj)
+        else:
+            return 200, {"received": True, "ignored": True}
+        return 200, {"received": True, "ignored": not handled}
+
+    def _find(self, customer_id: object) -> tuple[str, dict] | None:
+        if not customer_id:
+            return None
+        return self._store.find_business_by_stripe_customer(str(customer_id))
+
+    def _apply_subscription(self, sub: dict, *, deleted: bool) -> bool:
+        found = self._find(sub.get("customer"))
+        if found is None:
+            return False
+        owner_id, business = found
+        self._apply_subscription_to(owner_id, business, sub, deleted=deleted)
+        return True
+
+    def _apply_subscription_to(
+        self, owner_id: str, business: dict, sub: dict, *, deleted: bool
+    ) -> None:
+        """Fold one subscription object into the business record."""
+        billing = billing_of(business)
+        if sub.get("customer"):
+            billing["stripe_customer_id"] = sub["customer"]
+        billing["stripe_subscription_id"] = sub.get("id")
+        billing["billing_status"] = _STATUS_MAP.get(
+            str(sub.get("status", "")), billing["billing_status"]
+        )
+        billing["trial_end"] = _iso(sub.get("trial_end"))
+        billing["current_period_end"] = _iso(sub.get("current_period_end"))
+        price_id = None
+        items = sub.get("items")
+        if isinstance(items, dict):
+            data = items.get("data")
+            if isinstance(data, list) and data and isinstance(data[0], dict):
+                price = data[0].get("price")
+                if isinstance(price, dict):
+                    price_id = price.get("id")
+        plan = self.plan_for_price(price_id)
+        if plan is not None:
+            business["plan"] = plan
+        if deleted:
+            # The subscription is gone: the record goes back to the
+            # free plan with no live billing state. The customer id
+            # stays — the portal and a future re-subscription need it.
+            business["plan"] = "free"
+            billing["billing_status"] = "none"
+            billing["stripe_subscription_id"] = None
+            billing["trial_end"] = None
+            billing["current_period_end"] = None
+        business["billing"] = billing
+        self._store.save_business(owner_id, business)
+
+    def _apply_checkout_completed(self, session: dict) -> bool:
+        found = self._find(session.get("customer"))
+        if found is None:
+            return False
+        owner_id, business = found
+        billing = billing_of(business)
+        if session.get("customer"):
+            billing["stripe_customer_id"] = session["customer"]
+        subscription_id = session.get("subscription")
+        if subscription_id:
+            billing["stripe_subscription_id"] = subscription_id
+        business["billing"] = billing
+        self._store.save_business(owner_id, business)
+        # The session alone does not carry the plan or the trial
+        # dates — the subscription does. Fetch it back and apply it;
+        # if the fetch fails, the subscription's own events (created
+        # / updated, which Stripe sends alongside) still land.
+        if subscription_id and self.configured:
+            try:
+                status, sub = self._call(
+                    "GET", f"/v1/subscriptions/{subscription_id}"
+                )
+            except StripeUnreachable:
+                return True
+            if status == 200 and isinstance(sub, dict) and sub.get("id"):
+                self._apply_subscription_to(owner_id, business, sub, deleted=False)
+        return True
+
+    def _apply_payment_failed(self, invoice: dict) -> bool:
+        found = self._find(invoice.get("customer"))
+        if found is None:
+            return False
+        owner_id, business = found
+        billing = billing_of(business)
+        if billing.get("stripe_subscription_id"):
+            billing["billing_status"] = "past_due"
+            business["billing"] = billing
+            self._store.save_business(owner_id, business)
+        return True

@@ -593,6 +593,7 @@ body[data-view="settings"] .settingsview { display: block; }
 .settings-control:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .settings-control--time { flex: 0 1 128px; }
 .settings-saved { margin: var(--space-3) 0 0; min-height: 16px; font: var(--text-caption); color: var(--green-text); }
+.billing-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); padding: var(--space-3) 0; }
 .queue-empty {
   margin: 0; padding: var(--space-5); text-align: center;
   border: 1px dashed var(--border-strong); border-radius: var(--radius-lg);
@@ -2092,6 +2093,15 @@ Sample Co</div>
           <div class="settings-row"><span class="settings-row__label">Business name</span><span class="settings-row__value">Sample Co</span></div>
           <div class="settings-row"><span class="settings-row__label">Name on documents</span><span class="settings-row__value">Sample Co</span></div>
           <div class="settings-row"><span class="settings-row__label">Phone line</span><span class="settings-row__value">+1 609 555 0148</span></div>
+        </section>
+
+        <section class="settings-section" aria-label="Plan">
+          <h2 class="settings-h2">Plan</h2>
+          <p class="settings-note" id="billing-note">Your plan.</p>
+          <div class="settings-row"><span class="settings-row__label">Current plan</span><span class="settings-row__value" id="billing-plan">Free</span></div>
+          <div class="settings-row" id="billing-state-row" hidden><span class="settings-row__label" id="billing-state-label">Trial ends</span><span class="settings-row__value" id="billing-state-value"></span></div>
+          <div class="billing-actions" id="billing-actions"></div>
+          <p class="settings-saved" id="billing-saved" role="status"></p>
         </section>
 
         <div class="settings-foot">
@@ -5376,6 +5386,114 @@ Sample Co</div>
         }
         persist();
       }).catch(function(){});
+    }).catch(function(){});
+  })();
+</script>
+<script>
+  // WP32: the Plan row in Settings is the real billing state.
+  // /api/billing is answered by the web backend (web_billing.py)
+  // from the business record, and the record's plan moves only when
+  // Stripe's signed webhook says so — returning from Checkout
+  // changes nothing here by itself. Starting a trial is a Settings
+  // action (the wizard's step 5 choice stays a choice): the buttons
+  // POST /api/billing/start-trial and follow the Checkout URL Stripe
+  // returns, where the card goes on file for the 14-day trial.
+  // Signed out, or when billing is not configured on the server, the
+  // row shows the plan name only — no buttons that cannot work.
+  (function(){
+    var planEl = document.getElementById('billing-plan');
+    if (!planEl) return;
+    var noteEl = document.getElementById('billing-note');
+    var stateRow = document.getElementById('billing-state-row');
+    var stateLabel = document.getElementById('billing-state-label');
+    var stateValue = document.getElementById('billing-state-value');
+    var actionsEl = document.getElementById('billing-actions');
+    var msgEl = document.getElementById('billing-saved');
+    var NAMES = { free: 'Free', workpal: 'WorkPal', team: 'WorkPal Team' };
+    function planName(plan){ return NAMES[plan] || 'Free'; }
+    function dateWords(iso){
+      if (!iso) return '';
+      var d = new Date(iso);
+      if (isNaN(d.getTime())) return '';
+      return d.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+    }
+    function makeButton(label, primary, onClick){
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'mwp-btn' + (primary ? ' mwp-btn--primary' : ' mwp-btn--ghost');
+      b.textContent = label;
+      b.addEventListener('click', onClick);
+      return b;
+    }
+    function post(path, body){
+      return fetch(path, {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body || {})
+      }).then(function(r){
+        return r.json().catch(function(){ return {}; }).then(function(j){
+          if (!r.ok) throw new Error(j.error || 'billing failed');
+          return j;
+        });
+      });
+    }
+    function go(path, body, failText){
+      if (msgEl) msgEl.textContent = '';
+      post(path, body).then(function(j){
+        if (j.url) window.location.href = j.url;
+      }).catch(function(){
+        if (msgEl) msgEl.textContent = failText;
+      });
+    }
+    function showState(label, iso){
+      var words = dateWords(iso);
+      if (!words) return;
+      stateLabel.textContent = label;
+      stateValue.textContent = words;
+      stateRow.hidden = false;
+    }
+    fetch('/api/billing', { credentials: 'same-origin' }).then(function(r){
+      return r.ok ? r.json() : null;
+    }).then(function(b){
+      if (!b) return; // signed out: the static Free row stands
+      planEl.textContent = planName(b.plan);
+      if (!b.configured) {
+        if (noteEl) noteEl.textContent = 'Your current plan. Paid plans open here soon.';
+        return;
+      }
+      actionsEl.innerHTML = '';
+      if (b.billing_status === 'trialing') {
+        if (noteEl) noteEl.textContent = 'Your free trial is running. The card you gave is charged when the trial ends, unless you cancel before then.';
+        showState('Trial ends', b.trial_end);
+        actionsEl.appendChild(makeButton('Manage billing', true, function(){
+          go('/api/billing/portal', null, 'Billing could not open just now. Try again in a moment.');
+        }));
+      } else if (b.billing_status === 'active') {
+        if (noteEl) noteEl.textContent = 'Your plan is active.';
+        showState('Renews', b.current_period_end);
+        actionsEl.appendChild(makeButton('Manage billing', true, function(){
+          go('/api/billing/portal', null, 'Billing could not open just now. Try again in a moment.');
+        }));
+      } else if (b.billing_status === 'past_due') {
+        if (noteEl) noteEl.textContent = 'Your last payment did not go through. Update your card to keep your plan running.';
+        actionsEl.appendChild(makeButton('Manage billing', true, function(){
+          go('/api/billing/portal', null, 'Billing could not open just now. Try again in a moment.');
+        }));
+      } else if (b.billing_status === 'canceled') {
+        if (noteEl) noteEl.textContent = 'Your plan was cancelled. It runs until the end of the paid period.';
+        showState('Ends', b.current_period_end);
+        actionsEl.appendChild(makeButton('Manage billing', true, function(){
+          go('/api/billing/portal', null, 'Billing could not open just now. Try again in a moment.');
+        }));
+      } else {
+        if (noteEl) noteEl.textContent = 'Start a 14-day free trial. Your card is taken when the trial starts, and charged only when the trial ends.';
+        actionsEl.appendChild(makeButton('Start WorkPal trial', true, function(){
+          go('/api/billing/start-trial', { plan: 'workpal' }, 'The trial could not start just now. Try again in a moment.');
+        }));
+        actionsEl.appendChild(makeButton('Start WorkPal Team trial', false, function(){
+          go('/api/billing/start-trial', { plan: 'team' }, 'The trial could not start just now. Try again in a moment.');
+        }));
+      }
     }).catch(function(){});
   })();
 </script>

@@ -19,6 +19,10 @@ handful of routes before the file server sees them:
     POST /api/queue/<id>/approve, /api/queue/<id>/reject
     GET  /api/settings                               the worker's settings (WP31)
     PUT  /api/settings                               save settings (WP31)
+    GET  /api/billing                                plan + billing state (WP32)
+    POST /api/billing/start-trial                    begin a 14-day trial (WP32)
+    POST /api/billing/portal                         Stripe billing portal (WP32)
+    POST /api/billing/webhook                        Stripe webhooks (WP32)
     POST /auth/logout                                clear the cookie
 
 Everything else is served exactly as before. See docs/WEB_ACCOUNTS.md
@@ -38,6 +42,7 @@ from web_auth import (
     SESSION_TTL_SECONDS,
     AuthError,
     AuthService,
+    BillingError,
     NotConfigured,
     SettingsError,
     WebAuthConfig,
@@ -288,6 +293,71 @@ class Handler(SimpleHTTPRequestHandler):
             return
         self._send_json(status, result)
 
+    # -- WP32 routes ------------------------------------------------------
+
+    def _api_billing_get(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        try:
+            status, payload = self._auth.billing_for(owner_id)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, payload)
+
+    def _api_billing_start_trial(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        payload, error = self._read_json_body("the trial request")
+        if error is not None:
+            self._send_json(error[0], error[1])
+            return
+        try:
+            status, result = self._auth.start_trial_for(owner_id, payload)
+        except BillingError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, result)
+
+    def _api_billing_portal(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        try:
+            status, result = self._auth.portal_for(owner_id)
+        except BillingError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, result)
+
+    def _api_billing_webhook(self) -> None:
+        # No session here by design: Stripe is the caller, and the
+        # signature over the raw body is the credential. The body is
+        # read unparsed — parsing first would break the signature.
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length > 1_000_000:
+            self._send_json(413, {"error": "the webhook payload is too large"})
+            return
+        raw = self.rfile.read(length) if length > 0 else b""
+        status, payload = self._auth.handle_billing_webhook(
+            raw, self.headers.get("Stripe-Signature")
+        )
+        self._send_json(status, payload)
+
     def _logout(self) -> None:
         body = b'{"ok": true}'
         self.send_response(200)
@@ -323,12 +393,24 @@ class Handler(SimpleHTTPRequestHandler):
         if parts.path == "/api/settings":
             self._api_settings_get()
             return
+        if parts.path == "/api/billing":
+            self._api_billing_get()
+            return
         super().do_GET()
 
     def do_POST(self):
         parts = urllib.parse.urlsplit(self.path)
         if parts.path == "/auth/logout":
             self._logout()
+            return
+        if parts.path == "/api/billing/start-trial":
+            self._api_billing_start_trial()
+            return
+        if parts.path == "/api/billing/portal":
+            self._api_billing_portal()
+            return
+        if parts.path == "/api/billing/webhook":
+            self._api_billing_webhook()
             return
         match = _QUEUE_ACTION.match(parts.path)
         if match:

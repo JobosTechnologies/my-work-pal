@@ -23,6 +23,10 @@ accounts. Code: `web_auth.py` (the flow and the store) wired into
 | `POST /api/queue/<id>/reject` | Settles one real queue item as rejected through the worker (WP30); 200 with the new state, 409 `not_actionable` / `not_wired`, 502 when the worker is silent. |
 | `GET /api/settings` | The settings the app's panel shows (WP31): for a mapped owner, the worker's currently resolved values read through (`{wired: true, reachable: true, settings}`); for an unmapped owner, the business record's values with `{"wired": false}`; 502 with `reachable: false` when a mapped owner's worker does not answer. 401 without a session. |
 | `PUT /api/settings` | Saves settings (WP31): local validation first (400, nothing stored, the worker never called); a mapped owner's cleaned fields go to the worker, whose verdict is final — its 200 mirrors the accepted values into the record, its 400 passes through with nothing mirrored, an unreachable worker is a 502 with nothing mirrored; an unmapped owner stores in the record only, `{"wired": false}`. 401 without a session. |
+| `GET /api/billing` | The signed-in owner's billing state (WP32): `{plan, billing_status, trial_end, current_period_end, configured}` from the business record. 401 without a session. |
+| `POST /api/billing/start-trial` | Body `{plan: "workpal" \| "team"}`: creates the Stripe customer on first use, then a Checkout Session (subscription mode, the plan's price, 14-day trial, card collected at trial start) and answers `{url}`. 400 on any other plan; 409 when a subscription is already live; 503 `billing_not_configured` when Stripe is not set up. The record's plan does not change here — only the webhook moves it. |
+| `POST /api/billing/portal` | A Stripe Billing Portal session `{url}` for the owner's customer (manage or cancel). 409 `no_billing_account` before any trial has created the customer; 503 when Stripe is not set up. |
+| `POST /api/billing/webhook` | Stripe's events, no session: the `Stripe-Signature` header over the raw body is the credential (HMAC-SHA256, 5-minute tolerance; a bad or stale signature is a 400 and nothing is stored). Handles `checkout.session.completed`, `customer.subscription.created` / `updated` / `deleted`, and `invoice.payment_failed`. An event for an unknown customer is a 200 `ignored`, never a 500. |
 
 Everything else is served exactly as before: the landing at `/`, the
 app under `/app/`. The landing's Google and Microsoft buttons (signup
@@ -298,6 +302,126 @@ worker; `MWP_WORKER_API_BASE` / `MWP_WORKER_API_TOKEN` /
 `MWP_PILOT_BUSINESS_NAME` on the web). No new variable is read or
 required by either side.
 
+## Billing (WP32)
+
+Audit item 13, the last wiring item: the plan an owner picked in
+the wizard becomes a real Stripe subscription. Code:
+`web_billing.py` (the Stripe calls, the webhook signature check,
+the record updates) behind the routes in `serve_web.py`. The rules
+are the decisions record's (docs/decisions-2026-11-29.md):
+
+* **No card to start.** Signup and the wizard's step 5 plan choice
+  never touch Stripe; the choice stays a stored choice (WP29).
+* **A trial starts in Settings, card on file at trial start.**
+  `POST /api/billing/start-trial` creates the Stripe customer (once;
+  its id is saved before the Checkout Session is made) and a
+  Checkout Session in subscription mode with the plan's price and
+  `subscription_data.trial_period_days=14`. Payment collection is
+  on, so Stripe takes the card up front and charges it when the
+  14-day trial ends. WorkPal is $79/mo, WorkPal Team $149/mo.
+* **The record's `plan` is the source of truth, and only Stripe's
+  signed word moves it.** Checkout's success URL is a browser
+  claim; the plan, the billing status and the trial/period dates
+  change only in the webhook handler (or from the subscription a
+  `checkout.session.completed` event names, fetched back from
+  Stripe). The webhook signature is Stripe's scheme implemented
+  directly — HMAC-SHA256 over `<timestamp>.<raw body>` with the
+  webhook secret, five-minute replay tolerance — because the
+  service is standard-library only.
+* **The WP22 safety gate stands.** Only test-mode keys from the
+  environment are ever used, and with `STRIPE_SECRET_KEY` unset
+  the surface answers honestly: `GET /api/billing` reports
+  `configured: false` and the POSTs answer 503
+  `billing_not_configured`. There is no fake checkout.
+
+### The record's billing section
+
+Beside the top-level `plan`, the business record carries:
+
+```json
+"billing": {
+  "stripe_customer_id": "cus_… | null",
+  "stripe_subscription_id": "sub_… | null",
+  "billing_status": "none | trialing | active | past_due | canceled",
+  "trial_end": "ISO-8601 | null",
+  "current_period_end": "ISO-8601 | null"
+}
+```
+
+Records written before WP32 have no section and read as free/none.
+Event handling: `customer.subscription.created` / `updated` fold
+the subscription in (plan from the price id, status mapped —
+`unpaid` reads as `past_due`); `customer.subscription.deleted`
+returns the record to `plan: "free"`, `billing_status: "none"`
+(the customer id stays, for the portal and re-subscribing);
+`invoice.payment_failed` marks a live subscription `past_due` and
+leaves the plan alone. Stripe is found by customer id
+(`AccountStore.find_business_by_stripe_customer`); an unknown
+customer is a 200 `ignored`.
+
+### What the app does with it
+
+The Settings **Plan** row reads `GET /api/billing`. Free (or any
+not-live state) with billing configured shows "Start WorkPal
+trial" / "Start WorkPal Team trial" buttons that POST the trial
+start and follow Stripe's Checkout URL; a trialing plan shows the
+trial end date in plain words, an active plan its renewal date, a
+past-due plan a plain "update your card" note — each with a
+"Manage billing" button that opens the Stripe Billing Portal.
+When billing is not configured, or the visitor is signed out, the
+row shows the plan name only, no buttons.
+
+### Environment (WP32 additions)
+
+Web service only, all from the Stripe dashboard (test mode):
+
+| Variable | Meaning |
+| --- | --- |
+| `STRIPE_SECRET_KEY` | The test-mode secret key (`sk_test_…`). Its presence is what "billing configured" means. Never in code or git. |
+| `STRIPE_WEBHOOK_SECRET` | The signing secret (`whsec_…`) of the webhook endpoint below. |
+| `STRIPE_PRICE_WORKPAL` | The Price id of the $79/mo WorkPal price. |
+| `STRIPE_PRICE_TEAM` | The Price id of the $149/mo WorkPal Team price. |
+
+### The webhook to register in Stripe
+
+In the Stripe dashboard (test mode) → Developers → Webhooks, add
+an endpoint:
+
+* **URL:** `https://my-work-pal-web-production.up.railway.app/api/billing/webhook`
+* **Events:** `checkout.session.completed`,
+  `customer.subscription.created`, `customer.subscription.updated`,
+  `customer.subscription.deleted`, `invoice.payment_failed`
+
+The endpoint's signing secret is the `STRIPE_WEBHOOK_SECRET`
+above. (The Billing Portal also needs its one-time activation in
+the dashboard: Settings → Billing → Customer portal.)
+
+### Sitting steps for Ibrahim — NOT YET DONE
+
+Billing is built and tested end to end against a faked Stripe, and
+it is live-safe with no keys set (the surface answers 503). It
+goes live only after this sitting, in Stripe **test mode** first:
+
+1. In the Stripe dashboard (test mode), create the two products
+   and prices: **WorkPal**, $79/month recurring, and **WorkPal
+   Team**, $149/month recurring. Note each Price id (`price_…`).
+2. Activate the Billing Portal (Settings → Billing → Customer
+   portal) with the default configuration.
+3. Register the webhook endpoint above and note its signing
+   secret (`whsec_…`).
+4. In Railway, on the `my-work-pal-web` service only, set
+   `STRIPE_SECRET_KEY` (the test-mode `sk_test_…`),
+   `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_WORKPAL`, and
+   `STRIPE_PRICE_TEAM`. Values go console-to-Railway, never
+   through chat or git.
+5. Proof, in test mode: sign in, start the WorkPal trial from
+   Settings with a Stripe test card, and watch `GET /api/billing`
+   move to `plan: "workpal"`, `billing_status: "trialing"` on the
+   webhook — the audit's done-when for item 13.
+
+Live-mode keys are a later, separate decision, gated on the WP22
+safety proof like everything else that charges anyone.
+
 ## Sessions
 
 Stateless: the `mwp_session` cookie carries the owner id and an expiry
@@ -322,6 +446,10 @@ signs everyone out. Production must set it.
 | `MWP_GOOGLE_CLIENT_ID` | no | Overrides the registered Google client id (a public identifier; the registered app is the built-in default). |
 | `MWP_MS_CLIENT_ID` | no | Overrides the registered Microsoft client id (public; default is the registered app). |
 | `MWP_MS_TENANT` | no | Overrides the Microsoft tenant (default is the registered app's tenant). |
+| `STRIPE_SECRET_KEY` | no (WP32) | Stripe test-mode secret key. Unset, the billing surface answers 503 `billing_not_configured`. Never in code or git. |
+| `STRIPE_WEBHOOK_SECRET` | no (WP32) | The signing secret of the Stripe webhook endpoint. |
+| `STRIPE_PRICE_WORKPAL` | no (WP32) | The Price id of the $79/mo WorkPal price. |
+| `STRIPE_PRICE_TEAM` | no (WP32) | The Price id of the $149/mo WorkPal Team price. |
 
 ## Redirect URIs to register
 
