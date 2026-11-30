@@ -372,8 +372,14 @@ async def _entrypoint(ctx: Any) -> None:
     session = AgentSession(**session_kwargs)
     await ctx.connect()
     await _await_callee(ctx)
+    # The read-back delivery sink (WP22): whichever conversation layer
+    # this call runs, it exposes note_spoken; the hook below feeds it
+    # the session's own record of each assistant turn, so a read-back
+    # counts as delivered only when its turn completed uninterrupted.
+    delivery_sink: Any = None
     if resolve_conversation_mode() == "free":
         state = FreeCallState(bridge, owner_name=owner_name, pin_gate=pin_gate)
+        delivery_sink = state
 
         def _on_owner_words(event: Any) -> None:
             # The one road from speech to the gateway in free mode: the
@@ -398,7 +404,25 @@ async def _entrypoint(ctx: Any) -> None:
             owner_name=owner_name,
             pin_gate=pin_gate,
         )
+        delivery_sink = engine
         agent = _EngineAgent.build(bridge, engine)
+
+    def _on_conversation_item(event: Any) -> None:
+        # The delivery signal for the read-back gate: an assistant chat
+        # item the session committed, carrying the read-back's
+        # recipient + subject, not flagged interrupted. Anything else
+        # (the owner's items, partial turns, barged-in speech) marks
+        # nothing — a yes can never deliver its own read-back.
+        item = getattr(event, "item", None)
+        if item is None or getattr(item, "role", None) != "assistant":
+            return
+        if delivery_sink is not None:
+            delivery_sink.note_spoken(
+                getattr(item, "text_content", "") or "",
+                interrupted=bool(getattr(item, "interrupted", False)),
+            )
+
+    session.on("conversation_item_added", _on_conversation_item)
     await session.start(agent, room=ctx.room)
 
 

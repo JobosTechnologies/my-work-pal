@@ -175,6 +175,7 @@ def test_clear_yes_through_worker_code_approves_then_execute_sends(call):
     bridge, state = call
     state.propose_email("john@acme.example", "Following up", "Hi John.")
     action_id = state.pending_readback_id
+    state.note_readback_delivered()  # the read-back turn played out (WP22)
     assert state.note_owner_utterance("Yes, go ahead") == action_id
     assert bridge.action_state(action_id) == "approved"
     done = state.execute(action_id)
@@ -399,6 +400,9 @@ def test_free_mode_conversation_end_to_end(tmp_path, monkeypatch):
             action_id = state.pending_readback_id
             assert action_id is not None
             assert bridge.action_state(action_id) == "requested"
+            # The read-back turn has completed (in the live worker the
+            # session's conversation-item hook reports this; WP22).
+            state.note_readback_delivered()
             # The owner's yes reaches the gateway through worker code —
             # the same hook the worker's transcription listener calls.
             assert state.note_owner_utterance("Yes, go ahead") == action_id
@@ -421,6 +425,7 @@ def test_sentence_long_yes_approves_and_sends_exactly_once(call):
     bridge, state = call
     action = bridge.seed_follow_up()
     state.read_back(action["id"])
+    state.note_readback_delivered()  # the read-back turn played out (WP22)
     approved = state.note_owner_utterance(
         "Yes, go ahead and send the email to John Tan at Acme Corp now."
     )

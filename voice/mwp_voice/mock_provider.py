@@ -59,6 +59,12 @@ class MockCallDriver:
 
     def _absorb(self, result: Any) -> list[Event]:
         self._speak(result.say)
+        # Mock speech always plays a turn out in full — nothing barges
+        # in — so a read-back in those lines has been delivered, and
+        # the engine is told so through its delivery gate (WP22). The
+        # live worker reports the same thing from the session's record
+        # of what was actually spoken, interruptions included.
+        self._engine.note_readback_delivered()
         self._events.extend(result.events)
         return list(result.events)
 

@@ -19,6 +19,15 @@ good behaviour:
   scripted engine (:func:`conversation.classify_decision`), and only a
   clear yes, spoken while a read-back is outstanding, is handed to the
   gateway. The LLM cannot call it, name it, or fake its input.
+* The read-back must also have been *delivered* before a yes counts
+  (WP22): proposing or reading back registers the read-back as pending,
+  and only the conversation flow — the worker, from the session's
+  record of the assistant's completed, uninterrupted turn — marks it
+  delivered (:meth:`FreeCallState.note_spoken` /
+  :meth:`FreeCallState.note_readback_delivered`). A yes that barges in
+  mid-read-back is dropped, not consumed: the read-back stays
+  outstanding and a later yes, after delivery, still completes. A no
+  is not gated; declining can only stop work.
 * A critical item (foundation risk ``high``) with an owner PIN set adds
   the PIN step on the same road (WP19, pin_gate.py): the clear yes opens
   the step, and the gateway is handed the decision only after the hook
@@ -105,6 +114,10 @@ class FreeCallState:
         self._bridge = bridge
         self.owner_name = owner_name
         self.pending_readback_id: str | None = None
+        # The read-back gate (WP22): the pending read-back starts
+        # undelivered and becomes delivered only when the conversation
+        # flow reports the assistant's read-back turn completed.
+        self._readback_delivered: bool = False
         # The PIN gate (WP19), when the worker supplies one: after a
         # clear yes on a critical item, this holds the action whose
         # approval is waiting on its PIN step.
@@ -115,6 +128,59 @@ class FreeCallState:
     def pin_pending_id(self) -> str | None:
         """The action waiting on its PIN step, if any (read-only view)."""
         return self._pin_pending_id
+
+    # -- the read-back gate (WP22) ------------------------------------------
+
+    @property
+    def readback_delivered(self) -> bool:
+        """Whether the outstanding read-back has been fully delivered."""
+        return self._readback_delivered
+
+    def pending_readback_text(self) -> str | None:
+        """The outstanding read-back's exact text, or None if none is."""
+        if self.pending_readback_id is None:
+            return None
+        preview = self._preview(self.pending_readback_id)
+        return None if preview is None else preview.readback()
+
+    def note_readback_delivered(self, action_id: str | None = None) -> None:
+        """Report that the outstanding read-back finished playing.
+
+        Called by the conversation flow (the worker, from the session's
+        record of a completed assistant turn) — never from anything the
+        owner said: a yes cannot deliver its own read-back.
+        """
+        if self.pending_readback_id is None:
+            return
+        if action_id is not None and action_id != self.pending_readback_id:
+            return
+        self._readback_delivered = True
+
+    def note_spoken(self, text: str, *, interrupted: bool = False) -> bool:
+        """Report one assistant turn as the session actually spoke it.
+
+        Marks the outstanding read-back delivered when the turn carried
+        it (the recipient and the subject, the read-back's signature)
+        and was not interrupted. Returns whether it marked delivery.
+        If the model paraphrases the read-back away, delivery is never
+        marked and approvals simply cannot complete — the safe side.
+        """
+        if interrupted or self._readback_delivered:
+            return False
+        if self.pending_readback_id is None:
+            return False
+        preview = self._preview(self.pending_readback_id)
+        if preview is None or not preview.to or not preview.subject:
+            return False
+        if preview.to in text and preview.subject in text:
+            self._readback_delivered = True
+            return True
+        return False
+
+    def _register_readback(self, action_id: str) -> None:
+        """A read-back is now outstanding for this action, undelivered."""
+        self.pending_readback_id = action_id
+        self._readback_delivered = False
 
     # -- the approval hook (worker code only; never a tool) ----------------
 
@@ -137,8 +203,15 @@ class FreeCallState:
         decision = classify_decision(text)
         if decision == "clear_no":
             self.pending_readback_id = None
+            self._readback_delivered = False
             return None
         if decision != "clear_yes":
+            return None
+        if not self._readback_delivered:
+            # The barged-in yes (WP22): the read-back has not finished
+            # playing, so this yes cannot count — and it is not
+            # consumed either. The read-back stays outstanding; a yes
+            # after delivery still completes the approval.
             return None
         gate = self._pin_gate
         if gate is not None and is_critical_risk(self._bridge.risk_level(action_id)):
@@ -165,6 +238,7 @@ class FreeCallState:
         if classify_decision(text) == "clear_no":
             self._pin_pending_id = None
             self.pending_readback_id = None
+            self._readback_delivered = False
             return None
         check = gate.check(action_id, text)
         if check.verified:
@@ -173,6 +247,7 @@ class FreeCallState:
         if check.held:
             self._pin_pending_id = None
             self.pending_readback_id = None
+            self._readback_delivered = False
         return None
 
     def _confirm(self, action_id: str) -> str | None:
@@ -182,6 +257,7 @@ class FreeCallState:
         except ApprovalRefused:
             return None
         self.pending_readback_id = None
+        self._readback_delivered = False
         return action_id
 
     # -- tools (these are what the LLM can call) ----------------------------
@@ -204,7 +280,7 @@ class FreeCallState:
     def propose_email(self, to: str, subject: str, body: str) -> str:
         action = self._bridge.propose_email(to, subject, body)
         action_id = str(action["id"])
-        self.pending_readback_id = action_id
+        self._register_readback(action_id)
         preview = self._preview(action_id)
         readback = (
             preview.readback()
@@ -221,7 +297,7 @@ class FreeCallState:
         preview = self._preview(action_id)
         if preview is None:
             return f"No waiting action with id {action_id}."
-        self.pending_readback_id = action_id
+        self._register_readback(action_id)
         return (
             "Read this back to the owner and ask for a clear yes:\n"
             + preview.readback()
@@ -244,6 +320,7 @@ class FreeCallState:
     def cancel(self, action_id: str) -> str:
         if self.pending_readback_id == action_id:
             self.pending_readback_id = None
+            self._readback_delivered = False
         if self._pin_pending_id == action_id:
             self._pin_pending_id = None
         if self._bridge.cancel(action_id):

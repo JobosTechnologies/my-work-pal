@@ -245,6 +245,7 @@ def test_yes_alone_never_reaches_the_gateway_for_a_critical_item(workspace):
     assert not hasattr(engine, "gateway")
     assert not hasattr(engine, "signer")
     engine.start(owner_confirmed=True)
+    engine.note_readback_delivered()  # the read-back turn played out (WP22)
     result = engine.hear("Yes, go ahead")
     assert [e.kind for e in result.events] == ["pin_requested"]
     item = workspace.queue_items()[0]
@@ -268,6 +269,7 @@ def test_no_gate_at_all_keeps_the_plain_yes_path(workspace):
     workspace.seed_follow_up()
     engine = ConversationEngine(workspace)
     engine.start(owner_confirmed=True)
+    engine.note_readback_delivered()  # the read-back turn played out (WP22)
     result = engine.hear("Yes, go ahead")
     assert [e.kind for e in result.events] == ["decision_made"]
 
@@ -287,6 +289,7 @@ def test_non_critical_items_never_ask_for_a_pin(workspace, action_type):
     )
     engine = ConversationEngine(workspace, pin_gate=_gate(workspace))
     engine.start(owner_confirmed=True)
+    engine.note_readback_delivered()  # the read-back turn played out (WP22)
     item = workspace.queue_items()[0]
     assert item.action_id == action["id"] and item.risk_level != "high"
     result = engine.hear("Yes, go ahead")
@@ -307,6 +310,9 @@ def free_call(tmp_path, monkeypatch):
 
 def _propose(state):
     state.propose_email("john@acme.example", "Following up", "Hi John.")
+    # The assistant speaks the read-back and the turn completes before
+    # the owner answers (WP22's delivery gate).
+    state.note_readback_delivered()
     return state.pending_readback_id
 
 
@@ -341,10 +347,12 @@ def test_free_mode_three_wrong_pins_hold_the_approval(free_call):
     # The hold is not a brick: read it back, say yes, and the correct
     # PIN still approves — but the attempt counter was not reset.
     state.read_back(action_id)
+    state.note_readback_delivered()
     assert state.note_owner_utterance("Yes, go ahead") is None
     assert state.note_owner_utterance("4444") is None  # one guess: held again
     assert bridge.action_state(action_id) == "requested"
     state.read_back(action_id)
+    state.note_readback_delivered()
     state.note_owner_utterance("Yes, go ahead")
     assert state.note_owner_utterance(PIN) == action_id
     assert bridge.action_state(action_id) == "approved"
@@ -382,6 +390,7 @@ def test_free_mode_non_critical_item_skips_the_pin(free_call):
         summary="A low-risk item",
     )
     state.read_back(action["id"])
+    state.note_readback_delivered()
     assert state.note_owner_utterance("Yes, go ahead") == action["id"]
     assert state.pin_pending_id is None
     assert bridge.action_state(action["id"]) == "approved"

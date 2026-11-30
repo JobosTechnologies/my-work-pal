@@ -18,6 +18,15 @@ Hard rules, from the Phase 1 plan (WP3 and WP4):
   different question is not a yes: the engine asks again, and after two
   unclear replies it leaves the item open in the queue and moves on. Nothing
   is ever approved from a guess.
+* A yes must also be *late enough* (WP22): the read-back registers when
+  the engine generates it, but a decision counts only once that read-back
+  has actually been delivered — the driver (or the worker, from the
+  session's own record of what was spoken) reports delivery through
+  :meth:`ConversationEngine.note_readback_delivered` /
+  :meth:`ConversationEngine.note_spoken`. A yes that barges in while the
+  read-back is still being spoken is dropped, not consumed: the engine
+  reads the item back again and waits. A no is not gated — declining can
+  only stop work, never start it.
 * A critical item (foundation risk ``high``: it sends or changes something
   outside the business) needs one more proof when the owner has set a call
   PIN: after the clear yes, the engine asks for the PIN and the decision
@@ -180,6 +189,12 @@ class ConversationEngine:
         self._unknown_streak = 0
         self._last_executed: SpokenPreview | None = None
         self._ended = False
+        # The read-back gate (WP22): which action's read-back is
+        # outstanding, and whether it has been fully delivered yet.
+        # _present registers it undelivered; only the conversation flow
+        # (driver/worker) can mark it delivered — never the owner.
+        self._readback_action_id: str | None = None
+        self._readback_delivered: bool = False
 
     # -- call lifecycle ----------------------------------------------------
 
@@ -288,6 +303,50 @@ class ConversationEngine:
         result.say.extend(self._advance_lines())
         return self._emit(result)
 
+    # -- the read-back gate (WP22) ------------------------------------------
+
+    @property
+    def readback_delivered(self) -> bool:
+        """Whether the outstanding read-back has been fully delivered."""
+        return self._readback_delivered
+
+    def pending_readback_text(self) -> str | None:
+        """The outstanding read-back's exact text, or None if none is."""
+        item = self._current()
+        if item is None or item.action_id != self._readback_action_id:
+            return None
+        return item.readback()
+
+    def note_readback_delivered(self) -> None:
+        """Report that the outstanding read-back finished playing.
+
+        Called by the conversation flow — the mock driver after it has
+        spoken a turn in full, the worker from the session's record of
+        a completed, uninterrupted assistant turn. Never called from
+        anything the owner said: a yes cannot deliver its own read-back.
+        """
+        if self._readback_action_id is not None:
+            self._readback_delivered = True
+
+    def note_spoken(self, text: str, *, interrupted: bool = False) -> bool:
+        """Report one assistant turn as the session actually spoke it.
+
+        Marks the outstanding read-back delivered when the turn carried
+        it (the recipient and the subject, the read-back's signature)
+        and was not interrupted. Returns whether it marked delivery.
+        An interrupted turn proves the opposite: the owner barged in
+        before the words landed, so nothing is marked.
+        """
+        if interrupted or self._readback_delivered:
+            return False
+        item = self._current()
+        if item is None or item.action_id != self._readback_action_id:
+            return False
+        if item.to and item.subject and item.to in text and item.subject in text:
+            self._readback_delivered = True
+            return True
+        return False
+
     # -- state handlers ------------------------------------------------------
 
     def _handle_owner_confirm(self, text: str, result: TurnResult) -> TurnResult:
@@ -319,6 +378,22 @@ class ConversationEngine:
             return self._handle_unknown(result)
         decision = classify_decision(text)
         if decision == "clear_yes":
+            if (
+                self._readback_action_id == item.action_id
+                and not self._readback_delivered
+            ):
+                # The barged-in yes (WP22): the read-back has not
+                # finished playing, so this yes cannot count — and it
+                # is not consumed either. Read the item back again and
+                # wait for a decision after the words have landed. The
+                # re-read registers a fresh, undelivered read-back.
+                self._readback_delivered = False
+                result.say = [
+                    "Let me finish reading that back first.",
+                    item.readback(),
+                    "Say yes to approve it, or no to leave it in your queue.",
+                ]
+                return result
             self._decision_attempts = 0
             self._unknown_streak = 0
             if self._pin_gate is not None and is_critical_risk(item.risk_level):
@@ -374,6 +449,9 @@ class ConversationEngine:
             "I want to be sure I heard you right. That was not a clear yes "
             "or no. " + item.readback() + " Say yes to approve, or no to leave it."
         ]
+        # The read-back is being spoken again from the top: the new
+        # delivery is what a later yes must wait for (WP22).
+        self._readback_delivered = False
         return result
 
     def _emit_yes(
@@ -575,6 +653,11 @@ class ConversationEngine:
 
     def _present(self, item: SpokenPreview) -> list[str]:
         self.state = "await_decision"
+        # A fresh read-back is outstanding from this moment, and it is
+        # NOT delivered yet: it becomes delivered only when the flow
+        # reports the presenting turn finished playing (WP22).
+        self._readback_action_id = item.action_id
+        self._readback_delivered = False
         return [
             f"Item: {item.summary}.",
             item.what,
