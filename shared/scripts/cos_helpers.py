@@ -132,6 +132,69 @@ def _format_outstanding_bucket(bucket: Any) -> str:
         return f"{ccy} {amt}"
     return " / ".join(f"{ccy} {amt}" for ccy, amt in sorted(items))
 
+
+# ---------------------------------------------------------------------------
+# WP38 daily-render detail lines (the core five, by name)
+# ---------------------------------------------------------------------------
+
+
+def _deadline_lines(dl: Any) -> list[str]:
+    """Section 2 detail: overdue deadlines by name, due-soon count."""
+    if not isinstance(dl, Mapping):
+        return []
+    out = [
+        f"  overdue deadline: {i.get('name', '')} (due {i.get('due_date', '')})"
+        for i in (dl.get("overdue") or [])[:5]
+        if isinstance(i, Mapping)
+    ]
+    due_soon = [i for i in (dl.get("due_soon") or []) if isinstance(i, Mapping)]
+    if due_soon:
+        names = ", ".join(str(i.get("name", "")) for i in due_soon[:3])
+        out.append(f"  deadlines due within 30 days: {len(due_soon)} ({names})")
+    return out
+
+
+def _pipeline_detail_lines(pl: Mapping[str, Any]) -> list[str]:
+    """Section 4 detail: stale deals by name; unconfigured says so."""
+    out: list[str] = []
+    if "configured" in pl and not pl.get("configured"):
+        out.append("  (no pipeline set up for this workspace)")
+    for deal in (pl.get("stale_deal_details") or [])[:5]:
+        if isinstance(deal, Mapping):
+            out.append(
+                f"  - {deal.get('client_name', '')} — {deal.get('stage', '')}, "
+                f"{deal.get('stale_days', 0)} days inactive"
+            )
+    return out
+
+
+def _bookkeeper_detail_lines(bk: Mapping[str, Any]) -> list[str]:
+    """Section 5 detail: overdue invoices by name/amount, then totals."""
+    out: list[str] = []
+    for inv in (bk.get("overdue_invoices") or [])[:5]:
+        if not isinstance(inv, Mapping):
+            continue
+        amt = inv.get("amount")
+        amt_text = (
+            f"{amt:,.2f}"
+            if isinstance(amt, (int, float)) and not isinstance(amt, bool)
+            else str(amt)
+        )
+        who = f" {inv.get('counterparty')}" if inv.get("counterparty") else ""
+        out.append(
+            f"  - overdue {inv.get('id', '')}{who}: {inv.get('currency', '')} "
+            f"{amt_text} ({inv.get('days_overdue', 0)} days overdue)"
+        )
+    if isinstance(bk.get("outstanding_ar"), Mapping) and bk["outstanding_ar"]:
+        out.append(
+            f"  Money due (receivables): {_format_outstanding_bucket(bk['outstanding_ar'])}"
+        )
+    if isinstance(bk.get("outstanding_ap"), Mapping) and bk["outstanding_ap"]:
+        out.append(
+            f"  Bills outstanding (payables): {_format_outstanding_bucket(bk['outstanding_ap'])}"
+        )
+    return out
+
 # ---------------------------------------------------------------------------
 # Demo fixture re-anchoring
 # ---------------------------------------------------------------------------

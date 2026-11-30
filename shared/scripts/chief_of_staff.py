@@ -100,6 +100,7 @@ from cos_helpers import (  # noqa: E402
     _get_action_risk,
     _call_collector,
     _json_dump, _format_outstanding_bucket,
+    _deadline_lines, _pipeline_detail_lines, _bookkeeper_detail_lines,
     _reanchor_demo_envelope,
 )
 
@@ -354,6 +355,8 @@ def collect_pipeline_panel(config: Any) -> dict[str, Any]:
         "pending_crm_actions": stats.get("pending_crm_actions", 0),
         "contract_signed_no_invoice": stats.get("contract_signed_no_invoice", 0),
         "invoiced_not_paid": stats.get("invoiced_not_paid", 0),
+        "stale_deal_details": stats.get("stale_deal_details") if isinstance(stats.get("stale_deal_details"), list) else [],  # WP38
+        "configured": bool(stats.get("configured")),
     }
 
 
@@ -369,6 +372,7 @@ def collect_bookkeeper_panel(config: Any) -> dict[str, Any]:
         "outstanding_ap": stats.get("outstanding_ap") if isinstance(stats.get("outstanding_ap"), dict) else {},
         "outstanding_ar": stats.get("outstanding_ar") if isinstance(stats.get("outstanding_ar"), dict) else {},
         "overdue_count": stats.get("overdue_count", 0),
+        "overdue_invoices": stats.get("overdue_invoices") if isinstance(stats.get("overdue_invoices"), list) else [],  # WP38
     }
 
 
@@ -776,6 +780,8 @@ def render_daily_summary(payload: Mapping[str, Any]) -> str:
     lines.append(f"  archive candidates: {email.get('archive_candidates', 0)}")
     lines.append(f"  label suggestions: {email.get('label_suggestions', 0)}")
     lines.append(f"  active suggestions: {br.get('suggestions_count', 0)}")
+    # WP38: deadlines by name, when a deadlines section rides along.
+    lines.extend(_deadline_lines(s.get("deadlines")))
     lines.append("")
 
     # 3. Needs review
@@ -821,6 +827,7 @@ def render_daily_summary(payload: Mapping[str, Any]) -> str:
     lines.append(f"  Pending CRM actions: {pl.get('pending_crm_actions', 0)}")
     lines.append(f"  Contract Signed without invoice: {pl.get('contract_signed_no_invoice', 0)}")
     lines.append(f"  Invoiced not paid: {pl.get('invoiced_not_paid', 0)}")
+    lines.extend(_pipeline_detail_lines(pl))  # WP38: stale deals by name
     lines.append("")
 
     # 5. Bookkeeper
@@ -830,6 +837,7 @@ def render_daily_summary(payload: Mapping[str, Any]) -> str:
     lines.append(f"  Candidates needing review: {bk.get('candidates_needs_review', 0)}")
     lines.append(f"  Duplicate warnings: {bk.get('duplicate_warnings', 0)}")
     lines.append(f"  Pending record actions: {bk.get('pending_record_actions', 0)}")
+    lines.extend(_bookkeeper_detail_lines(bk))  # WP38: overdue by name/amount
     lines.append("")
 
     # 6. Knowledge
@@ -849,6 +857,9 @@ def render_daily_summary(payload: Mapping[str, Any]) -> str:
             f"  Wiki lint: error={wiki_counts.get('error', 0)} "
             f"warn={wiki_counts.get('warn', 0)} info={wiki_counts.get('info', 0)}"
         )
+    # WP38: the silent knowledge run surfaces as this one line only.
+    if kn.get("maintenance_updated"):
+        lines.append("  Notes updated")
     lines.append("")
 
     # 7. State safety
@@ -870,6 +881,9 @@ def render_daily_summary(payload: Mapping[str, Any]) -> str:
     # 8. Recommended commands
     rec = s.get("recommended_commands") if isinstance(s.get("recommended_commands"), list) else []
     lines.append("8. Recommended next commands")
+    # WP38: the one thing, when the voice layer stamped it in.
+    if isinstance(s.get("one_thing"), Mapping) and s["one_thing"].get("label"):
+        lines.append(f"  The one thing: {s['one_thing']['label']}")
     if not rec:
         lines.append("  (none — all clear)")
     for i, cmd in enumerate(rec, 1):

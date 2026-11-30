@@ -825,6 +825,94 @@ with its note.
 Tests (all seams faked): `tests/test_meeting_bot_wp37.py`
 (24 tests).
 
+## The core five, reconnected (WP38)
+
+**The gap this closes.** The template ships 26 skills, but the call
+and the app reached only two of them — daily-briefing, and
+bookkeeper as counts. WP38 reconnects the CORE FIVE Ibrahim settled
+on (briefing, review queue, pipeline, bookkeeper, notes/knowledge)
+so the template's daily value actually reaches the owner. All of it
+lives in `voice/mwp_voice/core_five.py`, composing the template's
+own code — nothing re-implemented.
+
+**Pipeline.** The brief's section 4 now names stale deals, from the
+pipeline manager's own logic (`pipeline.py`'s `is_stale_deal` over
+its store). A workspace is *configured* when company.yaml defines
+`sales_stages` (the pipeline manager's own requirement) or the
+store already holds deals; anything else renders **unavailable**,
+never an invented "none". A configured pipeline with nothing stale
+renders "none". The foundation's pipeline panel carries the same
+names (`stale_deal_details`, from `collect_pipeline_stats`, whose
+count and detail come from one loop so they always agree; the panel
+keeps its historical staleness rule — a deal needs a last-activity
+date — while the core-five collector uses the skill's rule, which
+also flags a missing date).
+
+**Bookkeeper.** Section 5 names overdue invoices with amounts and
+the money-due total (every unpaid sent invoice, per currency), read
+from the same invoice records the foundation's panel counts
+(`weekly_summary._load_records`: invoices.yaml first, the store as
+fallback), so the names and `overdue_count` always agree. Paid and
+cancelled/void/written-off invoices are out; drafts count.
+
+**Deadlines and todos.** The deadline engine
+(`shared/scripts/deadlines.py` — statutory when a jurisdiction is
+configured, custom always) runs in the daily loop as an injectable
+core step. This matters because the live briefing's own deadlines
+source drops overdue dates (its `--within` window starts at
+today): WP38's overdue deadlines appear in the brief by name
+(section 2) and **count toward the loop's urgency tally**. Open
+todos (the todo store, in the todo skill's own order, overdue
+flagged) feed the one-thing computation.
+
+**Knowledge maintenance.** The note-taker's silent run is a step of
+the daily loop, after the WP34 intake: the wiki curator curates the
+last 48 hours of memory items and workspace events, and the intake's
+new meeting notes plus the day's Drive changes are folded into the
+wiki's daily page. When material changed, one entry lands in the
+wiki's `change-log.md`. The curator's own catalog/overview refreshes
+are bookkeeping, not updates — they never trigger the line. The
+brief surfaces all of it as exactly one line, section 6: "Notes
+updated". No meeting content, no file names, nothing else.
+
+**The 8 sections, both doors.** The template's daily order —
+1 system health, 2 briefing, 3 needs review, 4 pipeline, 5
+bookkeeper, 6 knowledge, 7 state safety, 8 recommended next — is
+now what both doors show. On the call, the bridge's morning brief
+is the foundation's payload enriched by `core_five.enrich_payload`
+(deadlines section, one-thing section, the knowledge flag) and
+rendered by the foundation's own `render_daily_summary`; any
+failure falls back to the per-source render, so a brief always
+reaches the call. The free-mode morning instructions speak the same
+order. In the app, `GET /internal/scan` gains a sibling `brief`
+field — the 8 lines as structured fields (`health`, `today`,
+`needs_review`, `pipeline`, `money`, `notes`, `backup`,
+`one_thing`) from `core_five.build_section_lines`, built from local
+records only (no provider call on an API read); the `scan` field
+is unchanged and the web service passes `brief` through.
+
+**The one thing (section 8).** A pure, deterministic pick —
+`core_five.choose_one_thing`, rule in `ONE_THING_RULE`: 1 overdue
+deadline · 2 high-risk queue item · 3 overdue invoice · 4
+medium-risk queue item · 5 overdue then high-priority todo · 6
+stale deal · 7 low-risk queue item · 8 deadline due within 7 days.
+Every tier sorts on a total key, so the same inputs always pick
+the same item, on the call and in the app. Never an LLM choice.
+
+**Readiness honesty.** Nothing in WP38 claims live proof: these
+are reads over the workspace's own records, exercised by tests.
+Per-capability proof status (proven live / catalog-checked /
+tests-only) stays where the wiring audit put it —
+`docs/wiring-audit-2026-11-30.md` — and moves only at the go-live
+sitting, when the first real approval executes end to end.
+
+Tests: `tests/test_core_five_wp38.py` (22 tests) — per-source
+names/none/unavailable, panel count–detail agreement, deadlines in
+the loop's urgency tally, the knowledge change log and its silence
+in the brief, the 8-section order on both renders and in the API
+payload, and the one-thing ordering (determinism, deadline over
+routine queue item, high-risk queue over money).
+
 ## Run the proof
 
 From the repo root, with the foundation venv:

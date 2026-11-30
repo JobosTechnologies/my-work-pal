@@ -21,7 +21,12 @@ Endpoints (all require ``Authorization: Bearer <token>``):
   ``{"scan": null}`` when no daily run is recorded. The scan counts
   the daily loop computes (scanned, findings, urgent) are logged at
   run time and are not persisted in the run record, so the API does
-  not invent them.
+  not invent them. WP38 adds a sibling ``brief`` field: the template's
+  8 daily section lines (health, today, needs_review, pipeline,
+  money, notes, backup, one_thing) built live from the workspace's
+  own records by ``core_five.build_section_lines`` — the same lines,
+  in the same order, the morning call speaks — or null when they
+  cannot be built. The ``scan`` field's shape is unchanged.
 * ``POST /internal/queue/<id>/approve`` — approve one item through
   the SAME door a call uses: the bridge's :class:`ApprovalGateway`
   signs a clear yes, then the bridge executes through the
@@ -354,7 +359,28 @@ class WorkspaceApiService:
         }
 
     def scan(self) -> tuple[int, dict[str, Any]]:
-        return 200, {"scan": latest_daily_run(self._bridge.root)}
+        return 200, {
+            "scan": latest_daily_run(self._bridge.root),
+            "brief": self._brief_lines(),
+        }
+
+    def _brief_lines(self) -> dict[str, Any] | None:
+        """The WP38 section lines for the app home, or None.
+
+        Built from the workspace's local records only (state and
+        store reads — never a provider call on an API read), and
+        contained: any failure answers null rather than breaking the
+        scan response the app already depends on.
+        """
+        try:
+            from . import core_five
+
+            return core_five.build_section_lines(
+                self._bridge.config, self._bridge.root
+            )
+        except Exception:
+            logger.exception("workspace api: brief lines failed to build")
+            return None
 
     # -- settings (WP31) ------------------------------------------------
 

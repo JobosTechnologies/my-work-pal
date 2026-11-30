@@ -979,10 +979,12 @@ class AuthService:
         if status != 200:
             return self._unreachable("workspace_api_error")
         scan = None
+        brief = None
         try:
             scan_status, scan_payload = client.scan()
             if scan_status == 200:
                 scan = scan_payload.get("scan")
+                brief = scan_payload.get("brief")
         except WorkerApiUnreachable:
             scan = None  # the queue answered; the scan is best-effort
         return 200, {
@@ -991,6 +993,7 @@ class AuthService:
             "items": payload.get("items", []),
             "counts": payload.get("counts", {}),
             "scan": scan,
+            "brief": brief,
         }
 
     def scan_for(self, owner_id: str) -> tuple[int, dict]:
@@ -1008,6 +1011,7 @@ class AuthService:
             "wired": True,
             "reachable": True,
             "scan": payload.get("scan"),
+            "brief": payload.get("brief"),
         }
 
     def approve_for(

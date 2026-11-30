@@ -341,13 +341,33 @@ class VoiceBridge:
     # -- reading -----------------------------------------------------------
 
     def morning_brief(self) -> str:
-        """The foundation's daily-loop brief, rendered as text (read-only)."""
-        if self._real:
-            import briefing_renderer
-            import daily_briefing
+        """The foundation's daily-loop brief, rendered as text (read-only).
 
-            briefing = daily_briefing.build_briefing(str(self._cfg_path))
-            return briefing_renderer.render(briefing, "text")
+        Real mode speaks the template's 8-section daily report
+        (WP38): the foundation's own payload, enriched with the
+        core-five facts (deadlines by name, the one thing, the
+        knowledge line) and rendered by the foundation's own summary
+        renderer — the same sections, in the same order, that the app
+        home shows. Any failure in that composition falls back to the
+        per-source briefing render, so a brief always reaches the call.
+        """
+        if self._real:
+            try:
+                import chief_of_staff
+
+                from . import core_five
+
+                payload = chief_of_staff.build_daily_payload(
+                    self._config, str(self._cfg_path)
+                )
+                core_five.enrich_payload(payload, self._config, self._root)
+                return chief_of_staff.render_daily_summary(payload)
+            except Exception:
+                import briefing_renderer
+                import daily_briefing
+
+                briefing = daily_briefing.build_briefing(str(self._cfg_path))
+                return briefing_renderer.render(briefing, "text")
         import demo_flow
 
         return demo_flow._briefing(self._cfg_path)

@@ -569,6 +569,10 @@ def collect_bookkeeper_stats(config: object) -> dict[str, object]:
         "outstanding_ap": {},
         "outstanding_ar": {},
         "overdue_count": 0,
+        # WP38: the overdue invoices by name and amount, from the
+        # same records loop that counts them, so names and the
+        # overdue_count always agree.
+        "overdue_invoices": [],
     }
 
     # Read candidate store
@@ -652,10 +656,31 @@ def collect_bookkeeper_stats(config: object) -> dict[str, object]:
                 _add_amount(ap, ccy, amt)
                 if past_due:
                     overdue_n += 1
+            if past_due and due is not None:
+                overdue_details = stats["overdue_invoices"]
+                if isinstance(overdue_details, list):
+                    overdue_details.append(
+                        {
+                            "id": str(inv.get("id") or ""),
+                            "counterparty": str(
+                                inv.get("counterparty") or inv.get("client") or ""
+                            ),
+                            "direction": direction,
+                            "amount": amt,
+                            "currency": ccy,
+                            "due_date": due.isoformat(),
+                            "days_overdue": (today - due).days,
+                        }
+                    )
 
         stats["outstanding_ar"] = ar
         stats["outstanding_ap"] = ap
         stats["overdue_count"] = overdue_n
+        overdue_details = stats.get("overdue_invoices")
+        if isinstance(overdue_details, list):
+            overdue_details.sort(
+                key=lambda i: (str(i.get("due_date") or ""), str(i.get("id") or ""))
+            )
     except Exception as exc:
         try:
             from trend_history import note_exception
@@ -714,6 +739,13 @@ def collect_pipeline_stats(config: object) -> dict[str, object]:
         "pending_crm_actions": 0,
         "contract_signed_no_invoice": 0,
         "invoiced_not_paid": 0,
+        # WP38: the stale deals by name (same loop, same staleness
+        # rule as the count, so the two always agree), and whether a
+        # pipeline is set up at all — sales_stages in the config, or
+        # a store that already holds deals. An unconfigured pipeline
+        # must read as unavailable downstream, never as "none".
+        "stale_deal_details": [],
+        "configured": False,
     }
 
     try:
@@ -724,6 +756,10 @@ def collect_pipeline_stats(config: object) -> dict[str, object]:
         deals = data.get("deals", [])
         if not isinstance(deals, list):
             return stats
+        if isinstance(config, dict):
+            stages_cfg = config.get("sales_stages")
+            if (isinstance(stages_cfg, list) and stages_cfg) or deals:
+                stats["configured"] = True
 
         terminal_stages = {"Paid", "Lost", "Cancelled"}
         if isinstance(config, dict):
@@ -771,6 +807,16 @@ def collect_pipeline_stats(config: object) -> dict[str, object]:
                     days_inactive = (today - la).days
                     if days_inactive > stale_threshold:
                         stats["stale_deals"] = stats["stale_deals"] + 1 if isinstance(stats["stale_deals"], int) else 1
+                        details = stats["stale_deal_details"]
+                        if isinstance(details, list):
+                            details.append(
+                                {
+                                    "id": deal_id,
+                                    "client_name": str(deal.get("client_name") or ""),
+                                    "stage": stage,
+                                    "stale_days": days_inactive,
+                                }
+                            )
                         if days_inactive > oldest_days:
                             oldest_days = days_inactive
                             stats["oldest_stale_id"] = deal_id
@@ -819,6 +865,16 @@ def collect_pipeline_stats(config: object) -> dict[str, object]:
         )
     except Exception:
         pass
+
+    details = stats.get("stale_deal_details")
+    if isinstance(details, list):
+        details.sort(
+            key=lambda d: (
+                -int(d.get("stale_days") or 0),
+                str(d.get("client_name") or ""),
+                str(d.get("id") or ""),
+            )
+        )
 
     return stats
 

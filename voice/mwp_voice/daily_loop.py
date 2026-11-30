@@ -59,6 +59,25 @@ processed). The intake is injectable exactly like the engine, and
 only the production composition passes it — a run composed by hand
 or by tests settles the day without touching transcripts.
 
+WP38 adds two more steps on the same terms, both injectable, both
+production-only, both contained exactly like the intake:
+
+* The core-five deadlines step (``core_five.collect_deadlines_detail``,
+  the template's deadline engine over the workspace config) runs
+  after the payload is built. Its overdue deadlines COUNT toward the
+  run's urgency tally — the live briefing's own deadlines source
+  drops overdue dates (its ``--within`` window starts at today), so
+  without this step an overdue deadline never made the day urgent.
+  The detail is also stamped into the payload's ``deadlines``
+  section for the brief renderers. A failure leaves the payload's
+  counts exactly as they were.
+* The knowledge maintenance step (``core_five.run_knowledge_maintenance``,
+  the note-taker's silent run) runs after the intake, folding the
+  intake's new meeting notes and the day's Drive changes into the
+  workspace wiki with a change-log entry. The result records only
+  whether anything changed — the brief surfaces it as one line,
+  "Notes updated", and nothing more.
+
 Cadence and coexistence:
 
 * The driver ticks every ``MWP_DAILY_LOOP_TICK_SECONDS`` (default
@@ -137,6 +156,10 @@ class DailyRunResult:
     failure: str | None = None  # exception class when status is failed
     notes_new: int | None = None  # WP34: meeting notes the intake wrote
     intake_failure: str | None = None  # WP34: intake exception class, if it failed
+    deadlines_overdue: int | None = None  # WP38: overdue deadlines in the run
+    deadlines_due_soon: int | None = None  # WP38: deadlines due within 30 days
+    knowledge_updated: bool | None = None  # WP38: the silent knowledge run changed notes
+    knowledge_failure: str | None = None  # WP38: knowledge exception class, if it failed
 
 
 # -- due-ness -------------------------------------------------------------------
@@ -277,12 +300,62 @@ def _production_intake(root: Path, config: Any) -> Mapping[str, Any]:
     return meeting_notes.run_intake(config, project_root=root)
 
 
+# A core step (WP38) is the core-five module's surface the loop uses:
+# today just the deadlines detail. Tests inject fakes; production
+# composes the real module.
+def _load_core() -> SimpleNamespace:
+    from . import core_five
+
+    return SimpleNamespace(
+        collect_deadlines_detail=core_five.collect_deadlines_detail,
+    )
+
+
+# A knowledge step (WP38) takes the workspace root, the loaded config
+# and the intake's result (or None) and returns the maintenance
+# result mapping. Tests inject fakes; production composes the real
+# silent run.
+Knowledge = Callable[[Path, Any, Mapping[str, Any] | None], Mapping[str, Any]]
+
+
+def _production_knowledge(
+    root: Path, config: Any, intake_result: Mapping[str, Any] | None
+) -> Mapping[str, Any]:
+    """The WP38 silent knowledge run over the real workspace.
+
+    Folds the intake's new meeting notes and the day's Drive changes
+    (one best-effort read through the briefing's own Drive source;
+    a Drive failure simply means no files are noted today).
+    """
+    from . import core_five
+
+    notes: list[Any] = []
+    if isinstance(intake_result, Mapping):
+        notes = list(intake_result.get("notes") or [])
+    drive_items: list[str] = []
+    try:
+        import daily_briefing
+
+        env = daily_briefing.collect_drive(config, root)
+        items = env.get("items") if isinstance(env, Mapping) else env
+        for item in items or []:
+            if isinstance(item, Mapping) and item.get("name"):
+                drive_items.append(str(item["name"]))
+    except Exception:
+        drive_items = []
+    return core_five.run_knowledge_maintenance(
+        config, root, meeting_notes=notes, drive_items=drive_items
+    )
+
+
 def run_daily_once(
     root: str | Path,
     *,
     engine: SimpleNamespace | None = None,
     now: datetime | None = None,
     intake: Intake | None = None,
+    core: SimpleNamespace | None = None,
+    knowledge: Knowledge | None = None,
 ) -> DailyRunResult:
     """Run the foundation's daily loop once over the workspace at ``root``.
 
@@ -334,12 +407,43 @@ def run_daily_once(
     if queue_before is not None and queue_total is not None:
         growth = queue_total - queue_before
         queue_new = growth if growth >= 0 else None
+    # WP38: the deadlines step rides the same run, right after the
+    # payload. Overdue deadlines join the urgency tally (the live
+    # briefing's window excludes them — see the module docstring) and
+    # the detail is stamped into the payload for the brief renderers.
+    # Contained like everything else here: a failure leaves the
+    # payload's counts exactly as they were.
+    deadlines_overdue: int | None = None
+    deadlines_due_soon: int | None = None
+    if failure is None and core is not None:
+        try:
+            detail = core.collect_deadlines_detail(config)
+            if isinstance(detail, Mapping) and detail.get("available"):
+                overdue_list = detail.get("overdue") or []
+                soon_list = detail.get("due_soon") or []
+                deadlines_overdue = len(overdue_list)
+                deadlines_due_soon = len(soon_list)
+                if counts["urgent"] is not None:
+                    counts["urgent"] += deadlines_overdue
+                else:
+                    counts["urgent"] = deadlines_overdue
+                if isinstance(payload, dict):
+                    sections = payload.get("sections")
+                    if isinstance(sections, dict):
+                        sections["deadlines"] = {
+                            "available": True,
+                            "overdue": list(overdue_list),
+                            "due_soon": list(soon_list),
+                        }
+        except Exception:
+            deadlines_overdue = deadlines_due_soon = None
     # WP34: the transcript intake rides the same run, after the payload
     # is built. Its failure is recorded by class and never turns a good
     # run failed — the day still settles, and the intake's own state
     # file makes tomorrow's retry skip whatever did get processed.
     notes_new: int | None = None
     intake_failure: str | None = None
+    intake_result: Mapping[str, Any] | None = None
     if failure is None and intake is not None:
         try:
             intake_result = intake(root, config)
@@ -347,6 +451,18 @@ def run_daily_once(
                 notes_new = _as_count(intake_result.get("processed"))
         except Exception as exc:
             intake_failure = type(exc).__name__
+    # WP38: the silent knowledge run comes last — it folds the
+    # intake's new meeting notes into the workspace wiki. Same
+    # containment: a failure is recorded by class, the day settles.
+    knowledge_updated: bool | None = None
+    knowledge_failure: str | None = None
+    if failure is None and knowledge is not None:
+        try:
+            knowledge_result = knowledge(root, config, intake_result)
+            if isinstance(knowledge_result, Mapping):
+                knowledge_updated = bool(knowledge_result.get("changed"))
+        except Exception as exc:
+            knowledge_failure = type(exc).__name__
     return DailyRunResult(
         status=STATUS_FAILED if failure is not None else STATUS_RAN,
         date=date,
@@ -359,6 +475,10 @@ def run_daily_once(
         failure=failure,
         notes_new=notes_new,
         intake_failure=intake_failure,
+        deadlines_overdue=deadlines_overdue,
+        deadlines_due_soon=deadlines_due_soon,
+        knowledge_updated=knowledge_updated,
+        knowledge_failure=knowledge_failure,
     )
 
 
@@ -371,7 +491,13 @@ Runner = Callable[[Path, datetime], DailyRunResult]
 
 
 def _production_runner(root: Path, now: datetime) -> DailyRunResult:
-    return run_daily_once(root, now=now, intake=_production_intake)
+    return run_daily_once(
+        root,
+        now=now,
+        intake=_production_intake,
+        core=_load_core(),
+        knowledge=_production_knowledge,
+    )
 
 
 class DailyLoopDriver:
@@ -435,6 +561,20 @@ class DailyLoopDriver:
                         "daily loop: meeting intake failed (%s); "
                         "it retries on the next run",
                         result.intake_failure,
+                    )
+                if result.deadlines_overdue:
+                    logger.info(
+                        "daily loop: %s overdue deadline(s) counted "
+                        "toward urgency",
+                        result.deadlines_overdue,
+                    )
+                if result.knowledge_updated:
+                    logger.info("daily loop: knowledge notes updated")
+                if result.knowledge_failure:
+                    logger.warning(
+                        "daily loop: knowledge maintenance failed (%s); "
+                        "it retries on the next run",
+                        result.knowledge_failure,
                     )
                 return STATUS_RAN
             logger.warning(
