@@ -16,6 +16,12 @@ docs/wiring-audit-2026-11-30.md. It adds:
 * ``GET /api/me`` — the signed-in owner's email, name, business name
   and plan as JSON, or 401.
 * ``POST /auth/logout`` — clears the session cookie.
+* ``GET /api/wizard`` and ``PUT /api/wizard`` (WP29) — the setup
+  wizard's state, read and merged per signed-in owner. The wizard's
+  step 6 PIN is accepted only here, hashed on arrival with the
+  worker's exact PBKDF2 scheme (see :func:`hash_pin`), and stored as
+  a hash in the business record; the raw PIN is never kept, logged,
+  or echoed.
 
 Accounts live in a SQLite database (``MWP_ACCOUNTS_DB``): an ``owners``
 table keyed by (provider, provider_subject) and a ``businesses`` table
@@ -47,6 +53,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -78,6 +85,10 @@ class AuthError(Exception):
 
 class NotConfigured(AuthError):
     """The provider's OAuth client secret is not set on this server."""
+
+
+class WizardError(AuthError):
+    """A wizard update failed validation; nothing was stored."""
 
 
 @dataclass(frozen=True)
@@ -285,6 +296,14 @@ class AccountStore:
             ).fetchone()
         return json.loads(row["record"]) if row else None
 
+    def save_business(self, owner_id: str, business: dict) -> None:
+        """Replace an owner's business record (the wizard's writes)."""
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE businesses SET record = ? WHERE owner_id = ?",
+                (json.dumps(business), owner_id),
+            )
+
     def create_owner_with_business(self, owner: dict, business: dict) -> None:
         with self._lock, self._connect() as conn:
             conn.execute(
@@ -365,6 +384,49 @@ def read_session_value(value: str | None, secret: str, *, now: float | None = No
     except Exception:
         return None
     return owner_id
+
+
+# ---------------------------------------------------------------------------
+# The call PIN hash (WP29) — the worker's scheme, copied exactly
+#
+# The wizard's step 6 collects the owner's call PIN. The worker judges
+# PINs on a call with voice/mwp_voice/pin_gate.py (railway-worker
+# branch): PBKDF2-HMAC-SHA256, 200,000 iterations, a 16-byte random
+# salt, stored as "pbkdf2_sha256$<iterations>$<salt hex>$<digest hex>".
+# The two functions below reproduce that scheme byte for byte so a
+# hash written here verifies there. If pin_gate's parameters ever
+# change, these must change with it — the WP29 tests pin the format.
+
+_PIN_HASH_SCHEME = "pbkdf2_sha256"
+_PIN_HASH_ITERATIONS = 200_000
+_PIN_SALT_BYTES = 16
+
+
+def hash_pin(pin: str) -> str:
+    """The stored form of a PIN: scheme, iterations, salt, digest."""
+    salt = secrets.token_bytes(_PIN_SALT_BYTES)
+    digest = hashlib.pbkdf2_hmac("sha256", pin.encode("utf-8"), salt, _PIN_HASH_ITERATIONS)
+    return f"{_PIN_HASH_SCHEME}${_PIN_HASH_ITERATIONS}${salt.hex()}${digest.hex()}"
+
+
+def verify_pin_hash(stored: str | None, pin: str) -> bool:
+    """Constant-time check of a candidate PIN against a stored hash.
+
+    Mirrors pin_gate.verify_pin_hash: a malformed stored value is
+    simply False, never an exception.
+    """
+    if not stored or not pin:
+        return False
+    try:
+        scheme, iterations, salt_hex, digest_hex = stored.split("$")
+        if scheme != _PIN_HASH_SCHEME:
+            return False
+        candidate = hashlib.pbkdf2_hmac(
+            "sha256", pin.encode("utf-8"), bytes.fromhex(salt_hex), int(iterations)
+        )
+    except (ValueError, TypeError):
+        return False
+    return hmac.compare_digest(candidate.hex(), digest_hex)
 
 
 # ---------------------------------------------------------------------------
@@ -517,3 +579,227 @@ class AuthService:
         if business is None:
             return None
         return owner, business
+
+    # -- the setup wizard (WP29) -----------------------------------------
+    #
+    # The wizard's choices live in the business record under "wizard",
+    # and the ones the worker's record shape already names are mirrored
+    # onto it: business_name, plan, assistant_name, owner_phone (the
+    # owner's mobile), number (the chosen WorkPal number) and pin_hash.
+    # The mailbox connection itself stays the connector hub's job: the
+    # wizard records which mailbox the owner picked (email_provider +
+    # email_address), it does not pretend to have connected it.
+
+    def wizard_state(self, owner_id: str) -> dict:
+        """The owner's public wizard state (never the PIN or its hash)."""
+        business = self.store.get_business(owner_id)
+        if business is None:
+            raise AuthError("this account has no business record")
+        return _public_wizard_state(business)
+
+    def update_wizard(self, owner_id: str, payload: object) -> dict:
+        """Validate and merge one wizard update; returns the new state.
+
+        Validation is all-or-nothing: any bad field raises WizardError
+        before anything is stored. The PIN, when present, is hashed
+        here and only the hash is kept — the raw value never reaches
+        the store, a log, or the response.
+        """
+        business = self.store.get_business(owner_id)
+        if business is None:
+            raise AuthError("this account has no business record")
+        cleaned, pin = _validate_wizard_payload(payload)
+        wizard = dict(business.get("wizard") or {})
+        wizard.update(cleaned)
+        if pin is not None:
+            business["pin_hash"] = hash_pin(pin)
+        # Mirror the fields the worker's record shape already names.
+        if "business_name" in cleaned:
+            business["business_name"] = cleaned["business_name"]
+        if "plan" in cleaned:
+            business["plan"] = cleaned["plan"]
+        if "number_choice" in cleaned:
+            business["number"] = cleaned["number_choice"]
+        if "assistant_name" in cleaned:
+            business["assistant_name"] = cleaned["assistant_name"]
+        if "owner_mobile" in cleaned:
+            business["owner_phone"] = cleaned["owner_mobile"]
+        # The call-permission rule is judged on the merged state: a
+        # permission granted in an earlier step still needs its mobile.
+        if wizard.get("call_permission"):
+            digits = sum(ch.isdigit() for ch in wizard.get("owner_mobile", ""))
+            if digits < 7:
+                raise WizardError(
+                    "a mobile number with at least 7 digits is needed "
+                    "when WorkPal may call you"
+                )
+        wizard["wizard_complete"] = _wizard_complete(wizard, business)
+        business["wizard"] = wizard
+        self.store.save_business(owner_id, business)
+        self._sync_company_yaml(business)
+        return _public_wizard_state(business)
+
+    def _sync_company_yaml(self, business: dict) -> None:
+        """Rewrite the workspace company.yaml from the record.
+
+        Only the lines the record owns change — the business name under
+        ``company:``, and the assistant name / voice when the file's
+        shape has an ``assistant:`` section carrying those keys. Every
+        other line (comments, sections this service does not own) is
+        preserved exactly.
+        """
+        workspace_root = business.get("workspace_root") or ""
+        if not workspace_root:
+            return
+        workspace = Path(workspace_root)
+        path = workspace / "company.yaml"
+        if not path.exists():
+            self._create_workspace(workspace, business.get("business_name") or "My business")
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            return
+        wizard = business.get("wizard") or {}
+        updated = _set_yaml_section_value(
+            text, "company", "name", business.get("business_name") or ""
+        )
+        if wizard.get("assistant_name"):
+            updated = _set_yaml_section_value(
+                updated, "assistant", "name", wizard["assistant_name"]
+            )
+        if wizard.get("voice"):
+            updated = _set_yaml_section_value(
+                updated, "assistant", "voice", wizard["voice"]
+            )
+        if updated != text:
+            path.write_text(updated, encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# The wizard's field rules (WP29)
+
+WIZARD_PLANS = ("free", "workpal", "team")
+
+# String fields the wizard may send, with their length caps. "pin" is
+# deliberately not one of them: it is handled apart and never stored.
+_WIZARD_STRING_FIELDS = {
+    "business_name": 120,
+    "business_does": 500,
+    "business_based": 120,
+    "kind_of_work": 60,
+    "email_provider": 40,
+    "email_address": 254,
+    "number_choice": 40,
+    "voice": 80,
+    "assistant_name": 80,
+    "owner_mobile": 40,
+}
+
+# The wizard keys the public state exposes (pin_hash is not a wizard
+# key at all; it lives on the record and is never returned).
+_WIZARD_PUBLIC_KEYS = (
+    "kind_of_work",
+    "jobs",
+    "business_name",
+    "business_does",
+    "business_based",
+    "email_provider",
+    "email_address",
+    "plan",
+    "number_choice",
+    "voice",
+    "assistant_name",
+    "owner_mobile",
+    "call_permission",
+)
+
+
+def _public_wizard_state(business: dict) -> dict:
+    wizard = business.get("wizard") or {}
+    return {
+        "business_id": business.get("business_id", ""),
+        "wizard": {k: wizard[k] for k in _WIZARD_PUBLIC_KEYS if k in wizard},
+        "pin_set": bool(business.get("pin_hash")),
+        "wizard_complete": bool(wizard.get("wizard_complete")),
+    }
+
+
+def _wizard_complete(wizard: dict, business: dict) -> bool:
+    """True when steps 2, 5 and 6 have all given the wizard their fields.
+
+    Step 2 is the business details (what the business does, or the
+    real name the signup carried), step 5 the plan, step 6 the mobile
+    plus the PIN (judged by its stored hash, never the raw value).
+    """
+    step2 = bool(wizard.get("business_does") or wizard.get("business_name"))
+    step5 = bool(wizard.get("plan"))
+    step6 = bool(wizard.get("owner_mobile")) and bool(business.get("pin_hash"))
+    return step2 and step5 and step6
+
+
+def _validate_wizard_payload(payload: object) -> tuple[dict, str | None]:
+    """A wizard PUT body as (cleaned fields, raw PIN or None).
+
+    Raises WizardError on the first bad field; the caller stores
+    nothing in that case. Unknown keys are ignored, so a newer wizard
+    can send fields an older server does not know yet.
+    """
+    if not isinstance(payload, dict):
+        raise WizardError("the wizard update must be a JSON object")
+    cleaned: dict = {}
+    for key, cap in _WIZARD_STRING_FIELDS.items():
+        if key not in payload or payload[key] is None:
+            continue
+        value = payload[key]
+        if not isinstance(value, str):
+            raise WizardError(f"{key} must be text")
+        value = value.strip()
+        if len(value) > cap:
+            raise WizardError(f"{key} is too long")
+        cleaned[key] = value
+    if "email_address" in cleaned and cleaned["email_address"] and "@" not in cleaned["email_address"]:
+        raise WizardError("email_address does not look like an email address")
+    if "plan" in payload and payload["plan"] is not None:
+        if payload["plan"] not in WIZARD_PLANS:
+            raise WizardError("plan must be one of: " + ", ".join(WIZARD_PLANS))
+        cleaned["plan"] = payload["plan"]
+    if "jobs" in payload and payload["jobs"] is not None:
+        jobs = payload["jobs"]
+        if not isinstance(jobs, list) or any(not isinstance(j, str) for j in jobs):
+            raise WizardError("jobs must be a list of job names")
+        cleaned["jobs"] = [j.strip() for j in jobs if j.strip()][:50]
+        if any(len(j) > 200 for j in cleaned["jobs"]):
+            raise WizardError("a job name is too long")
+    if "call_permission" in payload and payload["call_permission"] is not None:
+        if not isinstance(payload["call_permission"], bool):
+            raise WizardError("call_permission must be true or false")
+        cleaned["call_permission"] = payload["call_permission"]
+    pin: str | None = None
+    if "pin" in payload and payload["pin"] is not None:
+        candidate = payload["pin"]
+        if not isinstance(candidate, str) or not re.fullmatch(r"[0-9]{6}", candidate):
+            raise WizardError("the PIN must be exactly 6 digits")
+        pin = candidate
+    return cleaned, pin
+
+
+def _set_yaml_section_value(text: str, section: str, key: str, value: str) -> str:
+    """Set one ``key:`` under a top-level ``section:`` in YAML text.
+
+    Line-based on purpose: the file is a template full of comments and
+    sections this service does not own, so only the one value line
+    changes and everything else is preserved byte for byte. A missing
+    section or key leaves the text unchanged.
+    """
+    lines = text.split("\n")
+    in_section = False
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if line and not line[0].isspace() and stripped.endswith(":") and not stripped.startswith("#"):
+            in_section = stripped[:-1].strip() == section
+            continue
+        if in_section and re.match(rf"^\s+{re.escape(key)}\s*:", line):
+            indent = line[: len(line) - len(line.lstrip())]
+            lines[i] = f"{indent}{key}: {json.dumps(value, ensure_ascii=False)}"
+            break
+    return "\n".join(lines)

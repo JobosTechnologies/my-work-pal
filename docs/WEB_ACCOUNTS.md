@@ -15,6 +15,8 @@ accounts. Code: `web_auth.py` (the flow and the store) wired into
 | `GET /auth/microsoft/callback` | Same, for Microsoft (profile from Microsoft Graph `/me`). |
 | `GET /api/me` | The signed-in owner's `email`, `name`, `provider`, `business_id`, `business_name`, `plan` as JSON; 401 when there is no valid session. |
 | `POST /auth/logout` | Clears the session cookie (`Max-Age=0`). |
+| `GET /api/wizard` | The signed-in owner's wizard state (WP29); 401 without a session. Never carries the PIN or its hash — only `pin_set`. |
+| `PUT /api/wizard` | Merges one wizard update into the owner's business record (WP29); 401 without a session, 400 on a validation failure, in which case nothing is stored. |
 
 Everything else is served exactly as before: the landing at `/`, the
 app under `/app/`. The landing's Google and Microsoft buttons (signup
@@ -34,12 +36,12 @@ duplicate.
   name, created_at.
 * A `businesses` row: one JSON record in the worker registry's
   `BusinessRecord` shape (see `voice/mwp_voice/business_registry.py`)
-  plus one extra field, **`plan`, default `"free"`**. Follow-up: add
-  the same `plan` field to the worker-side `BusinessRecord` so the
-  worker reads it natively (its `from_dict` already ignores unknown
-  keys, so these records are readable there today). The business name
-  starts as a placeholder ("<owner name>'s business"); the setup
-  wizard collects the real one (audit item 9).
+  plus one extra field, **`plan`, default `"free"`**. The worker-side
+  `BusinessRecord` gained the same `plan` field in WP29, so the
+  worker reads it natively (records written before that load as
+  `"free"`). The business name starts as a placeholder ("<owner
+  name>'s business"); the setup wizard collects the real one
+  (audit item 9, WP29 below).
 * A workspace directory `<MWP_WORKSPACES_DIR>/<business_id>/` with a
   `company.yaml` seeded from `examples/company.yaml` with the business
   name filled in. The remaining values are the example defaults the
@@ -48,6 +50,54 @@ duplicate.
 Note the two stores: this SQLite database is the web service's account
 store. The worker's file registry is a separate store today; making
 the wizard write through one path is audit item 9, not this one.
+
+## The setup wizard (WP29)
+
+Audit item 9: the landing wizard's six steps stop being page-local
+state. Signed in, each step's Continue PUTs that step's fields to
+`/api/wizard`, the wizard opens prefilled from `GET /api/wizard`, and
+Finish PUTs everything — step 6 and its PIN included — before going
+to `/app/`. Not signed in, the wizard behaves exactly as the preview
+it was, and step 6 says plainly that signing in is what saves the
+setup.
+
+What a PUT accepts (all fields optional; unknown keys are ignored):
+
+| Field | From | Rule |
+| --- | --- | --- |
+| `kind_of_work`, `jobs` | step 1 | `jobs` is a list of job names |
+| `business_name`, `business_does`, `business_based` | step 2 (the name itself comes from the signup) | text |
+| `email_provider`, `email_address` | step 3 | the mailbox the owner picked — recorded as a choice; connecting it stays the connector hub's job, and nothing here pretends otherwise |
+| `plan` | step 5 | one of `free`, `workpal`, `team` |
+| `number_choice` | step 5 | the number picked from the list, recorded as data — buying it from a carrier is audit item 10, not this one |
+| `voice`, `assistant_name` | step 5 / the app | text |
+| `owner_mobile`, `call_permission` | step 6 | when `call_permission` is true, the (merged) mobile must carry at least 7 digits |
+| `pin` | step 6 | exactly 6 digits; see below |
+
+Validation is all-or-nothing: one bad field fails the whole PUT with
+a 400 and nothing is stored. The choices live in the business record
+under `wizard`; the fields the worker's record shape already names
+are mirrored onto it (`business_name`, `plan`, `assistant_name`,
+`owner_phone` from `owner_mobile`, `number` from `number_choice`,
+`pin_hash`). `wizard_complete` turns true when steps 2, 5 and 6 have
+all landed. Each accepted PUT also rewrites the workspace
+`company.yaml` from the record — the business name under `company:`,
+plus the assistant name and voice when the file has an `assistant:`
+section carrying those keys; every other line is preserved.
+
+The PIN deserves its own paragraph. It is accepted only over the
+authenticated PUT, hashed on arrival, and never stored, logged, or
+echoed — responses carry `pin_set: true/false` and nothing more. The
+hash is the worker's exact scheme (`voice/mwp_voice/pin_gate.py`:
+PBKDF2-HMAC-SHA256, 200,000 iterations, 16-byte salt, stored as
+`pbkdf2_sha256$200000$<salt hex>$<digest hex>`), so the hash the
+wizard writes is the hash the worker's gate verifies on a call; the
+WP29 tests judge web-written hashes with the worker's own verify.
+
+Deliberately still preview: the step 6 "test call" button plays the
+sample brief and is labelled that way on the page — a real test call
+waits on the carrier work (audit item 10). Step 3's connect button
+likewise connects nothing yet; the wizard records the choice.
 
 ## Sessions
 

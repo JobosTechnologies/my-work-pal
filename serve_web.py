@@ -12,6 +12,8 @@ handful of routes before the file server sees them:
     GET  /auth/google/start, /auth/microsoft/start   begin OAuth sign-in
     GET  /auth/google/callback, /auth/microsoft/callback
     GET  /api/me                                     session as JSON
+    GET  /api/wizard                                 the wizard's state
+    PUT  /api/wizard                                 merge a wizard update
     POST /auth/logout                                clear the cookie
 
 Everything else is served exactly as before. See docs/WEB_ACCOUNTS.md
@@ -32,6 +34,7 @@ from web_auth import (
     AuthService,
     NotConfigured,
     WebAuthConfig,
+    WizardError,
 )
 
 BASE = Path(__file__).resolve().parent / "ui"
@@ -141,6 +144,54 @@ class Handler(SimpleHTTPRequestHandler):
             },
         )
 
+    # -- WP29 routes ------------------------------------------------------
+
+    def _session_owner_id(self) -> str | None:
+        found = self._auth.owner_for_session(self._session_cookie_value())
+        return found[0]["id"] if found else None
+
+    def _api_wizard_get(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        try:
+            state = self._auth.wizard_state(owner_id)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(200, state)
+
+    def _api_wizard_put(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length > 65536:
+            self._send_json(413, {"error": "the wizard update is too large"})
+            return
+        raw = self.rfile.read(length) if length > 0 else b""
+        try:
+            payload = json.loads(raw.decode("utf-8")) if raw else None
+        except (ValueError, UnicodeDecodeError):
+            self._send_json(400, {"error": "the wizard update must be JSON"})
+            return
+        # The body can carry the step 6 PIN: it is never logged here or
+        # in web_auth — it is hashed on arrival and only the hash kept.
+        try:
+            state = self._auth.update_wizard(owner_id, payload)
+        except WizardError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(200, state)
+
     def _logout(self) -> None:
         body = b'{"ok": true}'
         self.send_response(200)
@@ -164,12 +215,22 @@ class Handler(SimpleHTTPRequestHandler):
         if parts.path == "/api/me":
             self._api_me()
             return
+        if parts.path == "/api/wizard":
+            self._api_wizard_get()
+            return
         super().do_GET()
 
     def do_POST(self):
         parts = urllib.parse.urlsplit(self.path)
         if parts.path == "/auth/logout":
             self._logout()
+            return
+        self._send_json(404, {"error": "not found"})
+
+    def do_PUT(self):
+        parts = urllib.parse.urlsplit(self.path)
+        if parts.path == "/api/wizard":
+            self._api_wizard_put()
             return
         self._send_json(404, {"error": "not found"})
 
