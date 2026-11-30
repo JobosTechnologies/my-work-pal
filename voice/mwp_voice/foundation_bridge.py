@@ -24,6 +24,11 @@ Sample mode reuses the foundation demo's own workspace preparation
 (``demo_flow``) so the voice layer is exercised against exactly the data and
 code path the flagship demo proves, with a stand-in mailbox: no mail leaves
 the machine and no credentials exist anywhere in this module.
+
+Real mode (WP22, :meth:`VoiceBridge.open`) stands over the owner's actual
+workspace directory instead: the same config, ``state.db`` and audit log
+the local pilot uses, with the provider's real client as the mailbox, so
+what a call approves and records is still there on the next call.
 """
 from __future__ import annotations
 
@@ -78,6 +83,58 @@ class ExecutionOutcome:
     message_id: str | None = None
 
 
+def _workspace_provider(root: Path, config: Any) -> str:
+    """The workspace provider a real root names, in the pilot's order.
+
+    ``connections.yaml`` (``integrations.workspace.provider``) wins;
+    otherwise a ``google:`` section in the company config means the
+    ``google_api`` provider; otherwise the workspace is the demo
+    provider over real files.
+    """
+    connections = root / "connections.yaml"
+    if connections.is_file():
+        try:
+            import yaml
+
+            data = yaml.safe_load(connections.read_text(encoding="utf-8")) or {}
+            provider = (
+                (data.get("integrations") or {}).get("workspace") or {}
+            ).get("provider")
+            if provider:
+                return str(provider)
+        except Exception:
+            pass  # a broken connections file falls through to the config
+    try:
+        if config.get("google"):
+            return "google_api"
+    except Exception:
+        pass
+    return "demo"
+
+
+def _workspace_mailbox(provider: str, config: Any, root: Path) -> Any:
+    """The execution client for a real workspace's provider.
+
+    ``google_api`` gets the provider's real client (it shells out to
+    the shipped ``google_api.py`` with the owner's stored token, the
+    pilot's own path). ``demo`` keeps the stand-in mailbox over the
+    real files. Anything else is not wired into the voice bridge yet
+    and must say so loudly rather than fake a send.
+    """
+    if provider == "google_api":
+        from providers.google_workspace import GoogleWorkspaceClient
+
+        return GoogleWorkspaceClient(config)
+    if provider == "demo":
+        import demo_flow
+
+        return demo_flow._demo_mailbox_class()(config)
+    raise RuntimeError(
+        f"workspace provider {provider!r} at {root} is not wired into "
+        "the voice bridge yet; only google_api and demo are"
+    )
+
+
 class ApprovalGateway:
     """The human side of approval, and the only holder of the signing key.
 
@@ -120,14 +177,28 @@ class ApprovalGateway:
 class VoiceBridge:
     """Read, cancel, execute-approved: the voice layer's foundation access."""
 
-    def __init__(self, config: Any, root: Path, cfg_path: Path, stack: ExitStack) -> None:
+    def __init__(
+        self,
+        config: Any,
+        root: Path,
+        cfg_path: Path,
+        stack: ExitStack,
+        *,
+        mailbox: Any = None,
+        real: bool = False,
+        provider: str = "demo",
+    ) -> None:
         self._config = config
         self._root = root
         self._cfg_path = cfg_path
         self._stack = stack
-        import demo_flow
+        self._real = real
+        self._provider = provider
+        if mailbox is None:
+            import demo_flow
 
-        self._mailbox = demo_flow._demo_mailbox_class()(config)
+            mailbox = demo_flow._demo_mailbox_class()(config)
+        self._mailbox = mailbox
 
     # -- construction ------------------------------------------------------
 
@@ -154,6 +225,56 @@ class VoiceBridge:
         bridge._gateway = ApprovalGateway(config, signer)
         return bridge
 
+    @classmethod
+    def open(cls, root: Path | str) -> "VoiceBridge":
+        """A bridge over the owner's REAL workspace at ``root`` (WP22).
+
+        The layout is the pilot's: ``company.yaml`` (whose
+        ``paths.project_root`` names this same root), ``state.db`` and
+        the ``.audit`` log under one directory, plus a
+        ``connections.yaml`` naming the workspace provider when there is
+        one. Nothing is prepared or seeded: the config is loaded as it
+        stands, a gateway signer is generated and enrolled into the
+        workspace's own store (the enrolment persists in ``state.db``,
+        so approvals signed on this process verify against it), and the
+        mailbox is the provider's real client — for the ``google_api``
+        provider, :class:`providers.google_workspace.GoogleWorkspaceClient`,
+        which drives the shipped ``shared/scripts/google_api.py`` with
+        the owner's stored token, exactly as the local pilot does.
+
+        State therefore persists across calls and across bridges opened
+        over the same root. It persists across restarts only if the
+        deploy mounts persistent storage at this path — that part is
+        the host's job, not the code's.
+        """
+        import config_loader
+        from approval_signing import GatewaySigner
+
+        root = Path(root).expanduser()
+        cfg_path = root / "company.yaml"
+        if not cfg_path.is_file():
+            raise RuntimeError(
+                f"no company.yaml in the workspace at {root}: "
+                "MWP_WORKSPACE_DIR must name a real owner workspace "
+                "(company.yaml, state.db, .audit/)"
+            )
+        config = config_loader.load_config(cfg_path)
+        if config is None:
+            raise RuntimeError(
+                f"the workspace config at {cfg_path} did not load; "
+                "see the config error above"
+            )
+        provider = _workspace_provider(root, config)
+        mailbox = _workspace_mailbox(provider, config, root)
+        signer = GatewaySigner.generate()
+        signer.enrol(config)
+        bridge = cls(
+            config, root, cfg_path, ExitStack(),
+            mailbox=mailbox, real=True, provider=provider,
+        )
+        bridge._gateway = ApprovalGateway(config, signer)
+        return bridge
+
     def close(self) -> None:
         self._stack.close()
 
@@ -169,14 +290,34 @@ class VoiceBridge:
         return self._gateway
 
     @property
+    def root(self) -> Path:
+        """The workspace root this bridge stands over."""
+        return self._root
+
+    @property
+    def workspace_provider(self) -> str:
+        """The provider this workspace executes through (``demo`` in sample mode)."""
+        return self._provider
+
+    @property
     def sent(self) -> list[dict[str, Any]]:
-        """Messages the stand-in mailbox has 'sent' (nothing leaves the machine)."""
-        return list(self._mailbox.sent)
+        """Messages the stand-in mailbox has 'sent' (nothing leaves the machine).
+
+        A real provider's client keeps no such list — its sends are real
+        and are read back from the provider — so this is empty there.
+        """
+        return list(getattr(self._mailbox, "sent", []))
 
     # -- reading -----------------------------------------------------------
 
     def morning_brief(self) -> str:
         """The foundation's daily-loop brief, rendered as text (read-only)."""
+        if self._real:
+            import briefing_renderer
+            import daily_briefing
+
+            briefing = daily_briefing.build_briefing(str(self._cfg_path))
+            return briefing_renderer.render(briefing, "text")
         import demo_flow
 
         return demo_flow._briefing(self._cfg_path)
@@ -243,6 +384,25 @@ class VoiceBridge:
         action_type = str(action.get("type") or action.get("action_type") or "")
         return get_action_risk(action_type)
 
+    def make_pin_gate(self, stored_hash: str | None) -> Any:
+        """A PIN gate wired to this workspace (WP22).
+
+        The audit road is the bridge's own, as before. On a real
+        workspace the gate also gets the workspace's attempt store
+        (``pin_attempts.json`` beside ``state.db``: counts only, never
+        digits), so failed attempts and holds persist across calls.
+        On the throwaway sample workspace the gate stays in-memory,
+        like everything else there.
+        """
+        from .pin_gate import JsonFilePinAttemptStore, PinGate
+
+        store = (
+            JsonFilePinAttemptStore(self._root / "pin_attempts.json")
+            if self._real
+            else None
+        )
+        return PinGate(stored_hash, audit=self.note_pin_audit, store=store)
+
     def note_pin_audit(self, action_id: str, status: str, detail: str = "") -> None:
         """Append one PIN-gate record to the foundation audit log.
 
@@ -270,6 +430,58 @@ class VoiceBridge:
             )
         except Exception:
             pass
+
+    def record_caller_note(self, text: str, caller: str | None = None) -> str:
+        """Record a message left by an unverified caller (WP22).
+
+        The note lands in the workspace's audit log — the record the
+        owner already reads — under a fresh note id, with the caller's
+        number as the target. Nothing else about the business is read
+        or written. Returns the note id. Best-effort like the other
+        audit writes: a logging failure must never break a call, but
+        the id is returned either way.
+        """
+        import uuid
+
+        note_id = f"note-{uuid.uuid4().hex[:12]}"
+        try:
+            from workspace_audit import audit_workspace_action
+
+            audit_workspace_action(
+                self._config,
+                "voice",
+                "caller.message",
+                "voice",
+                target=caller or "",
+                status="message_left",
+                extra={"note_id": note_id, "caller": caller or "", "message": text},
+            )
+        except Exception:
+            pass
+        return note_id
+
+    def caller_notes(self) -> list[dict[str, Any]]:
+        """Messages left by unverified callers, oldest first (WP22)."""
+        log = self._root / ".audit" / "workspace.log"
+        if not log.exists():
+            return []
+        notes = []
+        for line in log.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            entry = json.loads(line)
+            extra = entry.get("extra") or {}
+            note_id = entry.get("note_id") or extra.get("note_id")
+            if note_id and entry.get("status") == "message_left":
+                notes.append(
+                    {
+                        "note_id": note_id,
+                        "caller": entry.get("target") or extra.get("caller") or "",
+                        "message": extra.get("message", ""),
+                        "timestamp": entry.get("timestamp"),
+                    }
+                )
+        return notes
 
     def audit_trail(self, action_id: str) -> list[dict[str, Any]]:
         """This action's entries from the foundation audit log, in order."""
@@ -324,7 +536,7 @@ class VoiceBridge:
         return state_db.create_pending_action(
             self._config,
             "gmail.send",
-            "demo",
+            self._provider,
             to,
             {"to": to, "subject": subject, "body": body},
             summary=summary or f"Send email to {to}: {subject}",

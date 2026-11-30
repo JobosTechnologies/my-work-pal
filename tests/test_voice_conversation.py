@@ -69,6 +69,7 @@ def test_engine_holds_no_approval_power(workspace):
     # Hearing a yes produces a decision event, not an approval: the action
     # is still only 'requested' until the gateway signs.
     engine.start(owner_confirmed=True)
+    engine.note_readback_delivered()  # the read-back turn played out (WP22)
     result = engine.hear("Yes, go ahead")
     assert [e.kind for e in result.events] == ["decision_made"]
     items = workspace.queue_items()

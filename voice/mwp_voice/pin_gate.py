@@ -33,8 +33,30 @@ Behaviour, deliberately explicit:
   the normal clear-yes path, and the audit log records
   ``pin_not_configured`` for the critical item, so the gap is on the
   record rather than silent.
-* Attempt counts are per call and per action, and a decline or a hold
-  does not reset them: cycling yes/no cannot buy fresh guesses.
+* Attempt counts are per action, and a decline or a hold does not reset
+  them: cycling yes/no cannot buy fresh guesses.
+
+WP22 hardening:
+
+* Attempt counts persist across calls when the gate is given a store
+  (the worker's real-workspace gate stores them in a counts-only JSON
+  file in the workspace, via the bridge). An item whose attempts were
+  already exhausted when a call *starts* is locked for that call: the
+  PIN step does not open for it until the owner clears the hold by
+  handling the action in the queue (any state other than ``requested``
+  clears it — see :meth:`PinGate.is_locked` and :meth:`PinGate.clear`).
+  A hold reached during the call itself keeps WP19's behaviour: the
+  owner may still complete with the correct PIN on that same call
+  after a fresh read-back, because the counter was not reset, only
+  continued.
+* A PIN is at least 6 digits when set (the CLI enforces it).
+* The PIN can be entered on the phone keypad: the LiveKit stack in
+  this repo receives SIP DTMF (the room's ``sip_dtmf_received``
+  event), so the worker feeds keypad digits to
+  :class:`DtmfPinBuffer` and judges them with
+  :meth:`PinGate.check_digits` — the digits never become speech, never
+  enter a transcript, and are never logged. Spoken entry remains as
+  the fallback for paths without DTMF.
 
 Audit records go through an injected callable (the worker wires it to
 ``VoiceBridge.note_pin_audit``); with no callable they are skipped, so
@@ -44,10 +66,12 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import os
 import re
 from dataclasses import dataclass
-from typing import Callable
+from pathlib import Path
+from typing import Callable, Protocol
 
 # The foundation risk level that makes an approval critical. Kept as a
 # named constant so the mapping is one obvious line: action_risk rates
@@ -56,6 +80,10 @@ from typing import Callable
 CRITICAL_RISK_LEVEL = "high"
 
 MAX_PIN_ATTEMPTS = 3
+
+# A PIN is at least this many digits when set (enforced by the CLI
+# below). Four digits was the WP19 floor; six is the WP22 floor.
+MIN_PIN_LENGTH = 6
 
 _HASH_SCHEME = "pbkdf2_sha256"
 _HASH_ITERATIONS = 200_000
@@ -144,6 +172,87 @@ def normalise_spoken_pin(text: str) -> str | None:
     return joined or None
 
 
+class PinAttemptStore(Protocol):
+    """Where attempt counts live between calls: counts only, never digits."""
+
+    def load(self) -> dict[str, int]: ...
+
+    def save(self, counts: dict[str, int]) -> None: ...
+
+
+class JsonFilePinAttemptStore:
+    """Attempt counts in a JSON file in the workspace (WP22).
+
+    The file maps action id to failed-attempt count — nothing else.
+    A missing or corrupt file reads as no attempts: the gate fails
+    open on *history* (the PIN itself still has to match), and the
+    next save rewrites the file cleanly. Writes are atomic
+    (tmp + replace) so a crashed call cannot leave a torn file.
+    """
+
+    def __init__(self, path: Path | str) -> None:
+        self._path = Path(path)
+
+    def load(self) -> dict[str, int]:
+        try:
+            data = json.loads(self._path.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        counts: dict[str, int] = {}
+        for key, value in data.items():
+            try:
+                counts[str(key)] = int(value)
+            except (TypeError, ValueError):
+                continue
+        return counts
+
+    def save(self, counts: dict[str, int]) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self._path.with_suffix(self._path.suffix + ".tmp")
+        tmp.write_text(json.dumps(counts, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, self._path)
+
+
+class DtmfPinBuffer:
+    """Keypad digits for one PIN entry (WP22).
+
+    The worker feeds each ``sip_dtmf_received`` digit here while a PIN
+    step is pending. ``#`` submits the buffered digits (returned from
+    :meth:`feed`); ``*`` clears them; anything that is not a digit,
+    ``#`` or ``*`` is ignored. The buffer is the only place keypad
+    digits exist, and it is never logged or transcribed.
+    """
+
+    MAX_DIGITS = 12
+
+    def __init__(self) -> None:
+        self._digits: list[str] = []
+
+    def feed(self, digit: str) -> str | None:
+        """One keypad press; the submitted PIN on ``#``, else None."""
+        if digit == "#":
+            submitted = "".join(self._digits)
+            self._digits = []
+            return submitted or None
+        if digit == "*":
+            self._digits = []
+            return None
+        if digit.isdigit() and len(digit) == 1:
+            if len(self._digits) < self.MAX_DIGITS:
+                self._digits.append(digit)
+        return None
+
+    def reset(self) -> None:
+        self._digits = []
+
+    @property
+    def pending(self) -> str:
+        """The digits buffered so far (test/inspection only)."""
+        return "".join(self._digits)
+
+
 @dataclass(frozen=True)
 class PinCheck:
     """The outcome of one PIN utterance against one action."""
@@ -155,11 +264,17 @@ class PinCheck:
 
 
 class PinGate:
-    """Per-call PIN state: configuration, attempts, and the audit trail.
+    """PIN state for critical approvals: configuration, attempts, audit.
 
     Constructed by the call's owner channel (the worker; the mock driver
     in tests) with the stored hash — or None, the not-configured pilot
     path. The conversation layers ask; this gate answers and remembers.
+
+    Attempts live in memory for the call and, when a ``store`` is
+    supplied (the real workspace's counts file, WP22), across calls.
+    The gate also remembers, per action, whether the attempts were
+    already exhausted when this call first touched the action — the
+    arrival snapshot behind :meth:`is_locked`.
     """
 
     def __init__(
@@ -168,11 +283,14 @@ class PinGate:
         *,
         audit: AuditFn | None = None,
         max_attempts: int = MAX_PIN_ATTEMPTS,
+        store: PinAttemptStore | None = None,
     ) -> None:
         self._stored_hash = stored_hash or None
         self._audit = audit
         self._max_attempts = max_attempts
-        self._attempts: dict[str, int] = {}
+        self._store = store
+        self._attempts: dict[str, int] = store.load() if store is not None else {}
+        self._held_on_arrival: dict[str, bool] = {}
 
     @property
     def configured(self) -> bool:
@@ -185,13 +303,87 @@ class PinGate:
         Attempts are deliberately NOT reset here: a fresh clear yes for
         the same action later in the call does not buy fresh guesses.
         """
+        self._snapshot(action_id)
         self._record(action_id, "pin_requested", "critical approval: PIN asked")
 
     def check(self, action_id: str, spoken_text: str) -> PinCheck:
         """Judge one spoken PIN utterance for one action."""
-        digits = normalise_spoken_pin(spoken_text)
+        return self._judge(action_id, normalise_spoken_pin(spoken_text))
+
+    def check_digits(self, action_id: str, digits: str) -> PinCheck:
+        """Judge an exact digit string (keypad entry, WP22).
+
+        Keypad digits never pass through speech normalisation — there
+        are no words to mis-hear — and they are never written anywhere:
+        the judge records counts only, exactly as for spoken attempts.
+        """
+        return self._judge(action_id, digits if digits and digits.isdigit() else None)
+
+    def attempts_for(self, action_id: str) -> int:
+        """Failed attempts recorded against this action, across calls."""
+        return self._attempts.get(action_id, 0)
+
+    def is_locked(self, action_id: str) -> bool:
+        """True when this action arrived at the call already held (WP22).
+
+        Locked means: the stored attempts were already exhausted when
+        this call first touched the action, and they have not been
+        cleared since. A locked action's PIN step must not open on this
+        call — the owner clears the hold by handling the action in the
+        queue, which the conversation layer observes and reports
+        through :meth:`clear`. A hold reached *during* this call is
+        not a lock: WP19's same-call completion still applies.
+        """
+        self._snapshot(action_id)
+        return bool(
+            self._held_on_arrival.get(action_id)
+            and self._attempts.get(action_id, 0) >= self._max_attempts
+        )
+
+    def record_hold(self, action_id: str) -> None:
+        """Put a locked action's continued hold on the audit record."""
+        self._record(
+            action_id,
+            "pin_hold",
+            "approval held: PIN attempts were exhausted on an earlier "
+            "call; the hold clears when the action is handled in the queue",
+        )
+
+    def clear(self, action_id: str) -> None:
+        """Clear an action's attempts and lock (it was handled in the queue)."""
+        if action_id in self._attempts:
+            self._attempts.pop(action_id, None)
+            self._persist()
+        self._held_on_arrival[action_id] = False
+        self._record(
+            action_id,
+            "pin_hold_cleared",
+            "PIN hold cleared: the action was handled in the queue",
+        )
+
+    def _snapshot(self, action_id: str) -> None:
+        if action_id not in self._held_on_arrival:
+            self._held_on_arrival[action_id] = (
+                self._attempts.get(action_id, 0) >= self._max_attempts
+            )
+
+    def _persist(self) -> None:
+        if self._store is not None:
+            self._store.save(dict(self._attempts))
+
+    def _judge(self, action_id: str, digits: str | None) -> PinCheck:
+        """Judge one PIN candidate (spoken-normalised or keypad-exact)."""
+        self._snapshot(action_id)
+        if self.is_locked(action_id):
+            # Held since an earlier call: the PIN is not judged at all
+            # until the owner clears the hold in the queue (WP22).
+            return PinCheck(
+                verified=False, held=True, heard_digits=digits is not None,
+                attempts_left=0,
+            )
         if digits is not None and verify_pin_hash(self._stored_hash, digits):
             self._attempts.pop(action_id, None)
+            self._persist()
             self._record(action_id, "pin_verified", "PIN matched on the call")
             return PinCheck(
                 verified=True,
@@ -201,6 +393,7 @@ class PinGate:
             )
         used = self._attempts.get(action_id, 0) + 1
         self._attempts[action_id] = used
+        self._persist()
         left = max(self._max_attempts - used, 0)
         # Counts only: the digits heard are never written anywhere.
         self._record(
@@ -251,9 +444,12 @@ def _main() -> int:
     """
     import getpass
 
-    pin = getpass.getpass("New call PIN (digits only, at least 4): ")
-    if not pin.isdigit() or len(pin) < 4:
-        print("PIN must be at least 4 digits, digits only. Nothing was set.")
+    pin = getpass.getpass(f"New call PIN (digits only, at least {MIN_PIN_LENGTH}): ")
+    if not pin.isdigit() or len(pin) < MIN_PIN_LENGTH:
+        print(
+            f"PIN must be at least {MIN_PIN_LENGTH} digits, digits only. "
+            "Nothing was set."
+        )
         return 2
     if getpass.getpass("Again, to confirm: ") != pin:
         print("The two entries did not match. Nothing was set.")

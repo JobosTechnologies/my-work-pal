@@ -18,11 +18,12 @@ provisioned yet; see "What remains for real telephony" below.
 | `mwp_voice/conversation.py` | The conversation engine: turn-taking state, intent, the repair set ("say that again", "the other one", "stop the task", "why did you do that?"), and the ask-again ladder when it does not understand. It can ask for a decision; it cannot approve. |
 | `mwp_voice/speech.py` | The latency dial as an interface: `mock`, `local` (faster-whisper + Kokoro), `cloud` (inside the LiveKit session). |
 | `mwp_voice/mock_provider.py` | A full call with no phone: scripted owner lines drive the real engine, gateway, and execution path; the record is transcript + events + audit. |
-| `mwp_voice/scheduler.py` | Outbound logic on the foundation's cron store: owner-set morning call time, quiet hours (held and logged, wake-up exception), the 10/30-minute retry pattern, the urgent-call daily limit, bad-time notes. Every decision is logged. It decides; it does not dial. |
+| `mwp_voice/scheduler.py` | Outbound logic on the foundation's cron store: owner-set morning call time, quiet hours (held and logged, wake-up exception), the 10/30-minute retry pattern, the urgent-call daily limit, bad-time notes, and the WP20 per-item follow-up (one spaced follow-up, cancelled if the item is handled in the app first). Every decision is logged. It decides; it does not dial. |
+| `mwp_voice/scheduler_driver.py` | The scheduler's driver (WP21): on a tick it consumes the planner's due decisions (morning brief, per-item first calls, due follow-ups re-checked against the Review Queue at fire time; urgent calls via its `request_urgent` entry point), dials each "place" through the worker's async dial path, and records outcomes back through the planner. Idles quietly when outbound is unprovisioned or no owner phone is set; never overrides a hold. |
 | `mwp_voice/livekit_worker.py` | The LiveKit Agents worker (written against livekit-agents 1.9): session, barge-in, and speech around the same engine the mock suite proves. |
 | `mwp_voice/free_conversation.py` | Free conversation mode: a real LLM talks, with the bridge as tools. Approval still reaches the gateway only through worker code classifying the owner's transcribed words — never through a tool. |
 | `mwp_voice/pin_gate.py` | The call PIN gate (WP19): for a critical approval (foundation risk `high`), a clear yes must be followed by the owner's spoken PIN before the decision reaches the gateway. Holds only a salted hash; three failed attempts hold the item, audit-logged. |
-| `mwp_voice/voice_config.py` | The settings, resolved in one place: `MWP_TTS_MODEL` / `MWP_TTS_VOICE` (which hosted voice speaks), `MWP_CONVERSATION_MODE` (`scripted` / `free`), `MWP_LLM_MODEL`, `MWP_OWNER_PIN_HASH`. |
+| `mwp_voice/voice_config.py` | The settings, resolved in one place: `MWP_TTS_MODEL` / `MWP_TTS_VOICE` (which hosted voice speaks), `MWP_CONVERSATION_MODE` (`scripted` / `free`), `MWP_LLM_MODEL`, `MWP_OWNER_PIN_HASH`, and the WP21 driver settings (`MWP_OWNER_PHONE`, `MWP_SCHEDULER_DRIVER`, `MWP_SCHEDULER_TICK_SECONDS`). |
 | `mwp_voice/demo_call.py` | Two scripted calls, printed with checks: the full loop, and stop-the-task. |
 | `mwp_voice/local_speech_check.py` | Exercises the local speech setting once: Kokoro speaks a line, faster-whisper transcribes it back, timings printed. |
 
@@ -125,6 +126,163 @@ the config tests and a real-session acceptance test in
 `tests/test_voice_livekit.py`; a live call's feel can only be judged on
 a real call.
 
+## When the owner does not pick up (WP20)
+
+A call about one waiting Review Queue item behaves the way a person
+would, and the rules are the owner's (set 2026-11-29), in
+`scheduler.py` — deterministic, no LLM anywhere near them:
+
+1. **No answer, or a mailbox:** exactly one follow-up is scheduled,
+   `followup_gap` later (default two hours). When a mailbox answers,
+   the agent leaves the short message from
+   `OutboundPlanner.voicemail_message` and ends the call.
+2. **Handled in the app means no call.** When the follow-up comes due,
+   the driver re-reads the item's state from the Review Queue and
+   passes it in; if the owner has approved, dismissed, or otherwise
+   resolved the item, the follow-up is cancelled silently and never
+   placed. A call goes out only for something still pending.
+3. **Never constant calling.** Attempts per item are capped per day
+   (default two, the first call included), and item calls count
+   against the same daily urgent-call limit as urgent calls.
+4. **Quiet hours hold.** A follow-up that would land in quiet hours is
+   deferred to the moment quiet hours end, at schedule time and again
+   if the driver reaches it late.
+
+Every step — place, hold, cancel, the voicemail outcome — is written
+to the call log with the item id, so the day's calling can be audited
+item by item. The gap and the cap are `CallSettings` fields
+(`followup_gap`, `followup_daily_cap`), beside the quiet hours and the
+urgent limit they interact with.
+
+**The voicemail limit, stated plainly.** The current LiveKit/Telnyx
+path has no answering-machine detection: nothing in the SIP layer
+says "that was a mailbox". The `voicemail` outcome is recorded when a
+call connects but no human conversation happens (the SIP participant
+joined and the owner never spoke), which is the honest signal the
+stack has today. Where even that signal is absent, a mailbox pickup
+looks exactly like a human answer, and the item simply stays in the
+queue for the next regular call. Real detection, if a carrier ever
+offers it on this path, plugs into the same outcome slot.
+
+## The scheduler driver (WP21)
+
+Until WP21 the planner decided and a person dialled: `dial.py` was
+the only consumer of a "place". `mwp_voice/scheduler_driver.py` is
+the automated consumer. On a tick (default every 60 seconds,
+`MWP_SCHEDULER_TICK_SECONDS`) it asks the planner what is due and
+dials each "place" through the worker's async dial path, recording
+every outcome back through the planner so the retry rule, the one
+follow-up, the caps and the call log stay exactly as WP20 left them:
+
+- **Morning brief.** Due-ness is derived from the call log each tick
+  (first attempt at the owner's set time, retries at the planner's
+  10/30-minute delays), so a restarted driver resumes the day from
+  the log instead of ringing twice. A planner hold ends the morning.
+- **Follow-ups.** When a scheduled follow-up's time arrives, the
+  driver re-reads the item's state from the Review Queue at that
+  moment and hands it to `plan_followup`: handled in the app means
+  cancelled, never dialled.
+- **First calls.** A waiting queue item with no call activity today
+  is offered to `plan_item_call` once; a hold is remembered until its
+  condition passes instead of being re-logged every tick.
+- **Urgent calls** stay event-driven: a trigger calls the driver's
+  `request_urgent`, which dials immediately on a "place" and logs
+  the outcome under the kind the daily limit counts.
+
+The guards are structural. The driver dials only when outbound is
+provisioned **and** `MWP_OWNER_PHONE` is set; otherwise each tick is
+a quiet no-op (no planner calls, no log entries, no error loop), and
+`MWP_SCHEDULER_DRIVER=off` stops it entirely. It never overrides a
+hold. Outcomes at this layer are the SIP layer's truth — the dial
+waits for an answer, so a returned dial is "answered" and a raised
+one is "no answer", with the technical error also logged as a
+`driver` / `dial_failed` entry; the `voicemail` outcome remains the
+conversation layer's to record, for the reason given above. The
+worker starts the driver from `main()` on its own thread with its
+own event loop, behind a guard that logs and swallows any start
+failure: a driver bug can never take down a live call.
+
+## The safety pack (WP22)
+
+An external review of the worker found five gaps between what the
+voice layer claimed and what the code did. WP22 closes them; each
+item below names its honest limit too.
+
+- **Real workspace on the worker.** Live calls used to run on a
+  throwaway sample workspace, so approvals and the audit log died
+  with each call. With `MWP_WORKSPACE_DIR` set, the worker builds
+  one bridge over that root (`VoiceBridge.open`: the real company
+  config, state.db and audit log under one path, the same layout
+  the local pilot uses) and reuses it for every call in the
+  process; an invalid workspace fails the worker at startup rather
+  than silently falling back to the sample. Unset, calls keep the
+  sample behaviour for demos. The Google provider code
+  (`shared/scripts/google_api.py`) is on this branch, so a
+  workspace whose config names the Google provider gets the real
+  mailbox client, exactly as the pilot does. **Limit:** the code
+  supports the stable path; the deploy must mount persistent
+  storage at `MWP_WORKSPACE_DIR` or the state still dies with the
+  container.
+- **Read-back completion gate.** A read-back used to register when
+  it was generated, so a "yes" barged in mid-read-back could
+  approve something the owner had not finished hearing. Both
+  conversation layers now track read-back pending versus delivered:
+  a yes before delivery is dropped (not executed, not consumed —
+  the item is simply re-read), and delivery is proven by the
+  assistant's own read-back turn completing uninterrupted, never
+  by anything the caller says. **Limit:** in free mode the delivery
+  check matches the spoken turn against the read-back's recipient
+  and subject; if the model's spoken summary omits them, delivery
+  never registers and approvals fail closed (the owner hears the
+  item again) rather than open.
+- **PIN hardening.** Three parts. (a) Failed-attempt counts now
+  persist with the workspace (`pin_attempts.json`, counts only —
+  never the PIN), so three failures hold the item across calls,
+  not just within one; a call that arrives to a held item will not
+  even judge a PIN for it, and the hold clears when the item
+  leaves the queue's requested state (handled in the app) or the
+  owner clears it in code. Holds are audit-logged. (b) Setting a
+  PIN now requires at least 6 digits; the CLI rejects shorter with
+  a clear message. (c) Keypad entry is real: the LiveKit stack in
+  this repo emits `sip_dtmf_received` with the pressed digit, so
+  the worker buffers `#`-terminated keypad digits while a PIN step
+  is open and judges them without the PIN ever entering the speech
+  transcript (the transcript records only "(PIN entered on the
+  keypad)"). Spoken entry remains as the fallback, and a spoken
+  PIN is still classified worker-side and never echoed.
+- **Inbound caller check.** The public inbound number used to
+  reach the assistant on the strength of a prompt line. The worker
+  now reads the SIP caller's number from the participant's
+  `sip.phoneNumber` attribute and compares it with
+  `MWP_OWNER_PHONE`; outbound calls are verified by construction.
+  An unverified caller — a stranger, or a call with no number at
+  all — gets limited mode, enforced in the conversation layers:
+  no brief, no queue, no business data, no approvals, and the
+  global intents cannot confirm queue state. The one capability
+  left is leaving a message, recorded in the workspace audit log
+  for the owner. **Limit:** caller ID can be spoofed on real
+  networks; this check stops casual impersonation, and the PIN
+  still guards critical approvals on verified calls.
+- **Calendar risk re-rate.** `calendar.create` and
+  `calendar.update` notify attendees, so they moved from medium to
+  high risk in `action_risk.py`: like other outside-facing
+  actions, they now need the PIN.
+- **Number scrub.** The owner's real mobile number was committed
+  as a test fixture and a dial example; every occurrence in the
+  working tree is replaced with a reserved-range fictional number
+  (+1 555-010-1010). **Limit:** this is a working-tree fix only —
+  git history was deliberately not rewritten, so the number still
+  exists in earlier commits.
+
+Proof: `tests/test_voice_safety.py` (27 tests) covers each fix —
+state surviving across bridges on a real workspace, a yes before
+delivery executing nothing in either conversation layer, attempts
+persisting across gate instances, the lock clearing when the queue
+state moves, keypad entry approving without a transcript trace,
+and fake participants for owner, stranger and missing-number
+calls. The full voice suite plus the Google provider tests: 196
+passed.
+
 ## Run the proof
 
 From the repo root, with the foundation venv:
@@ -134,7 +292,9 @@ PYTHONPATH=voice .venv/bin/python -m mwp_voice.demo_call
 PYTHONPATH=voice .venv/bin/python -m pytest tests/test_voice_bridge.py \
     tests/test_voice_conversation.py tests/test_voice_scheduler.py \
     tests/test_voice_speech.py tests/test_voice_livekit.py \
-    tests/test_voice_free_mode.py tests/test_voice_pin.py
+    tests/test_voice_free_mode.py tests/test_voice_pin.py \
+    tests/test_voice_followup.py tests/test_voice_driver.py \
+    tests/test_voice_safety.py tests/test_google_api_cli.py
 ```
 
 `tests/test_voice_livekit.py` additionally drives the engine through a real

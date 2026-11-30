@@ -7,7 +7,7 @@ only the tests ever called it (build plan, section 2, cause 3). This is
 the missing manual trigger: a person (or a cron driver acting on a
 scheduler "place" decision) runs it, and one phone rings.
 
-    PYTHONPATH=voice .venv/bin/python -m mwp_voice.dial +17323189987 \
+    PYTHONPATH=voice .venv/bin/python -m mwp_voice.dial +15550101010 \
         --reason "scheduled morning brief"
 
 The number is the owner's number in E.164 form. ``--reason`` is the
@@ -36,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "to",
-        help="the number to ring, in E.164 form, e.g. +17323189987",
+        help="the number to ring, in E.164 form, e.g. +15550101010",
     )
     parser.add_argument(
         "--reason",

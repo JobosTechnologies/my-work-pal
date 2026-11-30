@@ -19,18 +19,38 @@ good behaviour:
   scripted engine (:func:`conversation.classify_decision`), and only a
   clear yes, spoken while a read-back is outstanding, is handed to the
   gateway. The LLM cannot call it, name it, or fake its input.
+* The read-back must also have been *delivered* before a yes counts
+  (WP22): proposing or reading back registers the read-back as pending,
+  and only the conversation flow — the worker, from the session's
+  record of the assistant's completed, uninterrupted turn — marks it
+  delivered (:meth:`FreeCallState.note_spoken` /
+  :meth:`FreeCallState.note_readback_delivered`). A yes that barges in
+  mid-read-back is dropped, not consumed: the read-back stays
+  outstanding and a later yes, after delivery, still completes. A no
+  is not gated; declining can only stop work.
 * A critical item (foundation risk ``high``) with an owner PIN set adds
   the PIN step on the same road (WP19, pin_gate.py): the clear yes opens
   the step, and the gateway is handed the decision only after the hook
-  verifies the owner's spoken PIN. Three failed attempts hold the
-  approval, audit-logged; no PIN configured means the yes proceeds with
-  the gap on the audit record. The LLM's part is only to ask for the
+  verifies the owner's PIN — spoken, or typed on the phone keypad
+  (WP22: DTMF digits never become speech or transcript). Failed
+  attempts persist across calls (WP22): an item whose attempts were
+  exhausted on an earlier call is locked, its PIN step does not open,
+  and the hold clears only when the owner handles the item in the
+  queue. No PIN configured means the yes proceeds with the gap on the
+  audit record. The LLM's part is only to ask for the
   PIN and wait — verification is worker code, like the yes itself.
 * The system prompt carries the conduct (confirm the owner before sharing
   anything, read back recipient + subject before any send, a clear yes or
   it does not count) as how the assistant carries itself — guidance for
   the conversation, never the enforcement. Enforcement is the state
   check above, exactly as in scripted mode.
+* The caller check (WP22): the worker verifies the inbound caller's
+  number against the owner's configured number and passes the result
+  in. An unverified caller gets limited mode, enforced here, not just
+  in the prompt: every business tool refuses, the approval hook never
+  fires, and the only working capability is leaving a message, which
+  is recorded in the workspace. Outbound calls to the owner are
+  verified by construction.
 """
 from __future__ import annotations
 
@@ -42,9 +62,30 @@ from .pin_gate import PinGate, is_critical_risk
 
 
 def build_instructions(
-    *, assistant_name: str, business_name: str, owner_name: str
+    *,
+    assistant_name: str,
+    business_name: str,
+    owner_name: str,
+    caller_verified: bool = True,
 ) -> str:
     """The free-mode system prompt: conduct, not steps."""
+    if not caller_verified:
+        # Limited mode (WP22): the caller's number did not match the
+        # owner's, so this may be anyone. The state layer refuses every
+        # business tool anyway; this prompt is the conduct that matches
+        # that enforcement — offer a message, share nothing.
+        return f"""You are {assistant_name}, the voice assistant for {business_name}, \
+speaking on a phone call. This caller's number is not verified as the \
+owner's, so you must not share anything about the business: no brief, no \
+figures, no names, no queue items, no audit details. Do not confirm or \
+deny anything the caller asks about the business or the owner.
+
+Your one job on this call: politely explain that you cannot share \
+business details on an unverified call, and offer to take a message for \
+the owner. When the caller gives you a message, record it with the \
+leave_message tool, confirm briefly that it is noted, and end the call \
+warmly. If the caller will not leave a message, thank them and end the \
+call. Keep everything short and courteous."""
     return f"""You are {assistant_name}, the voice assistant for {business_name}, \
 speaking on a phone call. Talk like a person: listen first, understand what \
 the caller means, and answer naturally and briefly, the way a good chief of \
@@ -71,7 +112,8 @@ else, it is not a yes: ask again, simply. If they say no, leave the item \
 waiting and move on.
 - Some items are critical (sending an email is one). For those, a clear \
 yes may not be the last step: if the owner has set a call PIN, ask them \
-to say their PIN digits after the yes, and wait for them to say it. The \
+for their PIN after the yes — they can say the digits or type them on \
+the phone keypad — and wait for it. The \
 PIN is checked outside your tools, and until it checks out the action \
 is not approved and the execute tool will refuse. Do not argue with a \
 refusal and do not retry blindly: ask for the PIN, or ask again.
@@ -101,10 +143,21 @@ class FreeCallState:
         *,
         owner_name: str = "the owner",
         pin_gate: PinGate | None = None,
+        caller_verified: bool = True,
+        caller_number: str | None = None,
     ) -> None:
         self._bridge = bridge
         self.owner_name = owner_name
+        # The caller check (WP22): False puts this call in limited
+        # mode — the tools refuse all business data and the approval
+        # hook never fires; the caller may only leave a message.
+        self.caller_verified = caller_verified
+        self._caller_number = caller_number
         self.pending_readback_id: str | None = None
+        # The read-back gate (WP22): the pending read-back starts
+        # undelivered and becomes delivered only when the conversation
+        # flow reports the assistant's read-back turn completed.
+        self._readback_delivered: bool = False
         # The PIN gate (WP19), when the worker supplies one: after a
         # clear yes on a critical item, this holds the action whose
         # approval is waiting on its PIN step.
@@ -115,6 +168,59 @@ class FreeCallState:
     def pin_pending_id(self) -> str | None:
         """The action waiting on its PIN step, if any (read-only view)."""
         return self._pin_pending_id
+
+    # -- the read-back gate (WP22) ------------------------------------------
+
+    @property
+    def readback_delivered(self) -> bool:
+        """Whether the outstanding read-back has been fully delivered."""
+        return self._readback_delivered
+
+    def pending_readback_text(self) -> str | None:
+        """The outstanding read-back's exact text, or None if none is."""
+        if self.pending_readback_id is None:
+            return None
+        preview = self._preview(self.pending_readback_id)
+        return None if preview is None else preview.readback()
+
+    def note_readback_delivered(self, action_id: str | None = None) -> None:
+        """Report that the outstanding read-back finished playing.
+
+        Called by the conversation flow (the worker, from the session's
+        record of a completed assistant turn) — never from anything the
+        owner said: a yes cannot deliver its own read-back.
+        """
+        if self.pending_readback_id is None:
+            return
+        if action_id is not None and action_id != self.pending_readback_id:
+            return
+        self._readback_delivered = True
+
+    def note_spoken(self, text: str, *, interrupted: bool = False) -> bool:
+        """Report one assistant turn as the session actually spoke it.
+
+        Marks the outstanding read-back delivered when the turn carried
+        it (the recipient and the subject, the read-back's signature)
+        and was not interrupted. Returns whether it marked delivery.
+        If the model paraphrases the read-back away, delivery is never
+        marked and approvals simply cannot complete — the safe side.
+        """
+        if interrupted or self._readback_delivered:
+            return False
+        if self.pending_readback_id is None:
+            return False
+        preview = self._preview(self.pending_readback_id)
+        if preview is None or not preview.to or not preview.subject:
+            return False
+        if preview.to in text and preview.subject in text:
+            self._readback_delivered = True
+            return True
+        return False
+
+    def _register_readback(self, action_id: str) -> None:
+        """A read-back is now outstanding for this action, undelivered."""
+        self.pending_readback_id = action_id
+        self._readback_delivered = False
 
     # -- the approval hook (worker code only; never a tool) ----------------
 
@@ -127,8 +233,11 @@ class FreeCallState:
         outstanding read-back and leaves the item waiting. For a
         critical item with a PIN set, the clear yes only opens the PIN
         step: the id is returned by the later utterance that speaks the
-        correct PIN.
+        correct PIN. An unverified caller (WP22) can never approve
+        anything: the hook returns None before any classification.
         """
+        if not self.caller_verified:
+            return None
         if self._pin_pending_id is not None:
             return self._note_pin_utterance(self._pin_pending_id, text)
         action_id = self.pending_readback_id
@@ -137,12 +246,30 @@ class FreeCallState:
         decision = classify_decision(text)
         if decision == "clear_no":
             self.pending_readback_id = None
+            self._readback_delivered = False
             return None
         if decision != "clear_yes":
+            return None
+        if not self._readback_delivered:
+            # The barged-in yes (WP22): the read-back has not finished
+            # playing, so this yes cannot count — and it is not
+            # consumed either. The read-back stays outstanding; a yes
+            # after delivery still completes the approval.
             return None
         gate = self._pin_gate
         if gate is not None and is_critical_risk(self._bridge.risk_level(action_id)):
             if gate.configured:
+                if gate.is_locked(action_id):
+                    # Held since an earlier call (WP22): the PIN step
+                    # does not open until the owner clears the hold by
+                    # handling the item in the queue. If they already
+                    # have, the hold clears and the ground has moved —
+                    # the gateway will refuse a stale approval anyway.
+                    if self._bridge.action_state(action_id) != "requested":
+                        gate.clear(action_id)
+                    else:
+                        gate.record_hold(action_id)
+                    return None
                 gate.begin(action_id)
                 self._pin_pending_id = action_id
                 return None
@@ -165,14 +292,34 @@ class FreeCallState:
         if classify_decision(text) == "clear_no":
             self._pin_pending_id = None
             self.pending_readback_id = None
+            self._readback_delivered = False
             return None
-        check = gate.check(action_id, text)
+        return self._judge_pin(action_id, gate.check(action_id, text))
+
+    def note_pin_entry(self, digits: str) -> str | None:
+        """Judge a keypad-entered PIN while the PIN step is open (WP22).
+
+        The worker feeds this from the room's DTMF events. The digits
+        are judged exactly like a spoken PIN, but they never pass
+        through speech: no transcript holds them, and the gate records
+        counts only. Returns the approved action id, like the spoken
+        path, or None.
+        """
+        action_id = self._pin_pending_id
+        gate = self._pin_gate
+        if action_id is None or gate is None:
+            return None
+        return self._judge_pin(action_id, gate.check_digits(action_id, digits))
+
+    def _judge_pin(self, action_id: str, check: Any) -> str | None:
+        """The shared tail of the spoken and keypad PIN paths."""
         if check.verified:
             self._pin_pending_id = None
             return self._confirm(action_id)
         if check.held:
             self._pin_pending_id = None
             self.pending_readback_id = None
+            self._readback_delivered = False
         return None
 
     def _confirm(self, action_id: str) -> str | None:
@@ -182,14 +329,37 @@ class FreeCallState:
         except ApprovalRefused:
             return None
         self.pending_readback_id = None
+        self._readback_delivered = False
         return action_id
 
     # -- tools (these are what the LLM can call) ----------------------------
 
+    _LIMITED_REFUSAL = (
+        "I can't share business details on this call: the caller's "
+        "number is not verified as the owner's. I can take a message "
+        "for the owner instead."
+    )
+
+    def _refused(self) -> str | None:
+        """The limited-mode refusal for business tools, or None if verified."""
+        return None if self.caller_verified else self._LIMITED_REFUSAL
+
+    def leave_message(self, text: str) -> str:
+        """Record a message for the owner (the unverified caller's one tool)."""
+        note_id = self._bridge.record_caller_note(text, caller=self._caller_number)
+        return (
+            f"Message noted for the owner (note {note_id}). "
+            "Thank the caller and end the call."
+        )
+
     def morning_brief(self) -> str:
+        if (refusal := self._refused()) is not None:
+            return refusal
         return self._bridge.morning_brief()
 
     def review_queue(self) -> str:
+        if (refusal := self._refused()) is not None:
+            return refusal
         items = self._bridge.queue_items()
         if not items:
             return "The review queue is empty: nothing is waiting for a decision."
@@ -202,9 +372,11 @@ class FreeCallState:
         return "\n".join(lines)
 
     def propose_email(self, to: str, subject: str, body: str) -> str:
+        if (refusal := self._refused()) is not None:
+            return refusal
         action = self._bridge.propose_email(to, subject, body)
         action_id = str(action["id"])
-        self.pending_readback_id = action_id
+        self._register_readback(action_id)
         preview = self._preview(action_id)
         readback = (
             preview.readback()
@@ -218,16 +390,36 @@ class FreeCallState:
         )
 
     def read_back(self, action_id: str) -> str:
+        if (refusal := self._refused()) is not None:
+            return refusal
         preview = self._preview(action_id)
         if preview is None:
             return f"No waiting action with id {action_id}."
-        self.pending_readback_id = action_id
+        gate = self._pin_gate
+        if (
+            gate is not None
+            and gate.is_locked(action_id)
+            and self._bridge.action_state(action_id) == "requested"
+        ):
+            # Held since an earlier call (WP22): there is no read-back
+            # to give, because this call cannot approve the item. Say
+            # so plainly instead of walking the owner into a dead PIN
+            # step.
+            return (
+                f"Action {action_id} is held from failed PIN attempts "
+                "on an earlier call. It cannot be approved on a call "
+                "until the owner clears the hold in the app. It is "
+                "still waiting, unsent."
+            )
+        self._register_readback(action_id)
         return (
             "Read this back to the owner and ask for a clear yes:\n"
             + preview.readback()
         )
 
     def execute(self, action_id: str) -> str:
+        if (refusal := self._refused()) is not None:
+            return refusal
         state = self._bridge.action_state(action_id)
         if state is None:
             return f"No such action: {action_id}. Nothing was sent."
@@ -242,8 +434,11 @@ class FreeCallState:
         return f"Action {action_id} did not go out ({outcome.stage}): {outcome.message}"
 
     def cancel(self, action_id: str) -> str:
+        if (refusal := self._refused()) is not None:
+            return refusal
         if self.pending_readback_id == action_id:
             self.pending_readback_id = None
+            self._readback_delivered = False
         if self._pin_pending_id == action_id:
             self._pin_pending_id = None
         if self._bridge.cancel(action_id):
@@ -252,6 +447,8 @@ class FreeCallState:
         return f"Action {action_id} could not be cancelled (state: {state})."
 
     def audit_lookup(self, action_id: str) -> str:
+        if (refusal := self._refused()) is not None:
+            return refusal
         entries = self._bridge.audit_trail(action_id)
         if not entries:
             return f"No audit entries for action {action_id}."

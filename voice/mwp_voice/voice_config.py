@@ -36,6 +36,22 @@ the docs all agree:
   ``MWP_SIP_PASSWORD`` / ``MWP_CALLER_ID``, from which the worker creates
   the trunk at start. Neither set means outbound is not provisioned and
   dialling raises, as it did before WP7.
+* The scheduler driver (WP21) — ``MWP_OWNER_PHONE`` (the owner's number
+  in E.164 form; every scheduler call rings this one number),
+  ``MWP_SCHEDULER_DRIVER`` (``off`` stops the driver entirely; anything
+  else, including unset, leaves it on) and
+  ``MWP_SCHEDULER_TICK_SECONDS`` (how often the driver asks the planner
+  what is due). The driver is enabled by default but only ever dials
+  when outbound is provisioned and an owner phone is set; otherwise it
+  idles quietly. See scheduler_driver.py.
+* The real workspace (WP22) — ``MWP_WORKSPACE_DIR`` (the owner
+  workspace root: the directory holding ``company.yaml``, ``state.db``
+  and the ``.audit`` log, the pilot layout). When set, the worker loads
+  that workspace once and reuses it for every call, so approvals and
+  the audit log survive the call; when unset, calls run on the
+  throwaway sample workspace, as before. The path must live on
+  persistent storage at deploy time, or the state still dies with the
+  container — see voice/README.md.
 
 The defaults are the pilot's choices, recorded here once: the TTS voice is
 Cartesia's Jacqueline (American female, warm and natural — the voice
@@ -296,3 +312,66 @@ def resolve_outbound_config(env: Mapping[str, str] | None = None) -> OutboundCon
         caller_id=sip["MWP_CALLER_ID"],
         partial=partial,
     )
+
+
+# -- the scheduler driver (WP21) ----------------------------------------------
+# The driver (scheduler_driver.py) is what turns the planner's decisions
+# into ringing phones on a timer. Its settings follow the house pattern:
+# plain environment values, resolved here, with a bad value falling back
+# to the default rather than changing behaviour silently.
+
+DEFAULT_TICK_SECONDS = 60.0
+MIN_TICK_SECONDS = 5.0  # below this the driver would spin against the log
+
+_DRIVER_OFF_VALUES = ("off", "0", "false", "no")
+
+
+@dataclass(frozen=True)
+class DriverSettings:
+    """The scheduler driver's switches, resolved from the environment."""
+
+    enabled: bool = True
+    tick_seconds: float = DEFAULT_TICK_SECONDS
+    owner_phone: str = ""  # E.164; empty means nobody to call, driver idles
+
+
+def resolve_owner_phone(env: Mapping[str, str] | None = None) -> str:
+    """The owner's phone number (``MWP_OWNER_PHONE``), or "" when unset."""
+    env = os.environ if env is None else env
+    return (env.get("MWP_OWNER_PHONE") or "").strip()
+
+
+def resolve_driver_settings(env: Mapping[str, str] | None = None) -> DriverSettings:
+    """Resolve the driver settings; unusable values fall back safely.
+
+    The driver is on unless ``MWP_SCHEDULER_DRIVER`` says off — but
+    "on" only ever means "watching": scheduler_driver additionally
+    requires a provisioned outbound configuration and an owner phone
+    before anything can ring, so a default deployment is idle, never
+    dialling by surprise.
+    """
+    env = os.environ if env is None else env
+    raw_switch = (env.get("MWP_SCHEDULER_DRIVER") or "").strip().lower()
+    tick = _seconds_setting(env, "MWP_SCHEDULER_TICK_SECONDS", DEFAULT_TICK_SECONDS)
+    return DriverSettings(
+        enabled=raw_switch not in _DRIVER_OFF_VALUES,
+        tick_seconds=max(tick, MIN_TICK_SECONDS),
+        owner_phone=resolve_owner_phone(env),
+    )
+
+
+# -- the real workspace (WP22) ------------------------------------------------
+# Before WP22 every live call built a fresh sample workspace in a temp
+# directory and threw it away when the call ended, so approvals and the
+# audit log died with the call. MWP_WORKSPACE_DIR names the owner's real
+# workspace root instead (the pilot layout: company.yaml, state.db and
+# .audit/ under one root). The worker loads it once and reuses it across
+# calls (livekit_worker._build_bridge). Unset keeps the sample behaviour
+# for demos. The directory must be on persistent storage in the deploy:
+# the code can only promise a stable path, not a mounted volume.
+
+
+def resolve_workspace_dir(env: Mapping[str, str] | None = None) -> str | None:
+    """The real workspace root (``MWP_WORKSPACE_DIR``), or None for sample mode."""
+    env = os.environ if env is None else env
+    return (env.get("MWP_WORKSPACE_DIR") or "").strip() or None

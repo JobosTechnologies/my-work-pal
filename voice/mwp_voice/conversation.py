@@ -18,6 +18,15 @@ Hard rules, from the Phase 1 plan (WP3 and WP4):
   different question is not a yes: the engine asks again, and after two
   unclear replies it leaves the item open in the queue and moves on. Nothing
   is ever approved from a guess.
+* A yes must also be *late enough* (WP22): the read-back registers when
+  the engine generates it, but a decision counts only once that read-back
+  has actually been delivered — the driver (or the worker, from the
+  session's own record of what was spoken) reports delivery through
+  :meth:`ConversationEngine.note_readback_delivered` /
+  :meth:`ConversationEngine.note_spoken`. A yes that barges in while the
+  read-back is still being spoken is dropped, not consumed: the engine
+  reads the item back again and waits. A no is not gated — declining can
+  only stop work, never start it.
 * A critical item (foundation risk ``high``: it sends or changes something
   outside the business) needs one more proof when the owner has set a call
   PIN: after the clear yes, the engine asks for the PIN and the decision
@@ -159,11 +168,19 @@ class ConversationEngine:
         business_name: str = "the business",
         owner_name: str = "the owner",
         pin_gate: PinGate | None = None,
+        caller_verified: bool = True,
+        caller_number: str | None = None,
     ) -> None:
         self._bridge = bridge
         self.assistant_name = assistant_name
         self.business_name = business_name
         self.owner_name = owner_name
+        # The caller check (WP22): an unverified inbound caller never
+        # reaches the brief or the queue — start() puts the call in
+        # limited mode, where the only capability is leaving a message.
+        # Outbound calls to the owner are verified by construction.
+        self.caller_verified = caller_verified
+        self._caller_number = caller_number
         # The PIN gate, when the call's owner channel supplies one. It
         # can only delay or hold a decision event; it holds no approval
         # power either (test_engine_holds_no_approval_power still holds:
@@ -180,6 +197,12 @@ class ConversationEngine:
         self._unknown_streak = 0
         self._last_executed: SpokenPreview | None = None
         self._ended = False
+        # The read-back gate (WP22): which action's read-back is
+        # outstanding, and whether it has been fully delivered yet.
+        # _present registers it undelivered; only the conversation flow
+        # (driver/worker) can mark it delivered — never the owner.
+        self._readback_action_id: str | None = None
+        self._readback_delivered: bool = False
 
     # -- call lifecycle ----------------------------------------------------
 
@@ -190,6 +213,18 @@ class ConversationEngine:
             f"Hello, this is {self.assistant_name}, your assistant from "
             f"{self.business_name}."
         )
+        if not self.caller_verified:
+            # Limited mode (WP22): the caller's number is not the
+            # owner's. No brief, no queue, no owner name to confirm —
+            # just the offer to take a message.
+            self.state = "await_message"
+            result.say = [
+                opening,
+                "I can't share business details on this call, but I "
+                "can take a message for the owner. What would you "
+                "like me to pass on?",
+            ]
+            return self._emit(result)
         if not owner_confirmed:
             self.state = "await_owner_confirm"
             result.say = [opening, f"Am I speaking with {self.owner_name}?"]
@@ -220,6 +255,11 @@ class ConversationEngine:
         if norm in _REPEAT and self._last_say:
             result.say = _shorten(self._last_say)
             return self._emit(result, keep_last=True)
+        if self.state == "await_message":
+            # Limited mode routes before every other intent: a global
+            # intent answered normally could confirm queue state to an
+            # unverified caller (WP22).
+            return self._emit(self._handle_caller_message(text, result))
         if norm in _STOP:
             return self._emit(self._handle_stop(result))
         if norm in _OTHER:
@@ -232,7 +272,7 @@ class ConversationEngine:
         if self.state == "await_decision":
             return self._emit(self._handle_decision(text, result))
         if self.state == "await_pin":
-            return self._emit(self._handle_pin(text, result))
+            return self._emit(self._pin_turn(text, result))
         if (
             self.state == "done"
             and self._last_executed is not None
@@ -256,6 +296,20 @@ class ConversationEngine:
             self._end(result)
             return self._emit(result)
         return self._emit(self._handle_unknown(result))
+
+    def hear_pin(self, digits: str) -> TurnResult:
+        """Process a keypad-entered PIN (WP22): digits, never speech.
+
+        The worker feeds this from the room's DTMF events while the PIN
+        step is open. The digits are judged exactly like a spoken PIN,
+        but they are never written into the transcript — the record
+        shows only that a keypad entry happened. Outside the PIN step
+        this is a no-op: stray keypad presses decide nothing.
+        """
+        if self._ended or self.state != "await_pin" or self._pin_action_id is None:
+            return TurnResult()
+        self.transcript.append(("owner", "(PIN entered on the keypad)"))
+        return self._emit(self._pin_turn(digits, TurnResult(), keypad=True))
 
     def on_approved(self, action_id: str) -> TurnResult:
         """The driver calls this with the gateway's approved action id.
@@ -288,7 +342,72 @@ class ConversationEngine:
         result.say.extend(self._advance_lines())
         return self._emit(result)
 
+    # -- the read-back gate (WP22) ------------------------------------------
+
+    @property
+    def readback_delivered(self) -> bool:
+        """Whether the outstanding read-back has been fully delivered."""
+        return self._readback_delivered
+
+    def pending_readback_text(self) -> str | None:
+        """The outstanding read-back's exact text, or None if none is."""
+        item = self._current()
+        if item is None or item.action_id != self._readback_action_id:
+            return None
+        return item.readback()
+
+    def note_readback_delivered(self) -> None:
+        """Report that the outstanding read-back finished playing.
+
+        Called by the conversation flow — the mock driver after it has
+        spoken a turn in full, the worker from the session's record of
+        a completed, uninterrupted assistant turn. Never called from
+        anything the owner said: a yes cannot deliver its own read-back.
+        """
+        if self._readback_action_id is not None:
+            self._readback_delivered = True
+
+    def note_spoken(self, text: str, *, interrupted: bool = False) -> bool:
+        """Report one assistant turn as the session actually spoke it.
+
+        Marks the outstanding read-back delivered when the turn carried
+        it (the recipient and the subject, the read-back's signature)
+        and was not interrupted. Returns whether it marked delivery.
+        An interrupted turn proves the opposite: the owner barged in
+        before the words landed, so nothing is marked.
+        """
+        if interrupted or self._readback_delivered:
+            return False
+        item = self._current()
+        if item is None or item.action_id != self._readback_action_id:
+            return False
+        if item.to and item.subject and item.to in text and item.subject in text:
+            self._readback_delivered = True
+            return True
+        return False
+
     # -- state handlers ------------------------------------------------------
+
+    def _handle_caller_message(self, text: str, result: TurnResult) -> TurnResult:
+        """Limited mode (WP22): the caller's one capability — a message.
+
+        The first substantive thing the caller says is recorded in the
+        workspace as a note for the owner, and the call ends. A stop
+        intent ends the call with nothing recorded. Nothing about the
+        business is read, confirmed, or denied on the way.
+        """
+        if _normalize(text) in _STOP:
+            result.say = ["No problem. Goodbye."]
+            result.events.append(Event("call_ended", {"reason": "caller_left_no_message"}))
+            self._end(result)
+            return result
+        note_id = self._bridge.record_caller_note(text, caller=self._caller_number)
+        result.say = [
+            "Thank you — I've noted that for the owner. Goodbye."
+        ]
+        result.events.append(Event("caller_message", {"note_id": note_id}))
+        self._end(result)
+        return result
 
     def _handle_owner_confirm(self, text: str, result: TurnResult) -> TurnResult:
         decision = classify_decision(text)
@@ -319,10 +438,55 @@ class ConversationEngine:
             return self._handle_unknown(result)
         decision = classify_decision(text)
         if decision == "clear_yes":
+            if (
+                self._readback_action_id == item.action_id
+                and not self._readback_delivered
+            ):
+                # The barged-in yes (WP22): the read-back has not
+                # finished playing, so this yes cannot count — and it
+                # is not consumed either. Read the item back again and
+                # wait for a decision after the words have landed. The
+                # re-read registers a fresh, undelivered read-back.
+                self._readback_delivered = False
+                result.say = [
+                    "Let me finish reading that back first.",
+                    item.readback(),
+                    "Say yes to approve it, or no to leave it in your queue.",
+                ]
+                return result
             self._decision_attempts = 0
             self._unknown_streak = 0
             if self._pin_gate is not None and is_critical_risk(item.risk_level):
                 if self._pin_gate.configured:
+                    if self._pin_gate.is_locked(item.action_id):
+                        # Held since an earlier call (WP22): the PIN
+                        # step does not open until the owner clears the
+                        # hold by handling the item in the queue.
+                        if self._bridge.action_state(item.action_id) != "requested":
+                            # It was handled: the hold clears, and the
+                            # ground has moved — say so and move on.
+                            self._pin_gate.clear(item.action_id)
+                            result.say = [
+                                "That one is no longer waiting, so there "
+                                "is nothing to approve."
+                            ]
+                            result.say.extend(self._advance_lines())
+                            return result
+                        self._pin_gate.record_hold(item.action_id)
+                        result.say = [
+                            "That one is held from PIN attempts on an "
+                            "earlier call, so I cannot take its PIN today. "
+                            "It stays in your queue, unsent. You can clear "
+                            "the hold in the app."
+                        ]
+                        result.events.append(
+                            Event(
+                                "held_open",
+                                {"action_id": item.action_id, "reason": "pin_hold_locked"},
+                            )
+                        )
+                        result.say.extend(self._advance_lines())
+                        return result
                     # Critical, and the owner set a PIN: the yes opens
                     # the PIN step; the decision event waits for it.
                     self._pin_gate.begin(item.action_id)
@@ -331,7 +495,7 @@ class ConversationEngine:
                     result.say = [
                         "Thank you. This one reaches outside the business, "
                         "so I need your PIN before it goes out. "
-                        "Please say your PIN digits."
+                        "Please say your PIN digits, or type them on your keypad."
                     ]
                     result.events.append(
                         Event("pin_requested", {"action_id": item.action_id})
@@ -374,6 +538,9 @@ class ConversationEngine:
             "I want to be sure I heard you right. That was not a clear yes "
             "or no. " + item.readback() + " Say yes to approve, or no to leave it."
         ]
+        # The read-back is being spoken again from the top: the new
+        # delivery is what a later yes must wait for (WP22).
+        self._readback_delivered = False
         return result
 
     def _emit_yes(
@@ -403,7 +570,7 @@ class ConversationEngine:
         result.events.append(Event("decision_made", data))
         return result
 
-    def _handle_pin(self, text: str, result: TurnResult) -> TurnResult:
+    def _pin_turn(self, text: str, result: TurnResult, *, keypad: bool = False) -> TurnResult:
         """The PIN step for a critical item whose owner already said yes.
 
         The yes is on the record; what is decided here is only whether
@@ -439,7 +606,7 @@ class ConversationEngine:
             )
             result.say.extend(self._advance_lines())
             return result
-        check = gate.check(item.action_id, text)
+        check = gate.check_digits(item.action_id, text) if keypad else gate.check(item.action_id, text)
         if check.verified:
             self._pin_action_id = None
             self.state = "await_decision"
@@ -575,6 +742,11 @@ class ConversationEngine:
 
     def _present(self, item: SpokenPreview) -> list[str]:
         self.state = "await_decision"
+        # A fresh read-back is outstanding from this moment, and it is
+        # NOT delivered yet: it becomes delivered only when the flow
+        # reports the presenting turn finished playing (WP22).
+        self._readback_action_id = item.action_id
+        self._readback_delivered = False
         return [
             f"Item: {item.summary}.",
             item.what,

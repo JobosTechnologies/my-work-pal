@@ -36,6 +36,22 @@ voice/requirements-voice.txt:
   defaults after the live tests found a robotic pause before replies
   and talking-over when the owner jumped in.
 
+The workspace (WP22): with ``MWP_WORKSPACE_DIR`` set, calls run on the
+owner's real workspace (foundation_bridge.VoiceBridge.open) — one bridge
+per process, reused across calls, so the review queue, approvals and
+audit log persist in that workspace instead of dying with each call.
+Unset, calls keep the throwaway sample workspace. The deploy must mount
+persistent storage at that path; the code supports the stable path, the
+volume is the host's job (see voice/README.md).
+
+The caller check (WP22): an inbound call is verified only when the SIP
+caller's number (the participant's ``sip.phoneNumber`` attribute)
+matches ``MWP_OWNER_PHONE``; outbound calls are verified by
+construction. An unverified caller gets limited mode in both
+conversation layers: no brief, no queue, no approvals — only a message
+for the owner, recorded in the workspace. The check fails closed: a
+missing number is unverified.
+
 Outbound calling (WP7): the scheduler (scheduler.py) still owns every
 decision — when a call may be placed, quiet hours, retries, the urgent
 limit. This module only turns a decision into a ringing phone, and only
@@ -47,6 +63,13 @@ creates the trunk at start. With neither set, dialling raises a precise
 without livekit-agents installed, or without LIVEKIT_URL /
 LIVEKIT_API_KEY / LIVEKIT_API_SECRET in the environment, stops with a
 precise message instead of a stack trace.
+
+The scheduler driver (WP21, scheduler_driver.py) is started from
+main() on its own thread when outbound is provisioned and an owner
+phone is configured: it consumes the planner's place decisions
+(morning brief, urgent triggers, per-item calls and their follow-ups)
+and dials them through this module's async dial path, recording every
+outcome back through the planner. It never touches a live call.
 """
 from __future__ import annotations
 
@@ -62,25 +85,50 @@ from typing import Any
 from .conversation import ConversationEngine
 from .foundation_bridge import VoiceBridge
 from .free_conversation import FreeCallState, build_instructions
-from .pin_gate import PinGate
+from .pin_gate import DtmfPinBuffer
 from .voice_config import (
     OUTBOUND_TRUNK_NAME,
     OutboundConfig,
     resolve_conversation_mode,
     resolve_llm_model,
     resolve_outbound_config,
+    resolve_owner_phone,
     resolve_owner_pin_hash,
     resolve_tts,
     resolve_turn_timing,
+    resolve_workspace_dir,
 )
 
 
+# The one real-workspace bridge for this process (WP22). Built lazily by
+# _build_bridge and reused by every call and by the scheduler driver, so
+# the workspace's state.db and audit log are the call's memory, not a
+# per-call throwaway.
+_REAL_BRIDGE: VoiceBridge | None = None
+
+
 def _build_bridge() -> VoiceBridge:
-    """Sample workspace for the first ring; a real owner workspace later."""
-    root = Path(tempfile.mkdtemp(prefix="mwp-voice-"))
-    bridge = VoiceBridge.sample(root)
-    bridge.seed_follow_up()
-    return bridge
+    """The bridge for the next call: the real workspace, or a sample.
+
+    With ``MWP_WORKSPACE_DIR`` set (voice_config.resolve_workspace_dir),
+    the owner's real workspace is loaded once and the same bridge is
+    handed to every call: approvals, the queue and the audit log live
+    in that workspace and survive the call. A workspace that cannot be
+    loaded raises here — falling back to sample data silently would
+    have the assistant cheerfully brief from fiction, which is worse
+    than a failed call. Without the setting, each call gets a fresh
+    sample workspace, the demo behaviour from before WP22.
+    """
+    workspace = resolve_workspace_dir()
+    if workspace is None:
+        root = Path(tempfile.mkdtemp(prefix="mwp-voice-"))
+        bridge = VoiceBridge.sample(root)
+        bridge.seed_follow_up()
+        return bridge
+    global _REAL_BRIDGE
+    if _REAL_BRIDGE is None:
+        _REAL_BRIDGE = VoiceBridge.open(workspace)
+    return _REAL_BRIDGE
 
 
 class _EngineAgent:
@@ -187,6 +235,7 @@ class _FreeAgent:
         business_name: str,
         owner_name: str,
         llm: Any,
+        caller_verified: bool = True,
     ) -> Any:
         from livekit.agents import Agent, function_tool
 
@@ -206,6 +255,7 @@ class _FreeAgent:
                         assistant_name=assistant_name,
                         business_name=business_name,
                         owner_name=owner_name,
+                        caller_verified=caller_verified,
                     ),
                     llm=llm,
                 )
@@ -217,10 +267,25 @@ class _FreeAgent:
                     f"from {business_name}.",
                     allow_interruptions=True,
                 )
+                if not caller_verified:
+                    # Limited mode (WP22): no owner name to confirm,
+                    # nothing about the business — just the offer to
+                    # take a message.
+                    await self.session.say(
+                        "I can't share business details on this call, "
+                        "but I can take a message for the owner.",
+                        allow_interruptions=True,
+                    )
+                    return
                 await self.session.say(
                     f"Am I speaking with {owner_name}?",
                     allow_interruptions=True,
                 )
+
+            @function_tool()
+            async def leave_message(self, text: str) -> str:
+                """Record a message for the owner. The one thing an unverified caller can do."""
+                return self._mwp_state.leave_message(text)
 
             @function_tool()
             async def morning_brief(self) -> str:
@@ -283,6 +348,73 @@ def outbound_wait_target(metadata: str | None) -> str | None:
     return f"sip-{to}"
 
 
+# ---------------------------------------------------------------------------
+# The inbound caller check (WP22). The public inbound number is public:
+# anyone can dial it, and before WP22 the only guard was a prompt line
+# asking who was speaking. These pure helpers read the SIP caller's
+# number from the room's participants and compare it with the owner's
+# configured number (MWP_OWNER_PHONE); the conversation layers enforce
+# the result as limited mode. Outbound calls ring the owner ourselves,
+# so they are verified by construction. A caller whose number is
+# missing or unmatched is unverified — the check fails closed.
+# ---------------------------------------------------------------------------
+
+
+def _number_digits(number: str | None) -> str:
+    return "".join(ch for ch in (number or "") if ch.isdigit())
+
+
+def phone_numbers_match(a: str | None, b: str | None) -> bool:
+    """Same phone number, tolerating a country-code prefix difference.
+
+    Exact digit equality, or — when both sides carry at least ten
+    digits — equality of the last ten (the national number), so a
+    caller ID presented without the country code still matches the
+    owner's E.164 configuration. Anything shorter or emptier never
+    matches.
+    """
+    da, db = _number_digits(a), _number_digits(b)
+    if not da or not db:
+        return False
+    if da == db:
+        return True
+    return len(da) >= 10 and len(db) >= 10 and da[-10:] == db[-10:]
+
+
+def inbound_caller_number(participants: Any) -> str | None:
+    """The SIP caller's number from the room's participants, or None.
+
+    LiveKit's inbound SIP participant carries ``sip.phoneNumber`` in
+    its attributes; the participant identity (the number itself) is
+    the fallback. WebRTC participants carry neither and yield None,
+    which the check treats as unverified.
+    """
+    participants = list(participants or [])
+    for participant in participants:
+        attributes = getattr(participant, "attributes", None) or {}
+        if isinstance(attributes, dict):
+            number = attributes.get("sip.phoneNumber")
+            if number:
+                return str(number)
+    for participant in participants:
+        identity = str(getattr(participant, "identity", "") or "")
+        digits = _number_digits(identity)
+        if len(digits) >= 7 and all(
+            ch.isdigit() or ch in "+ " for ch in identity.strip()
+        ):
+            return identity
+    return None
+
+
+def caller_is_verified(
+    *, outbound: bool, caller_number: str | None, owner_phone: str
+) -> bool:
+    """Whether this call may hear business data and give approvals."""
+    if outbound:
+        return True
+    return phone_numbers_match(caller_number, owner_phone)
+
+
 async def _await_callee(ctx: Any) -> None:
     """On an outbound job, wait until the person called has joined.
 
@@ -308,10 +440,12 @@ async def _entrypoint(ctx: Any) -> None:
     business_name = os.environ.get("MWP_BUSINESS_NAME", "Sample Co")
     owner_name = os.environ.get("MWP_OWNER_NAME", "the owner")
     # The PIN gate for critical approvals (WP19): built here, on the
-    # worker's human-channel side, with the bridge as its audit road.
+    # worker's human-channel side, through the bridge — which wires its
+    # audit road and, on a real workspace, the persistent attempt store,
+    # so failed PIN attempts and holds survive across calls (WP22).
     # With no MWP_OWNER_PIN_HASH configured it is the not-configured
     # gate: approvals proceed on a clear yes, with the gap audit-logged.
-    pin_gate = PinGate(resolve_owner_pin_hash(), audit=bridge.note_pin_audit)
+    pin_gate = bridge.make_pin_gate(resolve_owner_pin_hash())
     session_kwargs: dict[str, Any] = {}
     # Turn timing (WP19): how long the session waits before answering,
     # and how quickly it yields when the owner speaks. The framework
@@ -333,8 +467,41 @@ async def _entrypoint(ctx: Any) -> None:
     session = AgentSession(**session_kwargs)
     await ctx.connect()
     await _await_callee(ctx)
+    # The caller check (WP22): outbound jobs ring the owner ourselves
+    # (verified by construction); inbound jobs are verified only when
+    # the SIP caller's number matches the configured owner number.
+    # Anything else — a stranger, a WebRTC join, a missing number —
+    # runs the call in limited mode.
+    job_metadata = getattr(ctx.job, "metadata", None)
+    is_outbound = outbound_wait_target(job_metadata) is not None
+    room_participants: list[Any] = []
+    room = getattr(ctx, "room", None)
+    if room is not None:
+        room_participants = list(
+            (getattr(room, "remote_participants", None) or {}).values()
+        )
+    caller_number = (
+        None if is_outbound else inbound_caller_number(room_participants)
+    )
+    caller_verified = caller_is_verified(
+        outbound=is_outbound,
+        caller_number=caller_number,
+        owner_phone=resolve_owner_phone(),
+    )
+    # The read-back delivery sink (WP22): whichever conversation layer
+    # this call runs, it exposes note_spoken; the hook below feeds it
+    # the session's own record of each assistant turn, so a read-back
+    # counts as delivered only when its turn completed uninterrupted.
+    delivery_sink: Any = None
     if resolve_conversation_mode() == "free":
-        state = FreeCallState(bridge, owner_name=owner_name, pin_gate=pin_gate)
+        state = FreeCallState(
+            bridge,
+            owner_name=owner_name,
+            pin_gate=pin_gate,
+            caller_verified=caller_verified,
+            caller_number=caller_number,
+        )
+        delivery_sink = state
 
         def _on_owner_words(event: Any) -> None:
             # The one road from speech to the gateway in free mode: the
@@ -350,6 +517,7 @@ async def _entrypoint(ctx: Any) -> None:
             business_name=business_name,
             owner_name=owner_name,
             llm=resolve_llm_model(),
+            caller_verified=caller_verified,
         )
     else:
         engine = ConversationEngine(
@@ -358,8 +526,80 @@ async def _entrypoint(ctx: Any) -> None:
             business_name=business_name,
             owner_name=owner_name,
             pin_gate=pin_gate,
+            caller_verified=caller_verified,
+            caller_number=caller_number,
         )
+        delivery_sink = engine
         agent = _EngineAgent.build(bridge, engine)
+
+    def _on_conversation_item(event: Any) -> None:
+        # The delivery signal for the read-back gate: an assistant chat
+        # item the session committed, carrying the read-back's
+        # recipient + subject, not flagged interrupted. Anything else
+        # (the owner's items, partial turns, barged-in speech) marks
+        # nothing — a yes can never deliver its own read-back.
+        item = getattr(event, "item", None)
+        if item is None or getattr(item, "role", None) != "assistant":
+            return
+        if delivery_sink is not None:
+            delivery_sink.note_spoken(
+                getattr(item, "text_content", "") or "",
+                interrupted=bool(getattr(item, "interrupted", False)),
+            )
+
+    session.on("conversation_item_added", _on_conversation_item)
+
+    # Keypad PIN entry (WP22): on SIP calls the room emits
+    # sip_dtmf_received with each keypad digit. Digits are collected
+    # only while a PIN step is open, submitted on '#', and judged by
+    # the gate through the conversation layer's keypad path — they
+    # never become speech, never enter a transcript, and are never
+    # logged. On non-SIP calls the event simply never fires.
+    dtmf_buffer = DtmfPinBuffer()
+
+    async def _speak_engine_result(result: Any) -> None:
+        """Speak a scripted-engine result produced off the llm_node path.
+
+        Mirrors the agent's llm_node gateway handling: a completed
+        clear-yes decision is handed to the gateway here, on the
+        worker's human-channel side, and the outcome is spoken.
+        """
+        lines = list(result.say)
+        for event in result.events:
+            if event.kind == "decision_made" and event.data.get("decision") == "clear_yes":
+                try:
+                    approved = bridge.gateway.confirm(
+                        event.data["action_id"],
+                        "clear_yes",
+                        event.data.get("approver", delivery_sink.owner_name),
+                    )
+                except Exception:
+                    lines.append("That approval did not go through, so nothing was sent.")
+                    continue
+                lines.extend(delivery_sink.on_approved(approved["id"]).say)
+        for line in lines:
+            await session.say(line, allow_interruptions=True)
+
+    def _on_dtmf(dtmf: Any) -> None:
+        digit = getattr(dtmf, "digit", "") or ""
+        if not digit or delivery_sink is None:
+            return
+        if isinstance(delivery_sink, FreeCallState):
+            if delivery_sink.pin_pending_id is None:
+                return
+            submitted = dtmf_buffer.feed(digit)
+            if submitted is not None:
+                delivery_sink.note_pin_entry(submitted)
+        else:
+            if getattr(delivery_sink, "state", "") != "await_pin":
+                return
+            submitted = dtmf_buffer.feed(digit)
+            if submitted is not None:
+                asyncio.ensure_future(
+                    _speak_engine_result(delivery_sink.hear_pin(submitted))
+                )
+
+    ctx.room.on("sip_dtmf_received", _on_dtmf)
     await session.start(agent, room=ctx.room)
 
 
@@ -519,6 +759,22 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+    workspace_dir = resolve_workspace_dir()
+    if workspace_dir and (argv is None or "download-files" not in argv):
+        # Fail loudly at start, not on the first call (WP22): a real
+        # workspace that cannot load must never quietly become sample
+        # data. Building the bridge here also enrols the gateway signer
+        # into the workspace once, before any call arrives.
+        try:
+            _build_bridge()
+        except Exception as exc:
+            print(
+                f"Real workspace at {workspace_dir} failed to load: {exc}. "
+                "Fix MWP_WORKSPACE_DIR (or unset it for sample mode) and restart.",
+                file=sys.stderr,
+            )
+            return 2
+        print(f"Workspace: the real owner workspace at {workspace_dir}.")
     outbound = resolve_outbound_config()
     if outbound.partial:
         print(
@@ -556,6 +812,18 @@ def main(argv: list[str] | None = None) -> int:
         print("Outbound calling: using the configured MWP_OUTBOUND_TRUNK_ID trunk.")
     elif argv is None or "download-files" not in argv:
         print("Outbound calling: not provisioned (inbound only).")
+    if argv is None or "download-files" not in argv:
+        # The scheduler driver (WP21, scheduler_driver.py): the consumer
+        # the planner's decisions always needed. It runs on its own
+        # thread and event loop, started here and never touched by a
+        # live call; it starts only when the driver is enabled, outbound
+        # is provisioned, and an owner phone is set (MWP_OWNER_PHONE),
+        # and a failure to start is logged inside the starter while the
+        # worker carries on. Live-call behaviour is unchanged either way.
+        from .scheduler_driver import start_driver_in_background
+
+        if start_driver_in_background(bridge_factory=_build_bridge) is not None:
+            print("Scheduler driver: running (planner decisions will be dialled).")
     agents.cli.run_app(
         agents.WorkerOptions(entrypoint_fnc=_entrypoint, agent_name=AGENT_NAME)
     )
