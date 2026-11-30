@@ -25,7 +25,7 @@ provisioned yet; see "What remains for real telephony" below.
 | `mwp_voice/livekit_worker.py` | The LiveKit Agents worker (written against livekit-agents 1.9): session, barge-in, and speech around the same engine the mock suite proves. |
 | `mwp_voice/free_conversation.py` | Free conversation mode: a real LLM talks, with the bridge as tools. Approval still reaches the gateway only through worker code classifying the owner's transcribed words — never through a tool. |
 | `mwp_voice/pin_gate.py` | The call PIN gate (WP19): for a critical approval (foundation risk `high`), a clear yes must be followed by the owner's spoken PIN before the decision reaches the gateway. Holds only a salted hash; three failed attempts hold the item, audit-logged. |
-| `mwp_voice/voice_config.py` | The settings, resolved in one place: `MWP_TTS_MODEL` / `MWP_TTS_VOICE` (which hosted voice speaks), `MWP_CONVERSATION_MODE` (`scripted` / `free`), `MWP_LLM_MODEL`, `MWP_OWNER_PIN_HASH`, the WP21 driver settings (`MWP_OWNER_PHONE`, `MWP_SCHEDULER_DRIVER`, `MWP_SCHEDULER_TICK_SECONDS`), the WP22 workspace (`MWP_WORKSPACE_DIR`), and the WP23 registry (`MWP_BUSINESS_REGISTRY`). |
+| `mwp_voice/voice_config.py` | The settings, resolved in one place: `MWP_TTS_MODEL` / `MWP_TTS_VOICE` (which hosted voice speaks), `MWP_CONVERSATION_MODE` (`scripted` / `free`), `MWP_LLM_MODEL`, `MWP_OWNER_PIN_HASH`, the WP21 driver settings (`MWP_OWNER_PHONE`, `MWP_SCHEDULER_DRIVER`, `MWP_SCHEDULER_TICK_SECONDS`), the WP22 workspace (`MWP_WORKSPACE_DIR`), the WP23 registry (`MWP_BUSINESS_REGISTRY`), and the WP27 call rules (the workspace `call_rules` section / registry record fields, resolved by `resolve_call_rules`). |
 | `mwp_voice/demo_call.py` | Two scripted calls, printed with checks: the full loop, and stop-the-task. |
 | `mwp_voice/local_speech_check.py` | Exercises the local speech setting once: Kokoro speaks a line, faster-whisper transcribes it back, timings printed. |
 
@@ -203,6 +203,39 @@ conversation layer's to record, for the reason given above. The
 worker starts the driver from `main()` on its own thread with its
 own event loop, behind a guard that logs and swallows any start
 failure: a driver bug can never take down a live call.
+
+## Call rules (WP27)
+
+When the scheduler may ring the owner used to be constants in
+`scheduler.py`'s `CallSettings`. They are now the business's own
+settings, resolved by `voice_config.resolve_call_rules` and applied
+by the driver in both modes:
+
+- **Single-business mode:** the `call_rules` section of the
+  workspace `company.yaml`. The morning time may instead come from
+  the config's existing `delivery.briefing_time`; an explicit
+  `call_rules.morning_time` wins over it.
+- **Registry mode:** the matching optional fields on the business's
+  registry record (`morning_time`, `quiet_start`, `quiet_end`,
+  `urgent_limit`, `followup_gap_hours`, `followup_cap`).
+
+```yaml
+call_rules:
+  morning_time: "08:00"      # the morning brief call
+  quiet_start: "21:00"       # no calls from here...
+  quiet_end: "07:00"         # ...until here (may wrap midnight)
+  urgent_limit: 3            # urgent/attention calls per day, max
+  followup_gap_hours: 2      # the one follow-up, this long after a miss
+  followup_cap: 2            # attempts per item per day, first included
+```
+
+Every field is optional. The defaults above are the owner's design
+(Nov 29, 2026) and are exactly what an unconfigured deployment has
+always done, so adding the section changes nothing until a field is
+set. A value that cannot be used (a bad time format, a negative
+number) falls back to its default with a logged warning naming the
+field; it never crashes the driver and never silently changes when
+a phone rings.
 
 ## The safety pack (WP22)
 

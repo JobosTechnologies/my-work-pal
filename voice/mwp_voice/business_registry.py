@@ -82,11 +82,44 @@ class BusinessRecord:
     number: str = ""
     caller_id: str = ""
     timezone: str = "America/New_York"
+    # WP27: this business's call rules, in company.yaml call_rules
+    # shape ("" / None = unset, the pilot defaults apply). The record
+    # only carries the raw values; validation and fallback live where
+    # the rules are consumed (voice_config.resolve_call_rules), so a
+    # bad value in the registry degrades to the defaults with a
+    # warning instead of breaking routing or the driver.
+    morning_time: str = ""
+    quiet_start: str = ""
+    quiet_end: str = ""
+    urgent_limit: int | None = None
+    followup_gap_hours: float | None = None
+    followup_cap: int | None = None
 
     @property
     def effective_caller_id(self) -> str:
         """The from-number for this business's outbound calls."""
         return self.caller_id or self.number
+
+    def call_rules_section(self) -> dict[str, Any]:
+        """The set call-rule fields, as a ``call_rules`` config section.
+
+        Only fields the record actually carries are included, so an
+        all-default record yields an empty section and
+        resolve_call_rules returns the pure defaults.
+        """
+        section: dict[str, Any] = {}
+        for key in (
+            "morning_time",
+            "quiet_start",
+            "quiet_end",
+            "urgent_limit",
+            "followup_gap_hours",
+            "followup_cap",
+        ):
+            value = getattr(self, key)
+            if value is not None and value != "":
+                section[key] = value
+        return section
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

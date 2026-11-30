@@ -65,6 +65,20 @@ the docs all agree:
   the number dialled and runs one scheduler driver per business.
   When unset, the worker keeps the single-business behaviour above
   (``MWP_WORKSPACE_DIR`` + ``MWP_OWNER_PHONE``).
+* The call rules (WP27) — when the scheduler may ring the owner:
+  the morning call time, quiet hours, the daily urgent-call limit
+  and the follow-up gap and cap. Until WP27 these were constants in
+  scheduler.py's ``CallSettings``; now they resolve from the
+  business's own configuration by :func:`resolve_call_rules` — the
+  ``call_rules`` section of the workspace ``company.yaml`` in
+  single-business mode (with ``delivery.briefing_time`` as the
+  morning time's fallback, the field the foundation already kept),
+  or the matching optional fields on the business's registry record
+  in registry mode. Absent or unusable values fall back to the
+  defaults, which are the owner's own design (2026-11-29): morning
+  call 08:00, quiet hours 21:00-07:00, urgent limit 3 per day, one
+  follow-up 2 hours after a missed item call, at most 2 attempts
+  per item per day.
 
 The defaults are the pilot's choices, recorded here once: the TTS voice is
 Cartesia's Jacqueline (American female, warm and natural — the voice
@@ -73,9 +87,13 @@ LiveKit's own docs use as the sonic-3 example), and the LLM is Gemma 4
 """
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
+from datetime import time, timedelta
 from typing import Any, Mapping
+
+logger = logging.getLogger("mwp_voice.voice_config")
 
 # Cartesia Sonic 3 library voice "Jacqueline" — confident, young American
 # adult female (LiveKit docs, Cartesia TTS page). Chosen 2026-11-27 after
@@ -404,3 +422,198 @@ def resolve_business_registry(env: Mapping[str, str] | None = None) -> str | Non
     """The business registry file (``MWP_BUSINESS_REGISTRY``), or None."""
     env = os.environ if env is None else env
     return (env.get("MWP_BUSINESS_REGISTRY") or "").strip() or None
+
+
+# -- the call rules (WP27) ------------------------------------------------------
+# When the scheduler may ring the owner used to live only as defaults on
+# scheduler.CallSettings: to change quiet hours or the morning call time
+# someone had to edit code. The rules are the owner's own design
+# (2026-11-29) — quiet hours 21:00-07:00, at most 3 urgent calls a day,
+# one follow-up 2 hours after a missed item call, at most 2 attempts per
+# item per day, the morning call at 08:00 — so they belong in the
+# business's configuration, resolved here like everything else:
+#
+# * single-business mode: the ``call_rules`` section of the workspace
+#   company.yaml. The morning time may instead come from the config's
+#   existing ``delivery.briefing_time`` (the foundation's daily-brief
+#   field, which nothing read for calls before WP27); an explicit
+#   ``call_rules.morning_time`` wins over it.
+# * registry mode (WP23): the matching optional fields on the
+#   business's registry record, handed over as the same section shape
+#   (BusinessRecord.call_rules_section).
+#
+# Section keys: ``morning_time``, ``quiet_start``, ``quiet_end``
+# ("HH:MM" 24-hour strings), ``urgent_limit``, ``followup_cap``
+# (non-negative counts) and ``followup_gap_hours`` (a non-negative
+# number of hours). Every field is optional; an absent field keeps the
+# default, and an unusable one falls back to the default with a logged
+# warning naming the field — a typo in a config file must never
+# silently change when a live phone rings, and must never crash the
+# driver either.
+
+DEFAULT_MORNING_CALL_TIME = time(8, 0)
+DEFAULT_QUIET_START = time(21, 0)
+DEFAULT_QUIET_END = time(7, 0)
+DEFAULT_URGENT_DAILY_LIMIT = 3
+DEFAULT_FOLLOWUP_GAP = timedelta(hours=2)
+DEFAULT_FOLLOWUP_DAILY_CAP = 2
+
+
+@dataclass(frozen=True)
+class CallRules:
+    """The owner's call rules, resolved from their configuration.
+
+    Field names and defaults deliberately mirror scheduler's
+    ``CallSettings``, so the driver can build its settings with
+    :meth:`settings_kwargs` and the two can never drift in shape.
+    """
+
+    morning_call_time: time = DEFAULT_MORNING_CALL_TIME
+    quiet_start: time = DEFAULT_QUIET_START
+    quiet_end: time = DEFAULT_QUIET_END
+    urgent_daily_limit: int = DEFAULT_URGENT_DAILY_LIMIT
+    followup_gap: timedelta = DEFAULT_FOLLOWUP_GAP
+    followup_daily_cap: int = DEFAULT_FOLLOWUP_DAILY_CAP
+
+    def settings_kwargs(self) -> dict[str, Any]:
+        """The CallSettings keyword arguments these rules stand for."""
+        return {
+            "morning_call_time": self.morning_call_time,
+            "quiet_start": self.quiet_start,
+            "quiet_end": self.quiet_end,
+            "urgent_daily_limit": self.urgent_daily_limit,
+            "followup_gap": self.followup_gap,
+            "followup_daily_cap": self.followup_daily_cap,
+        }
+
+
+def _time_setting(value: Any, field: str, default: time) -> time:
+    """An "HH:MM" clock time (or a time object), else the default.
+
+    Absent (None) is not an error. Anything present but unusable —
+    a bad format, an out-of-range hour — falls back to the default
+    with a warning naming the field, per the WP27 rule above.
+    """
+    if value is None:
+        return default
+    if isinstance(value, time):
+        return value
+    if isinstance(value, str):
+        parts = value.strip().split(":")
+        if len(parts) == 2:
+            try:
+                hour, minute = int(parts[0]), int(parts[1])
+            except ValueError:
+                hour = minute = -1
+            if 0 <= hour <= 23 and 0 <= minute <= 59:
+                return time(hour, minute)
+    logger.warning(
+        "call rules: %s value %r is not a usable HH:MM time; using the default %s",
+        field,
+        value,
+        default.strftime("%H:%M"),
+    )
+    return default
+
+
+def _count_setting(value: Any, field: str, default: int) -> int:
+    """A non-negative count, else the default (same warning rule)."""
+    if value is None:
+        return default
+    number: int | None = None
+    if isinstance(value, bool):
+        number = None  # True/False in a count field is a config typo
+    elif isinstance(value, int):
+        number = value
+    elif isinstance(value, float) and value.is_integer():
+        number = int(value)
+    elif isinstance(value, str):
+        try:
+            number = int(value.strip())
+        except ValueError:
+            number = None
+    if number is not None and number >= 0:
+        return number
+    logger.warning(
+        "call rules: %s value %r is not a usable non-negative count; "
+        "using the default %d",
+        field,
+        value,
+        default,
+    )
+    return default
+
+
+def _gap_setting(value: Any, field: str, default: timedelta) -> timedelta:
+    """A non-negative number of hours as a timedelta, else the default."""
+    if value is None:
+        return default
+    hours: float | None = None
+    if isinstance(value, bool):
+        hours = None
+    elif isinstance(value, (int, float)):
+        hours = float(value)
+    elif isinstance(value, str):
+        try:
+            hours = float(value.strip())
+        except ValueError:
+            hours = None
+    if hours is not None and hours >= 0:
+        return timedelta(hours=hours)
+    logger.warning(
+        "call rules: %s value %r is not a usable non-negative number of "
+        "hours; using the default %s",
+        field,
+        value,
+        default,
+    )
+    return default
+
+
+def resolve_call_rules(
+    section: Mapping[str, Any] | None, *, briefing_time: Any = None
+) -> CallRules:
+    """Resolve the call rules from a ``call_rules`` config section.
+
+    ``section`` is the section mapping itself (the company.yaml
+    ``call_rules`` section, or a registry record's section in the same
+    shape); anything that is not a mapping counts as an empty section.
+    ``briefing_time`` is the workspace config's
+    ``delivery.briefing_time``: the morning call time's fallback when
+    the section does not set ``morning_time`` itself.
+    """
+    fields: Mapping[str, Any] = section if isinstance(section, Mapping) else {}
+    if "morning_time" in fields:
+        morning = _time_setting(
+            fields.get("morning_time"),
+            "call_rules.morning_time",
+            DEFAULT_MORNING_CALL_TIME,
+        )
+    else:
+        morning = _time_setting(
+            briefing_time, "delivery.briefing_time", DEFAULT_MORNING_CALL_TIME
+        )
+    return CallRules(
+        morning_call_time=morning,
+        quiet_start=_time_setting(
+            fields.get("quiet_start"), "call_rules.quiet_start", DEFAULT_QUIET_START
+        ),
+        quiet_end=_time_setting(
+            fields.get("quiet_end"), "call_rules.quiet_end", DEFAULT_QUIET_END
+        ),
+        urgent_daily_limit=_count_setting(
+            fields.get("urgent_limit"),
+            "call_rules.urgent_limit",
+            DEFAULT_URGENT_DAILY_LIMIT,
+        ),
+        followup_gap=_gap_setting(
+            fields.get("followup_gap_hours"),
+            "call_rules.followup_gap_hours",
+            DEFAULT_FOLLOWUP_GAP,
+        ),
+        followup_daily_cap=_count_setting(
+            fields.get("followup_cap"),
+            "call_rules.followup_cap",
+            DEFAULT_FOLLOWUP_DAILY_CAP,
+        ),
+    )
