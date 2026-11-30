@@ -23,6 +23,18 @@ delivery:
   weekly_review_time: "16:00"
   timezone: "Asia/Singapore"
 
+# Optional (WP27): when the voice scheduler may ring the owner.
+# Every field is optional; the defaults shown are the standard ones.
+# call_rules.morning_time, when set, wins over delivery.briefing_time
+# for the morning call.
+# call_rules:
+#   morning_time: "08:00"
+#   quiet_start: "21:00"
+#   quiet_end: "07:00"
+#   urgent_limit: 3
+#   followup_gap_hours: 2
+#   followup_cap: 2
+
 sales_stages: [Lead, Proposal Sent, NDA Signed, Contract Signed, Invoiced, Paid]
 stale_threshold_days: 14
 

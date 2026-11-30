@@ -295,6 +295,16 @@ class VoiceBridge:
         return self._root
 
     @property
+    def config(self) -> Any:
+        """The workspace's loaded company config (a plain mapping).
+
+        Read by the scheduler driver for the workspace's own settings
+        (WP27's call rules); the config is the foundation loader's
+        dict, treated as read-only here.
+        """
+        return self._config
+
+    @property
     def workspace_provider(self) -> str:
         """The provider this workspace executes through (``demo`` in sample mode)."""
         return self._provider

@@ -65,6 +65,17 @@ per business — that business's planner, call log (inside its own
 workspace), owner phone and caller ID — and start_drivers_in_background
 runs them side by side. Single-business mode is unchanged: the
 environment's one owner phone, the environment's caller ID.
+
+WP27 makes the planner's call rules the business's own settings:
+each driver's CallSettings takes its morning time, quiet hours,
+urgent limit and follow-up gap and cap from
+voice_config.resolve_call_rules — in single-business mode from the
+workspace company.yaml's ``call_rules`` section (with
+``delivery.briefing_time`` as the morning time's fallback), in
+registry mode from the optional call-rule fields on the business's
+registry record. No configuration anywhere means the defaults, which
+are the owner's Nov 29, 2026 design, exactly as the constants behaved
+before WP27.
 """
 from __future__ import annotations
 
@@ -94,9 +105,12 @@ from .scheduler import (
     next_outside_quiet_hours,
 )
 from .voice_config import (
+    CallRules,
     OutboundConfig,
+    resolve_call_rules,
     resolve_driver_settings,
     resolve_outbound_config,
+    resolve_workspace_dir,
 )
 
 logger = logging.getLogger("mwp_voice.scheduler_driver")
@@ -435,6 +449,49 @@ class SchedulerDriver:
 # -- worker glue -----------------------------------------------------------------
 
 
+def _workspace_call_rules(
+    bridge: Any = None, env: Mapping[str, str] | None = None
+) -> CallRules:
+    """The workspace's call rules (WP27), from its company.yaml.
+
+    The config comes from the bridge the worker already opened over
+    the workspace (its loaded company config); with no bridge, the
+    workspace named by ``MWP_WORKSPACE_DIR`` is loaded directly with
+    the foundation's own loader. Anything unusable — no bridge, no
+    workspace, an unreadable config — means the pilot defaults: a
+    broken config must never stop the driver, only ever leave it
+    behaving exactly as it did before WP27.
+    """
+    env = os.environ if env is None else env
+    config: Any = getattr(bridge, "config", None) if bridge is not None else None
+    if config is None:
+        workspace = resolve_workspace_dir(env)
+        if workspace:
+            try:
+                import config_loader
+
+                config = config_loader.load_config(
+                    Path(workspace) / "company.yaml", quiet=True
+                )
+            except Exception:
+                logger.exception(
+                    "call rules: workspace config at %s could not be loaded; "
+                    "using the defaults",
+                    workspace,
+                )
+                config = None
+    if not isinstance(config, Mapping):
+        return resolve_call_rules(None)
+    section = config.get("call_rules")
+    delivery = config.get("delivery")
+    briefing = (
+        delivery.get("briefing_time") if isinstance(delivery, Mapping) else None
+    )
+    return resolve_call_rules(
+        section if isinstance(section, Mapping) else None, briefing_time=briefing
+    )
+
+
 def build_driver_from_env(
     *, bridge: Any = None, env: Mapping[str, str] | None = None
 ) -> SchedulerDriver | None:
@@ -456,6 +513,7 @@ def build_driver_from_env(
         business_name=(env.get("MWP_BUSINESS_NAME") or "").strip() or "Sample Co",
         assistant_name=(env.get("MWP_ASSISTANT_NAME") or "").strip() or "Pal",
         timezone=(env.get("MWP_TIMEZONE") or "").strip() or "America/New_York",
+        **_workspace_call_rules(bridge, env).settings_kwargs(),
     )
     log_path = (env.get("MWP_CALL_LOG_PATH") or "").strip()
     call_log = CallLog(
@@ -549,6 +607,7 @@ def build_drivers_from_registry(
             business_name=record.business_name,
             assistant_name=record.assistant_name or "Pal",
             timezone=record.timezone or "America/New_York",
+            **resolve_call_rules(record.call_rules_section()).settings_kwargs(),
         )
         # The call log lives in the business's own workspace: one
         # business's calling history is that business's data.
