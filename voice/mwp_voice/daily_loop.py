@@ -1,0 +1,464 @@
+#!/usr/bin/env python3
+"""The foundation's daily loop, on a schedule inside the worker (WP26).
+
+The Chief of Staff foundation has a daily operating loop —
+``chief_of_staff daily``: it collects the day's briefing sources (the
+inbox scan among them), the review queue, the pipeline, the bookkeeper
+and knowledge panels, and records the whole thing as a run under the
+workspace's ``.runs`` directory. Until now a human had to start it (the
+pilot's first real run, 2026-11-28, was started by hand). This driver
+gives it a schedule: once per day, inside the worker, over the same
+real workspace the calls use.
+
+How it runs the engine — the engine's own composition, not a rewrite:
+
+* The run is composed exactly the way ``chief_of_staff.main`` composes
+  a ``daily`` invocation: ``config_loader.load_config`` for the
+  workspace's ``company.yaml``, ``runtime_log.init_run`` /
+  ``runtime_log.finish_run`` around ``chief_of_staff.build_daily_payload``,
+  with the outcome degraded when the run emitted warnings. Nothing is
+  printed: ``cmd_daily``'s rendering is for a terminal, and its text
+  (which can quote inbox content) must never reach the worker's logs.
+  The driver logs one content-free summary line per run instead —
+  date, run id and counts only.
+* The run context lives in a ``contextvars`` ContextVar in
+  ``runtime_log``, so a run on this driver's thread never becomes the
+  context of a live call on another thread. (The run id is also
+  published in the process environment for the run's duration, as the
+  engine's own CLI does, so anything the foundation starts mid-run
+  joins the same run record instead of starting a rival one.)
+* ``runtime_log`` never raises from ``init_run``/``finish_run``, and
+  every other failure is caught here and reported by exception class
+  only: a failed run cannot crash the worker, and no provider error
+  text (which can carry message content) reaches the log.
+
+Due-ness — the workspace's own records are the source of truth:
+
+* A day counts as done when ``.runs`` holds a run folder dated today
+  (run ids are UTC-timestamped, so "today" is the UTC date) whose
+  ``summary.json`` records a ``chief_of_staff daily`` run with outcome
+  ``success`` or ``degraded``. A restart therefore never produces a
+  second run for the same day.
+* A failed run (outcome ``failed``), an interrupted run (a folder with
+  no ``summary.json``) and another command's run (a ``doctor`` run is
+  not a daily run) do NOT settle the day: the loop retries on its next
+  tick, as a schedule should.
+* The first tick happens at start, so a worker that boots after a
+  missed day runs the loop shortly after boot.
+
+Cadence and coexistence:
+
+* The driver ticks every ``MWP_DAILY_LOOP_TICK_SECONDS`` (default
+  300s) and runs at most one run per tick, on its own daemon thread,
+  under a single-flight lock: a tick that arrives while a run is in
+  progress starts nothing. It is a different cadence from the WP21
+  scheduler driver (which asks its planner every minute and dials);
+  the two share nothing but the workspace they both serve, and neither
+  waits on the other.
+* Real-workspace mode only. In sample mode (no ``MWP_WORKSPACE_DIR``)
+  and when the switch is off (``MWP_DAILY_LOOP=off``), the starter
+  returns None and nothing runs. Registry mode (WP23) is not served
+  yet: the loop serves the one workspace ``MWP_WORKSPACE_DIR`` names.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import sys
+import threading
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, Callable, Mapping
+
+from .voice_config import resolve_daily_loop_settings, resolve_workspace_dir
+
+logger = logging.getLogger("mwp_voice.daily_loop")
+
+_VOICE_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _VOICE_DIR.parents[1]
+_SCRIPTS = _REPO_ROOT / "shared" / "scripts"
+_BRIEFING_SCRIPTS = _REPO_ROOT / "skills" / "daily-briefing" / "scripts"
+for _p in (_SCRIPTS, _BRIEFING_SCRIPTS):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+# The command line the engine records for a daily run (runtime_log's
+# summary.json carries it verbatim; the pilot's first run reads
+# "chief_of_staff daily"). Due-ness only trusts summaries from this
+# command — a doctor run must not settle the day.
+DAILY_COMMAND = "chief_of_staff daily"
+
+# The engine's run-id shape (runtime_log._new_run_id): a UTC timestamp
+# and six hex characters, e.g. 20261128T190833Z-d83ef8.
+_RUN_DIR_RE = re.compile(r"^(\d{8})T\d{6}Z-[0-9a-f]{6}$")
+
+# Outcomes that settle the day. "failed" is deliberately absent: a
+# failed run retries on the next tick instead of settling.
+_DONE_OUTCOMES = frozenset({"success", "degraded"})
+
+STATUS_RAN = "ran"
+STATUS_FAILED = "failed"
+STATUS_NOT_DUE = "not_due"
+STATUS_BUSY = "busy"
+
+
+class ConfigLoadError(RuntimeError):
+    """The workspace config did not load; the run is recorded failed."""
+
+
+@dataclass(frozen=True)
+class DailyRunResult:
+    """One daily run's outcome, as counts only — safe to log whole."""
+
+    status: str  # STATUS_RAN or STATUS_FAILED
+    date: str  # the UTC date the run was for, YYYY-MM-DD
+    run_id: str | None = None
+    scanned: int | None = None  # messages the inbox source returned
+    findings: int | None = None  # suggestions the scan produced
+    urgent: int | None = None  # urgent items in the live briefing
+    queue_total: int | None = None  # review queue size after the run
+    queue_new: int | None = None  # growth over the pre-run snapshot
+    failure: str | None = None  # exception class when status is failed
+
+
+# -- due-ness -------------------------------------------------------------------
+
+
+def run_recorded_today(root: str | Path, *, now: datetime) -> bool:
+    """True when the workspace already holds a settled daily run for today.
+
+    Reads only the engine's own run records: a ``.runs`` folder dated
+    today (UTC, matching the run-id timestamps) whose ``summary.json``
+    names the daily command and a settled outcome. Anything unreadable
+    is treated as "not a record" rather than an error — a corrupt
+    folder must not block the day's run, and must not crash the check.
+    """
+    runs_dir = Path(root) / ".runs"
+    if not runs_dir.is_dir():
+        return False
+    today = now.strftime("%Y%m%d")
+    try:
+        entries = list(runs_dir.iterdir())
+    except OSError:
+        return False
+    for entry in entries:
+        if not entry.is_dir():
+            continue
+        match = _RUN_DIR_RE.match(entry.name)
+        if match is None or match.group(1) != today:
+            continue
+        try:
+            summary = json.loads((entry / "summary.json").read_text())
+        except Exception:
+            continue  # an interrupted or unreadable run settles nothing
+        if not isinstance(summary, Mapping):
+            continue
+        command = str(summary.get("command") or "")
+        if not command.startswith(DAILY_COMMAND):
+            continue
+        if summary.get("outcome") in _DONE_OUTCOMES:
+            return True
+    return False
+
+
+# -- the run --------------------------------------------------------------------
+
+
+def _load_engine() -> SimpleNamespace:
+    """The foundation modules the run composes, imported lazily.
+
+    Importing the engine is heavy and only this driver needs it, so the
+    worker's import path stays as light as it was; tests inject a fake
+    engine instead of importing the real one.
+    """
+    import chief_of_staff
+    import config_loader
+    import runtime_log
+
+    return SimpleNamespace(
+        chief_of_staff=chief_of_staff,
+        config_loader=config_loader,
+        runtime_log=runtime_log,
+    )
+
+
+def _as_count(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _queue_total(engine: SimpleNamespace, config: Any) -> int | None:
+    """The review queue's size right now, or None when it cannot be read."""
+    try:
+        panel = engine.chief_of_staff.collect_review_queue_panel(config)
+    except Exception:
+        return None
+    if isinstance(panel, Mapping):
+        return _as_count(panel.get("total"))
+    return None
+
+
+def _payload_counts(payload: Any) -> dict[str, int | None]:
+    """The summary counts from a daily payload — numbers, never content."""
+    counts: dict[str, int | None] = {
+        "scanned": None,
+        "findings": None,
+        "urgent": None,
+        "queue_total": None,
+    }
+    if not isinstance(payload, Mapping):
+        return counts
+    sections = payload.get("sections")
+    if not isinstance(sections, Mapping):
+        return counts
+    briefing = sections.get("briefing")
+    if isinstance(briefing, Mapping):
+        counts["findings"] = _as_count(briefing.get("suggestions_count"))
+        live = briefing.get("live")
+        if isinstance(live, Mapping):
+            counts["urgent"] = _as_count(live.get("urgent_count"))
+            sources = live.get("sources")
+            if isinstance(sources, Mapping) and sources:
+                per_source = {
+                    name: _as_count(src.get("count"))
+                    for name, src in sources.items()
+                    if isinstance(src, Mapping)
+                }
+                if per_source.get("gmail") is not None:
+                    # The inbox scan: the messages the mail source read.
+                    counts["scanned"] = per_source["gmail"]
+                else:
+                    known = [c for c in per_source.values() if c is not None]
+                    counts["scanned"] = sum(known) if known else None
+    queue = sections.get("review_queue")
+    if isinstance(queue, Mapping):
+        counts["queue_total"] = _as_count(queue.get("total"))
+    return counts
+
+
+def _run_had_warnings(engine: SimpleNamespace) -> bool:
+    """Mirror chief_of_staff.main's degraded check, guarded like it is."""
+    helper = getattr(engine.chief_of_staff, "_run_had_warnings", None)
+    if helper is None:
+        return False
+    try:
+        return bool(helper())
+    except Exception:
+        return False
+
+
+def run_daily_once(
+    root: str | Path,
+    *,
+    engine: SimpleNamespace | None = None,
+    now: datetime | None = None,
+) -> DailyRunResult:
+    """Run the foundation's daily loop once over the workspace at ``root``.
+
+    The composition is ``chief_of_staff.main``'s own: load the config,
+    open a runtime-log run, build the daily payload, finish the run
+    with the outcome (degraded when the run warned, failed when it
+    raised). The payload's rendered text is never printed or logged —
+    only the counts in the returned result leave this function.
+
+    Never raises: any failure comes back as a failed result carrying
+    the exception's class, and the run record (when one could be
+    opened) is finished as failed so due-ness retries on the next tick.
+    """
+    now = now or datetime.now(timezone.utc)
+    date = now.strftime("%Y-%m-%d")
+    root = Path(root)
+    config_path = root / "company.yaml"
+    engine = engine if engine is not None else _load_engine()
+    run_id: str | None = None
+    started = False
+    outcome = "success"
+    payload: Any = None
+    queue_before: int | None = None
+    failure: str | None = None
+    try:
+        config = engine.config_loader.load_config(config_path)
+        run_id = engine.runtime_log.init_run(DAILY_COMMAND, config, quiet=True)
+        started = True
+        if config is None:
+            raise ConfigLoadError("workspace config did not load")
+        queue_before = _queue_total(engine, config)
+        payload = engine.chief_of_staff.build_daily_payload(
+            config, str(config_path)
+        )
+        if _run_had_warnings(engine):
+            outcome = "degraded"
+    except Exception as exc:
+        outcome = "failed"
+        failure = type(exc).__name__
+    finally:
+        if started:
+            try:
+                engine.runtime_log.finish_run(outcome)
+            except Exception:
+                pass  # finish_run is documented never to raise; belt and braces
+    counts = _payload_counts(payload)
+    queue_total = counts["queue_total"]
+    queue_new: int | None = None
+    if queue_before is not None and queue_total is not None:
+        growth = queue_total - queue_before
+        queue_new = growth if growth >= 0 else None
+    return DailyRunResult(
+        status=STATUS_FAILED if failure is not None else STATUS_RAN,
+        date=date,
+        run_id=run_id,
+        scanned=counts["scanned"],
+        findings=counts["findings"],
+        urgent=counts["urgent"],
+        queue_total=queue_total,
+        queue_new=queue_new,
+        failure=failure,
+    )
+
+
+# -- the driver -----------------------------------------------------------------
+
+# A runner takes the workspace root and the moment the tick fired, and
+# returns the run's result. Tests inject fakes; production composes
+# run_daily_once with the real engine.
+Runner = Callable[[Path, datetime], DailyRunResult]
+
+
+def _production_runner(root: Path, now: datetime) -> DailyRunResult:
+    return run_daily_once(root, now=now)
+
+
+class DailyLoopDriver:
+    """Ticks on an interval; runs the daily loop when the day is unsettled."""
+
+    def __init__(
+        self,
+        workspace_root: str | Path,
+        *,
+        tick_seconds: float = 300.0,
+        runner: Runner | None = None,
+        now_fn: Callable[[], datetime] | None = None,
+    ) -> None:
+        self.workspace_root = Path(workspace_root)
+        self.tick_seconds = tick_seconds
+        self._runner = runner if runner is not None else _production_runner
+        self._now_fn = now_fn or (lambda: datetime.now(timezone.utc))
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+
+    def due(self, *, now: datetime | None = None) -> bool:
+        """Whether today still needs its daily run."""
+        return not run_recorded_today(
+            self.workspace_root, now=now or self._now_fn()
+        )
+
+    def tick(self) -> str:
+        """One check: run the loop if due. Returns what happened.
+
+        Single-flight: the lock is taken without waiting, so a tick
+        that lands while a run is in progress starts nothing and
+        reports ``busy``. A run's failure is contained here — the
+        result is logged by class and the driver ticks on.
+        """
+        if not self._lock.acquire(blocking=False):
+            return STATUS_BUSY
+        try:
+            now = self._now_fn()
+            if not self.due(now=now):
+                return STATUS_NOT_DUE
+            result = self._runner(self.workspace_root, now)
+            if result.status == STATUS_RAN:
+                logger.info(
+                    "daily loop: %s run %s ok "
+                    "(scanned %s, findings %s, urgent %s, queue %s, new %s)",
+                    result.date,
+                    result.run_id or "unknown",
+                    _count_text(result.scanned),
+                    _count_text(result.findings),
+                    _count_text(result.urgent),
+                    _count_text(result.queue_total),
+                    _count_text(result.queue_new),
+                )
+                return STATUS_RAN
+            logger.warning(
+                "daily loop: run for %s failed (%s); "
+                "it stays due and retries on the next tick",
+                result.date,
+                result.failure or "unknown",
+            )
+            return STATUS_FAILED
+        except Exception as exc:
+            # The runner contract is never to raise; if an injected or
+            # future runner breaks it, the driver still must not.
+            logger.warning(
+                "daily loop: tick failed (%s); the worker is unaffected",
+                type(exc).__name__,
+            )
+            return STATUS_FAILED
+        finally:
+            self._lock.release()
+
+    def run(self) -> None:
+        """Tick, wait, repeat, until stopped. The first tick is immediate."""
+        while not self._stop.is_set():
+            self.tick()
+            self._stop.wait(self.tick_seconds)
+
+    def stop(self) -> None:
+        self._stop.set()
+
+
+def _count_text(value: int | None) -> str:
+    return str(value) if value is not None else "unknown"
+
+
+def build_daily_loop_driver(
+    env: Mapping[str, str] | None = None,
+) -> DailyLoopDriver | None:
+    """The driver for this environment, or None when the loop stays off.
+
+    Off means: the switch says off, or there is no real workspace
+    (sample mode) — the daily loop serves the configured workspace
+    only, and a sample deployment has nothing to refresh.
+    """
+    settings = resolve_daily_loop_settings(env)
+    if not settings.enabled:
+        return None
+    workspace = resolve_workspace_dir(env)
+    if not workspace:
+        return None
+    return DailyLoopDriver(workspace, tick_seconds=settings.tick_seconds)
+
+
+def start_daily_loop_in_background(
+    env: Mapping[str, str] | None = None,
+) -> threading.Thread | None:
+    """Start the daily loop on its own daemon thread; None when it is off.
+
+    The worker's live calls own the main loop; the daily loop gets a
+    thread of its own so nothing it does — a slow provider read, a
+    foundation hiccup, an outright bug — can reach a call in progress.
+    Any failure here is logged and swallowed for the same reason: the
+    worker carries on without the schedule.
+    """
+    try:
+        driver = build_daily_loop_driver(env=env)
+        if driver is None:
+            return None
+
+        def _run() -> None:
+            try:
+                driver.run()
+            except Exception:
+                logger.exception("daily loop stopped unexpectedly")
+
+        thread = threading.Thread(
+            target=_run, name="mwp-daily-loop", daemon=True
+        )
+        thread.start()
+        return thread
+    except Exception:
+        logger.exception("daily loop failed to start; worker continues without it")
+        return None

@@ -58,6 +58,13 @@ the docs all agree:
   URL before opening it, so a host with no volume file upload can
   still receive the real workspace. See workspace_seed.py.
 
+* The daily loop (WP26) — ``MWP_DAILY_LOOP`` (``off`` stops the loop
+  entirely; anything else, including unset, leaves it on) and
+  ``MWP_DAILY_LOOP_TICK_SECONDS`` (how often the loop checks whether
+  today's run is due). The loop runs the foundation's own daily
+  operating loop over the real workspace (``MWP_WORKSPACE_DIR`` mode
+  only; sample mode never runs it), once per day, recorded by the
+  engine itself under the workspace's ``.runs``. See daily_loop.py.
 * The business registry (WP23) — ``MWP_BUSINESS_REGISTRY`` (the path
   of the registry file mapping each business's own phone number to
   its workspace, owner phone and caller ID; see
@@ -370,6 +377,47 @@ def resolve_driver_settings(env: Mapping[str, str] | None = None) -> DriverSetti
         enabled=raw_switch not in _DRIVER_OFF_VALUES,
         tick_seconds=max(tick, MIN_TICK_SECONDS),
         owner_phone=resolve_owner_phone(env),
+    )
+
+
+# -- the daily loop (WP26) -----------------------------------------------------
+# The daily loop (daily_loop.py) gives the foundation's daily operating
+# loop a schedule inside the worker: once per day it runs the engine's
+# own ``daily`` pipeline over the real workspace, so the brief, the
+# inbox scan and the queue refresh happen without a human starting
+# them. Its settings follow the driver pattern above: on unless the
+# switch says off, and a bad tick value falls back to the default.
+
+DEFAULT_DAILY_LOOP_TICK_SECONDS = 300.0
+MIN_DAILY_LOOP_TICK_SECONDS = 30.0  # below this the loop would spin against .runs
+
+
+@dataclass(frozen=True)
+class DailyLoopSettings:
+    """The daily loop's switches, resolved from the environment."""
+
+    enabled: bool = True
+    tick_seconds: float = DEFAULT_DAILY_LOOP_TICK_SECONDS
+
+
+def resolve_daily_loop_settings(
+    env: Mapping[str, str] | None = None,
+) -> DailyLoopSettings:
+    """Resolve the daily loop settings; unusable values fall back safely.
+
+    The loop is on unless ``MWP_DAILY_LOOP`` says off — but "on" only
+    ever means "watching": daily_loop additionally requires a real
+    workspace (``MWP_WORKSPACE_DIR``) before anything runs, so a sample
+    deployment never touches the engine.
+    """
+    env = os.environ if env is None else env
+    raw_switch = (env.get("MWP_DAILY_LOOP") or "").strip().lower()
+    tick = _seconds_setting(
+        env, "MWP_DAILY_LOOP_TICK_SECONDS", DEFAULT_DAILY_LOOP_TICK_SECONDS
+    )
+    return DailyLoopSettings(
+        enabled=raw_switch not in _DRIVER_OFF_VALUES,
+        tick_seconds=max(tick, MIN_DAILY_LOOP_TICK_SECONDS),
     )
 
 

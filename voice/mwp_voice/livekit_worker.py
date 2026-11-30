@@ -94,6 +94,14 @@ phone is configured: it consumes the planner's place decisions
 (morning brief, urgent triggers, per-item calls and their follow-ups)
 and dials them through this module's async dial path, recording every
 outcome back through the planner. It never touches a live call.
+
+The daily loop (WP26, daily_loop.py) is also started from main(), on
+its own thread, whenever a real workspace is configured: once per day
+it runs the foundation's own daily operating loop over that workspace
+(the brief, the inbox scan, the queue refresh), recorded by the engine
+under the workspace's .runs, so the day's groundwork exists before the
+first call asks for it. It needs no phone and no trunk, and it never
+touches a live call either.
 """
 from __future__ import annotations
 
@@ -1170,6 +1178,15 @@ def main(argv: list[str] | None = None) -> int:
     elif argv is None or "download-files" not in argv:
         print("Outbound calling: not provisioned (inbound only).")
     if argv is None or "download-files" not in argv:
+        # The daily loop (WP26): the foundation's daily operating loop
+        # on a timer, over the same real workspace the calls use. It
+        # needs no phone and no outbound trunk — only the workspace —
+        # so it starts whenever one is configured and the switch is on;
+        # in sample mode the starter returns None and nothing runs.
+        from .daily_loop import start_daily_loop_in_background
+
+        if start_daily_loop_in_background() is not None:
+            print("Daily loop: running (foundation daily loop on a timer).")
         # The scheduler drivers: the consumers the planner's decisions
         # always needed. They run on their own threads with their own
         # event loops, started here and never touched by a live call; a
