@@ -44,6 +44,14 @@ the docs all agree:
   what is due). The driver is enabled by default but only ever dials
   when outbound is provisioned and an owner phone is set; otherwise it
   idles quietly. See scheduler_driver.py.
+* The real workspace (WP22) — ``MWP_WORKSPACE_DIR`` (the owner
+  workspace root: the directory holding ``company.yaml``, ``state.db``
+  and the ``.audit`` log, the pilot layout). When set, the worker loads
+  that workspace once and reuses it for every call, so approvals and
+  the audit log survive the call; when unset, calls run on the
+  throwaway sample workspace, as before. The path must live on
+  persistent storage at deploy time, or the state still dies with the
+  container — see voice/README.md.
 
 The defaults are the pilot's choices, recorded here once: the TTS voice is
 Cartesia's Jacqueline (American female, warm and natural — the voice
@@ -350,3 +358,20 @@ def resolve_driver_settings(env: Mapping[str, str] | None = None) -> DriverSetti
         tick_seconds=max(tick, MIN_TICK_SECONDS),
         owner_phone=resolve_owner_phone(env),
     )
+
+
+# -- the real workspace (WP22) ------------------------------------------------
+# Before WP22 every live call built a fresh sample workspace in a temp
+# directory and threw it away when the call ended, so approvals and the
+# audit log died with the call. MWP_WORKSPACE_DIR names the owner's real
+# workspace root instead (the pilot layout: company.yaml, state.db and
+# .audit/ under one root). The worker loads it once and reuses it across
+# calls (livekit_worker._build_bridge). Unset keeps the sample behaviour
+# for demos. The directory must be on persistent storage in the deploy:
+# the code can only promise a stable path, not a mounted volume.
+
+
+def resolve_workspace_dir(env: Mapping[str, str] | None = None) -> str | None:
+    """The real workspace root (``MWP_WORKSPACE_DIR``), or None for sample mode."""
+    env = os.environ if env is None else env
+    return (env.get("MWP_WORKSPACE_DIR") or "").strip() or None

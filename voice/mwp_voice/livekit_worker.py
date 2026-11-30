@@ -36,6 +36,14 @@ voice/requirements-voice.txt:
   defaults after the live tests found a robotic pause before replies
   and talking-over when the owner jumped in.
 
+The workspace (WP22): with ``MWP_WORKSPACE_DIR`` set, calls run on the
+owner's real workspace (foundation_bridge.VoiceBridge.open) — one bridge
+per process, reused across calls, so the review queue, approvals and
+audit log persist in that workspace instead of dying with each call.
+Unset, calls keep the throwaway sample workspace. The deploy must mount
+persistent storage at that path; the code supports the stable path, the
+volume is the host's job (see voice/README.md).
+
 Outbound calling (WP7): the scheduler (scheduler.py) still owns every
 decision — when a call may be placed, quiet hours, retries, the urgent
 limit. This module only turns a decision into a ringing phone, and only
@@ -79,15 +87,39 @@ from .voice_config import (
     resolve_owner_pin_hash,
     resolve_tts,
     resolve_turn_timing,
+    resolve_workspace_dir,
 )
 
 
+# The one real-workspace bridge for this process (WP22). Built lazily by
+# _build_bridge and reused by every call and by the scheduler driver, so
+# the workspace's state.db and audit log are the call's memory, not a
+# per-call throwaway.
+_REAL_BRIDGE: VoiceBridge | None = None
+
+
 def _build_bridge() -> VoiceBridge:
-    """Sample workspace for the first ring; a real owner workspace later."""
-    root = Path(tempfile.mkdtemp(prefix="mwp-voice-"))
-    bridge = VoiceBridge.sample(root)
-    bridge.seed_follow_up()
-    return bridge
+    """The bridge for the next call: the real workspace, or a sample.
+
+    With ``MWP_WORKSPACE_DIR`` set (voice_config.resolve_workspace_dir),
+    the owner's real workspace is loaded once and the same bridge is
+    handed to every call: approvals, the queue and the audit log live
+    in that workspace and survive the call. A workspace that cannot be
+    loaded raises here — falling back to sample data silently would
+    have the assistant cheerfully brief from fiction, which is worse
+    than a failed call. Without the setting, each call gets a fresh
+    sample workspace, the demo behaviour from before WP22.
+    """
+    workspace = resolve_workspace_dir()
+    if workspace is None:
+        root = Path(tempfile.mkdtemp(prefix="mwp-voice-"))
+        bridge = VoiceBridge.sample(root)
+        bridge.seed_follow_up()
+        return bridge
+    global _REAL_BRIDGE
+    if _REAL_BRIDGE is None:
+        _REAL_BRIDGE = VoiceBridge.open(workspace)
+    return _REAL_BRIDGE
 
 
 class _EngineAgent:
@@ -526,6 +558,22 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+    workspace_dir = resolve_workspace_dir()
+    if workspace_dir and (argv is None or "download-files" not in argv):
+        # Fail loudly at start, not on the first call (WP22): a real
+        # workspace that cannot load must never quietly become sample
+        # data. Building the bridge here also enrols the gateway signer
+        # into the workspace once, before any call arrives.
+        try:
+            _build_bridge()
+        except Exception as exc:
+            print(
+                f"Real workspace at {workspace_dir} failed to load: {exc}. "
+                "Fix MWP_WORKSPACE_DIR (or unset it for sample mode) and restart.",
+                file=sys.stderr,
+            )
+            return 2
+        print(f"Workspace: the real owner workspace at {workspace_dir}.")
     outbound = resolve_outbound_config()
     if outbound.partial:
         print(
