@@ -753,7 +753,7 @@ def render_daily_summary(payload: Mapping[str, Any]) -> str:
         date_label = live.get("date") or "today"
         lines.append(f"  live sources ({date_label}):")
         sources = live.get("sources") if isinstance(live.get("sources"), Mapping) else {}
-        for name in ("gmail", "calendar", "deadlines", "pipeline", "todos", "invoices", "email_org", "drive"):
+        for name in ("gmail", "calendar", "deadlines", "pipeline", "todos", "invoices", "email_org", "drive", "meetings"):
             src = sources.get(name) if isinstance(sources.get(name), Mapping) else None
             if not src:
                 continue

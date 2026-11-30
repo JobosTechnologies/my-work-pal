@@ -42,7 +42,7 @@ except Exception as exc:  # pragma: no cover
     )
     raise SystemExit(2)
 
-SOURCE_NAMES = ["gmail", "calendar", "deadlines", "pipeline", "todos", "invoices", "email_org", "drive"]
+SOURCE_NAMES = ["gmail", "calendar", "deadlines", "pipeline", "todos", "invoices", "email_org", "drive", "meetings"]
 
 
 def today() -> str:
@@ -544,6 +544,89 @@ def collect_drive(config: Any, project_root: Path) -> list[dict[str, Any]] | dic
     ]
 
 
+def collect_meetings(config: Any, project_root: Path) -> list[dict[str, Any]] | dict[str, Any]:
+    """Today's and tomorrow's detected meetings, with prep (WP34).
+
+    A meeting is a calendar event carrying a join link (see
+    meeting_links.detect_meeting: Zoom / Google Meet / Teams / other).
+    Each meeting is enriched through the existing meeting.gather
+    workflow (workspace_capabilities: calendar.list + mail.search +
+    files.search): recent mail threads with the attendees and Drive
+    files matching the title or an attendee. Prep is read-only and
+    never messages attendees. When the provider cannot list a
+    calendar this returns an "unavailable" envelope, like Drive's.
+    """
+    ensure_workspace_config(config)
+    client = _get_workspace_client(config)
+    if not client.supports("calendar.list"):
+        return {
+            "status": "unavailable",
+            "items": [],
+            "error": f"provider {client.provider_name} does not support calendar.list",
+        }
+    from meeting_links import detect_meetings
+
+    start = date.today().isoformat()
+    end = (date.today() + timedelta(days=2)).isoformat()
+    loaded = client.calendar_list(start, end)
+    events = loaded if isinstance(loaded, list) else [loaded]
+    meetings = detect_meetings(events)
+
+    from workspace_capabilities import workflow_supported
+
+    gather_ok, _missing = workflow_supported(client, "meeting.gather")
+    operator = _operator_email(config)
+    for meeting in meetings:
+        meeting["prep"] = (
+            _meeting_prep(client, meeting, operator) if gather_ok else {"threads": [], "files": []}
+        )
+    return sorted(meetings, key=lambda m: str(m.get("start") or ""))
+
+
+def _meeting_prep(client: Any, meeting: dict[str, Any], operator: str) -> dict[str, Any]:
+    """meeting.gather enrichment for one meeting: threads + files.
+
+    Mirrors meeting-prep's workspace_actions.gather (per-attendee
+    90-day mail search; Drive search on the meeting title), plus a
+    Drive search per external attendee so files are matched by
+    attendee as well as by title. Every search is best-effort: a
+    failed search yields an empty list, never a failed brief.
+    """
+    organizer = str(meeting.get("organizer") or "").lower()
+    external = [
+        a for a in (meeting.get("attendees") or [])
+        if a and a.lower() != operator and a.lower() != organizer
+    ]
+    threads: list[dict[str, Any]] = []
+    for email in external[:3]:
+        try:
+            found = client.mail_search(f"newer_than:90d (from:{email} OR to:{email})", max_results=3)
+        except Exception:
+            found = []
+        for msg in found if isinstance(found, list) else []:
+            if isinstance(msg, dict):
+                threads.append({
+                    "attendee": email,
+                    "subject": str(msg.get("subject") or ""),
+                    "date": str(msg.get("date") or ""),
+                })
+    files: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    queries = [str(meeting.get("title") or "")] + external[:2]
+    for query in queries:
+        if not query:
+            continue
+        try:
+            found = client.files_search(query, max_results=5)
+        except Exception:
+            found = []
+        for f in found if isinstance(found, list) else []:
+            if isinstance(f, dict) and str(f.get("id")) not in seen_ids:
+                seen_ids.add(str(f.get("id")))
+                files.append({"name": f.get("name"), "webViewLink": f.get("webViewLink")})
+    return {"threads": threads[:6], "files": files[:6]}
+
+
 def collect_deadlines(config: Any, project_root: Path) -> list[dict[str, Any]]:
     candidates = [
         PLUGIN_ROOT / "skills" / "deadline-tracker" / "scripts" / "deadlines.py",
@@ -783,6 +866,7 @@ def collect(config_path: str | None, workspace_input: dict[str, Any] | None = No
         "invoices": collect_invoices,
         "email_org": collect_email_org,
         "drive": collect_drive,
+        "meetings": collect_meetings,
     }
     if workspace_input is not None:
         # Fetch/compute split: the agent already fetched mail + calendar via its
@@ -835,6 +919,24 @@ def render(briefing: dict[str, Any]) -> str:
     lines.append("")
     lines.extend(render_source("Calendar", "📅", sources["calendar"], lambda i: f"{i.get('title') or i.get('summary') or i.get('id')} {i.get('start', '')}"))
     lines.append("")
+    if "meetings" in sources:
+        def _meeting_line(i: dict[str, Any]) -> str:
+            from meeting_links import PLATFORM_LABELS
+
+            start = str(i.get("start") or "")
+            when = start[11:16] if len(start) >= 16 else start
+            label = PLATFORM_LABELS.get(str(i.get("platform") or ""), "video link")
+            prep = i.get("prep") if isinstance(i.get("prep"), dict) else {}
+            bits = []
+            if prep.get("threads"):
+                bits.append(f"{len(prep['threads'])} thread(s)")
+            if prep.get("files"):
+                bits.append(f"{len(prep['files'])} file(s)")
+            suffix = f" — prep: {', '.join(bits)}" if bits else ""
+            return f"{i.get('title')} · {label} {when}{suffix}"
+
+        lines.extend(render_source("Meetings", "🎥", sources["meetings"], _meeting_line))
+        lines.append("")
     lines.extend(render_source("Deadlines", "⏰", sources["deadlines"], lambda i: f"{i.get('name') or i.get('title')} due {i.get('due') or i.get('date', '')}"))
     lines.append("")
     def _gmail_line(i: dict[str, Any]) -> str:

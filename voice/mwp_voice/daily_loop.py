@@ -46,6 +46,19 @@ Due-ness — the workspace's own records are the source of truth:
 * The first tick happens at start, so a worker that boots after a
   missed day runs the loop shortly after boot.
 
+WP34 adds one step to the same cadence: after a successful daily
+run, the meeting transcript intake (``meeting_notes.run_intake``)
+processes any new transcripts over the same workspace — Meet
+transcripts in Drive, files in the workspace ``meetings/`` drop
+folder — into meeting notes plus review-queue items. It is
+best-effort in the same way the run is: a failure is reported by
+exception class only, never crashes the loop, and never blocks the
+day's run from settling (the intake retries on the next day's run;
+its own state file makes a retry a no-op for anything already
+processed). The intake is injectable exactly like the engine, and
+only the production composition passes it — a run composed by hand
+or by tests settles the day without touching transcripts.
+
 Cadence and coexistence:
 
 * The driver ticks every ``MWP_DAILY_LOOP_TICK_SECONDS`` (default
@@ -122,6 +135,8 @@ class DailyRunResult:
     queue_total: int | None = None  # review queue size after the run
     queue_new: int | None = None  # growth over the pre-run snapshot
     failure: str | None = None  # exception class when status is failed
+    notes_new: int | None = None  # WP34: meeting notes the intake wrote
+    intake_failure: str | None = None  # WP34: intake exception class, if it failed
 
 
 # -- due-ness -------------------------------------------------------------------
@@ -249,11 +264,25 @@ def _run_had_warnings(engine: SimpleNamespace) -> bool:
         return False
 
 
+# An intake takes the workspace root and the loaded config and returns
+# the intake's result mapping (meeting_notes.run_intake's shape). Tests
+# inject fakes; production composes the real intake.
+Intake = Callable[[Path, Any], Mapping[str, Any]]
+
+
+def _production_intake(root: Path, config: Any) -> Mapping[str, Any]:
+    """The WP34 transcript intake over the real workspace."""
+    import meeting_notes
+
+    return meeting_notes.run_intake(config, project_root=root)
+
+
 def run_daily_once(
     root: str | Path,
     *,
     engine: SimpleNamespace | None = None,
     now: datetime | None = None,
+    intake: Intake | None = None,
 ) -> DailyRunResult:
     """Run the foundation's daily loop once over the workspace at ``root``.
 
@@ -305,6 +334,19 @@ def run_daily_once(
     if queue_before is not None and queue_total is not None:
         growth = queue_total - queue_before
         queue_new = growth if growth >= 0 else None
+    # WP34: the transcript intake rides the same run, after the payload
+    # is built. Its failure is recorded by class and never turns a good
+    # run failed — the day still settles, and the intake's own state
+    # file makes tomorrow's retry skip whatever did get processed.
+    notes_new: int | None = None
+    intake_failure: str | None = None
+    if failure is None and intake is not None:
+        try:
+            intake_result = intake(root, config)
+            if isinstance(intake_result, Mapping):
+                notes_new = _as_count(intake_result.get("processed"))
+        except Exception as exc:
+            intake_failure = type(exc).__name__
     return DailyRunResult(
         status=STATUS_FAILED if failure is not None else STATUS_RAN,
         date=date,
@@ -315,6 +357,8 @@ def run_daily_once(
         queue_total=queue_total,
         queue_new=queue_new,
         failure=failure,
+        notes_new=notes_new,
+        intake_failure=intake_failure,
     )
 
 
@@ -327,7 +371,7 @@ Runner = Callable[[Path, datetime], DailyRunResult]
 
 
 def _production_runner(root: Path, now: datetime) -> DailyRunResult:
-    return run_daily_once(root, now=now)
+    return run_daily_once(root, now=now, intake=_production_intake)
 
 
 class DailyLoopDriver:
@@ -381,6 +425,17 @@ class DailyLoopDriver:
                     _count_text(result.queue_total),
                     _count_text(result.queue_new),
                 )
+                if result.notes_new:
+                    logger.info(
+                        "daily loop: meeting intake wrote %s new note(s)",
+                        result.notes_new,
+                    )
+                if result.intake_failure:
+                    logger.warning(
+                        "daily loop: meeting intake failed (%s); "
+                        "it retries on the next run",
+                        result.intake_failure,
+                    )
                 return STATUS_RAN
             logger.warning(
                 "daily loop: run for %s failed (%s); "

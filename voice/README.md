@@ -469,6 +469,68 @@ the queue — each confirmed in `.audit/workspace.log`. That is the
 audit's "done when" for item 6. Tests (all seams faked):
 `tests/test_google_tools_wp33.py` (22 tests).
 
+## Meetings (WP34)
+
+The product was always supposed to know about Zoom, Teams, Google
+Meet and Slack; the meeting platforms are the part of that list the
+worker can now see. WP34 wires meetings in WITHOUT a join-bot:
+
+**Detection** — `shared/scripts/meeting_links.py` reads every
+calendar event for a join link: Google `conferenceData` entry points
+and `hangoutLink` (google_api's `shape_event` now passes both
+through), the m365 provider's `conference_link`, and Zoom/Teams URLs
+scanned out of the location and description. Platforms: `zoom`,
+`google_meet`, `teams`, `other`. An event with no link is not a
+meeting for this layer.
+
+**Prep** — the daily loop gained a `meetings` source
+(`daily_briefing.collect_meetings`, rendered in the text brief and
+the chief-of-staff summary): today's and tomorrow's detected
+meetings, each enriched through the existing `meeting.gather`
+workflow (calendar.list + mail.search + files.search) — recent mail
+threads with the attendees and Drive files matched by meeting title
+or attendee. Read-only; prep never messages an attendee.
+
+**Post-meeting intake** — `shared/scripts/meeting_notes.py`, run by
+the worker's daily loop after each successful daily run (and
+directly: `meeting_notes.py intake`). Three transcript sources:
+
+1. Google Meet transcripts, which land in the organizer's Drive as
+   Google Docs: a Doc created after a detected meeting ended whose
+   title matches the meeting, or which follows the Meet transcript
+   naming pattern within a day of the meeting's end. Read with
+   WP33's `docs_read`.
+2. The workspace drop folder: any `.txt`/`.vtt`/`.srt`/`.md`
+   transcript dropped into the workspace `meetings/` directory.
+3. Zoom cloud recordings: a config-gated seam only
+   (`providers/zoom_recordings.py` + the `connections.zoom` section
+   in the connections template, declaring the account id and the
+   OAuth app's env-var names). It yields nothing and reports
+   "not connected" honestly until that connection exists.
+
+Each new transcript becomes a note in `meetings/notes/` (summary,
+decisions, action items, full transcript preserved). Summarization
+is an injectable seam; the shipped default is a deterministic
+extractive summarizer, because the foundation's brief builders are
+renderers, not an LLM. Action items that imply an outbound action
+become review-queue pending actions (`mail.send` /
+`calendar.create`, state `requested`) — nothing sends from the
+intake. Informational items stay in the note. Intake is idempotent
+via `meetings/.intake-state.json`: a second run processes nothing.
+
+**The open join-bot decision (Ibrahim's, NOT made by WP34):** a live
+bot that joins Zoom/Teams/Meet as a participant — the Fireflies
+shape — needs either platform bot registrations of our own (an
+Azure bot for Teams, a Zoom Meeting SDK app, Google Meet's own
+partner path) or a meeting-bot service, which is a paid utility in
+the same category as the phone carrier. WP34 deliberately covers
+everything that does not need that choice: detection, prep, and
+transcript intake from where transcripts already land. Slack is the
+remaining platform on the list; it rides the connector-hub path,
+not this build.
+
+Tests (all seams faked): `tests/test_meetings_wp34.py` (20 tests).
+
 ## Run the proof
 
 From the repo root, with the foundation venv:

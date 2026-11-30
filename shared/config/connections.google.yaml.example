@@ -78,6 +78,20 @@ connections:
   activepieces:
     url: "https://pieces.jobos.example"   # the JobOS Labs self-hosted instance
     project_per_owner: true               # one Activepieces project per owner instance
+
+  # Zoom cloud recordings (WP34) — SEAM ONLY, not a live connection.
+  # Meet transcripts already arrive in Drive and Teams recordings in
+  # OneDrive; Zoom recordings sit behind Zoom's own API, so this
+  # section declares what a Zoom connection WOULD supply: the Zoom
+  # account id, and a Server-to-Server OAuth app whose client id and
+  # secret are named here by environment variable only, never by
+  # value. Until the owner creates that app and fills this in, the
+  # transcript intake's Zoom source yields nothing and reports
+  # "not connected" — see shared/scripts/providers/zoom_recordings.py.
+  zoom:
+    account_id: ""                        # the owner's Zoom account id
+    client_id_env: "MWP_ZOOM_CLIENT_ID"
+    client_secret_env: "MWP_ZOOM_CLIENT_SECRET"
     mcp:
       # The instance's MCP server is how the agent layer reaches the pieces
       # an owner connected. Per-owner endpoint + token, issued by the host.

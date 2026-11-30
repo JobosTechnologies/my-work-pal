@@ -557,7 +557,7 @@ def shape_event(event: Mapping[str, Any]) -> dict[str, Any]:
             attendees.append(str(a["email"]))
     organizer = event.get("organizer") or {}
     summary = str(event.get("summary") or "")
-    return {
+    shaped = {
         "id": str(event.get("id") or ""),
         "summary": summary,
         "title": summary,
@@ -570,6 +570,25 @@ def shape_event(event: Mapping[str, Any]) -> dict[str, Any]:
         "description": str(event.get("description") or ""),
         "htmlLink": str(event.get("htmlLink") or ""),
     }
+    # WP34: the meeting layer (meeting_links.detect_meeting) reads the
+    # structured conference block and the flat Meet link. Pass both
+    # through untouched — dropping them here is what used to make a
+    # Meet event indistinguishable from an in-person appointment.
+    if event.get("hangoutLink"):
+        shaped["hangoutLink"] = str(event.get("hangoutLink"))
+    conf = event.get("conferenceData")
+    if isinstance(conf, Mapping) and conf.get("entryPoints"):
+        shaped["conferenceData"] = {
+            "entryPoints": [
+                {
+                    "entryPointType": str(p.get("entryPointType") or ""),
+                    "uri": str(p.get("uri") or ""),
+                }
+                for p in conf.get("entryPoints") or []
+                if isinstance(p, Mapping) and p.get("uri")
+            ]
+        }
+    return shaped
 
 
 def shape_file(file_rec: Mapping[str, Any]) -> dict[str, Any]:
@@ -579,6 +598,10 @@ def shape_file(file_rec: Mapping[str, Any]) -> dict[str, Any]:
         "mimeType": str(file_rec.get("mimeType") or ""),
         "webViewLink": str(file_rec.get("webViewLink") or ""),
         "modifiedTime": str(file_rec.get("modifiedTime") or ""),
+        # WP34: the transcript intake matches Meet transcript Docs by
+        # "created after the meeting ended" — that needs createdTime,
+        # which modifiedTime cannot stand in for on an edited doc.
+        "createdTime": str(file_rec.get("createdTime") or ""),
         "trashed": bool(file_rec.get("trashed")),
     }
 
@@ -843,7 +866,7 @@ def cmd_drive_search(api: GoogleApi, args: argparse.Namespace) -> list[dict[str,
         "GET", f"{DRIVE_API}/files",
         params={
             "q": args.query, "pageSize": args.max,
-            "fields": "files(id,name,mimeType,webViewLink,modifiedTime,trashed)",
+            "fields": "files(id,name,mimeType,webViewLink,modifiedTime,createdTime,trashed)",
         },
     )
     return [shape_file(f) for f in (listing or {}).get("files") or []]
@@ -855,7 +878,7 @@ def cmd_drive_get(api: GoogleApi, args: argparse.Namespace) -> dict[str, Any]:
     rec = api.request(
         "GET", f"{DRIVE_API}/files/{args.file_id}",
         params={
-            "fields": "id,name,mimeType,webViewLink,modifiedTime,trashed,"
+            "fields": "id,name,mimeType,webViewLink,modifiedTime,createdTime,trashed,"
                       "size,parents,description,owners(displayName,emailAddress)",
         },
     ) or {}
