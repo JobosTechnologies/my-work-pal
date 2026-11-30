@@ -121,7 +121,7 @@ def test_outbound_call_creates_trunk_dispatches_agent_and_dials():
     lk = _FakeLiveKit()
     result = asyncio.run(
         livekit_worker.place_outbound_call_async(
-            "+17323189987", reason="scheduled morning brief", config=_sip_config(), lk=lk
+            "+15550101010", reason="scheduled morning brief", config=_sip_config(), lk=lk
         )
     )
     # The trunk was created from the carrier settings, caller ID on it.
@@ -140,7 +140,7 @@ def test_outbound_call_creates_trunk_dispatches_agent_and_dials():
     assert len(lk.sip.participants) == 1
     participant = lk.sip.participants[0]
     assert participant.sip_trunk_id == "ST_created"
-    assert participant.sip_call_to == "+17323189987"
+    assert participant.sip_call_to == "+15550101010"
     assert participant.sip_number == "+12402316158"
     assert participant.room_name == result["room"]
     assert participant.wait_until_answered
@@ -162,7 +162,7 @@ def test_outbound_call_reuses_the_trunk_it_created_before():
     lk = _FakeLiveKit(existing=[existing])
     asyncio.run(
         livekit_worker.place_outbound_call_async(
-            "+17323189987", config=_sip_config(), lk=lk
+            "+15550101010", config=_sip_config(), lk=lk
         )
     )
     assert lk.sip.created_trunks == []
@@ -181,7 +181,7 @@ def test_outbound_call_with_a_configured_trunk_id_skips_trunk_setup():
     lk = _FakeLiveKit()
     config = resolve_outbound_config({"MWP_OUTBOUND_TRUNK_ID": "ST_given"})
     asyncio.run(
-        livekit_worker.place_outbound_call_async("+17323189987", config=config, lk=lk)
+        livekit_worker.place_outbound_call_async("+15550101010", config=config, lk=lk)
     )
     assert lk.sip.created_trunks == []
     assert lk.sip.participants[0].sip_trunk_id == "ST_given"
@@ -232,7 +232,7 @@ def test_engine_driven_through_a_livekit_session(tmp_path, monkeypatch):
 def test_dial_cli_without_configuration_is_a_clean_refusal(monkeypatch, capsys):
     for name in _OUTBOUND_ENV_NAMES:
         monkeypatch.delenv(name, raising=False)
-    assert dial.main(["+17323189987"]) == 2
+    assert dial.main(["+15550101010"]) == 2
     assert "not provisioned" in capsys.readouterr().err
 
 
@@ -251,9 +251,9 @@ def test_dial_cli_places_the_call_with_number_and_reason(monkeypatch, capsys):
         }
 
     monkeypatch.setattr(dial, "place_outbound_call", fake_place)
-    assert dial.main(["+17323189987", "--reason", "urgent: invoice overdue"]) == 0
-    assert placed == {"to": "+17323189987", "reason": "urgent: invoice overdue"}
-    assert "+17323189987" in capsys.readouterr().out
+    assert dial.main(["+15550101010", "--reason", "urgent: invoice overdue"]) == 0
+    assert placed == {"to": "+15550101010", "reason": "urgent: invoice overdue"}
+    assert "+15550101010" in capsys.readouterr().out
 
 
 def test_outbound_wait_target_reads_dispatch_metadata():
@@ -261,12 +261,12 @@ def test_outbound_wait_target_reads_dispatch_metadata():
 
     target = livekit_worker.outbound_wait_target
     outbound = json.dumps(
-        {"direction": "outbound", "reason": "scheduled morning brief", "to": "+17323189987"}
+        {"direction": "outbound", "reason": "scheduled morning brief", "to": "+15550101010"}
     )
-    assert target(outbound) == "sip-+17323189987"
+    assert target(outbound) == "sip-+15550101010"
     # Everything else means nobody to wait for: inbound or hand-made
     # dispatches, empty or malformed metadata, a missing number.
-    assert target(json.dumps({"direction": "inbound", "to": "+17323189987"})) is None
+    assert target(json.dumps({"direction": "inbound", "to": "+15550101010"})) is None
     assert target(json.dumps({"direction": "outbound"})) is None
     assert target("") is None
     assert target(None) is None
@@ -295,10 +295,10 @@ def test_await_callee_waits_only_for_outbound_jobs():
     import json
 
     outbound = _FakeJobContext(
-        json.dumps({"direction": "outbound", "to": "+17323189987"})
+        json.dumps({"direction": "outbound", "to": "+15550101010"})
     )
     asyncio.run(livekit_worker._await_callee(outbound))
-    assert outbound.waited_for == ["sip-+17323189987"]
+    assert outbound.waited_for == ["sip-+15550101010"]
 
     inbound = _FakeJobContext(json.dumps({"direction": "inbound"}))
     asyncio.run(livekit_worker._await_callee(inbound))
@@ -414,7 +414,7 @@ def test_dispatch_metadata_names_the_participant_to_wait_for():
     lk = _FakeLiveKit()
     asyncio.run(
         livekit_worker.place_outbound_call_async(
-            "+17323189987", reason="scheduled morning brief", config=_sip_config(), lk=lk
+            "+15550101010", reason="scheduled morning brief", config=_sip_config(), lk=lk
         )
     )
     # The two halves agree: the metadata the dial path dispatches with is
@@ -424,5 +424,5 @@ def test_dispatch_metadata_names_the_participant_to_wait_for():
     assert (
         livekit_worker.outbound_wait_target(dispatch.metadata)
         == lk.sip.participants[0].participant_identity
-        == "sip-+17323189987"
+        == "sip-+15550101010"
     )

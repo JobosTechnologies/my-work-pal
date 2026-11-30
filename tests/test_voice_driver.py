@@ -28,7 +28,7 @@ from mwp_voice.voice_config import OutboundConfig  # noqa: E402
 
 ET = ZoneInfo("America/New_York")
 ITEM = "action-123"
-PHONE = "+17323189987"
+PHONE = "+15550101010"
 PROVISIONED = OutboundConfig(trunk_id="ST_test")
 
 
@@ -259,7 +259,7 @@ def test_driver_settings_resolution():
     off = resolve_driver_settings({"MWP_SCHEDULER_DRIVER": "off"})
     assert off.enabled is False
     custom = resolve_driver_settings(
-        {"MWP_OWNER_PHONE": " +17323189987 ", "MWP_SCHEDULER_TICK_SECONDS": "30"}
+        {"MWP_OWNER_PHONE": " +15550101010 ", "MWP_SCHEDULER_TICK_SECONDS": "30"}
     )
     assert custom.owner_phone == PHONE
     assert custom.tick_seconds == 30.0
