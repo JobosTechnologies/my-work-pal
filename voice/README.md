@@ -626,6 +626,96 @@ workspace), and one approved `slack.post` prepared with
 confirmed in `.audit/workspace.log`. Tests (all seams faked):
 `tests/test_slack_wp35.py` (18 tests).
 
+## Outlook / Microsoft 365 (WP36)
+
+A business whose mail lives in Outlook now runs the identical loop
+the Google pilot runs. The foundation's m365 provider
+(`providers/m365_graph.py`, Microsoft Graph) existed already; WP36
+wires it into the engine as a workspace-level choice and gives it the
+worker-side token story.
+
+**How a workspace chooses its provider.** One declaration, read the
+same way everywhere: `integrations.workspace.provider` in the
+workspace's `connections.yaml` wins; otherwise the loaded company
+config's own `integrations.workspace.provider` (what
+`workspace_client.get_workspace_client` reads) and its provider
+sections decide — a `google:` section means `google_api`, an `m365:`
+section means `m365` (the bridge's fallbacks in
+`foundation_bridge._workspace_provider`). The daily loop, WP34
+meeting detection and queue execution all build their client from
+that declaration; nothing downstream names Google. The spots that
+did are fixed: the bridge builds an `M365GraphClient` for an m365
+workspace (before WP36 it refused), queued email from the bridge is
+typed with the neutral `mail.send` on non-Google providers, the
+brief's operator identity falls back to the m365 UPN, query
+templates fill `{delegate_email}` with the operator identity, and
+the Drive source + meeting prep read both file shapes (Google's
+`modifiedTime`/`webViewLink` and m365's `modified`/`link`). An
+unknown provider fails at load — the factory raises `ValueError`,
+bridge open raises `RuntimeError` — never mid-loop. The pilot
+workspace is untouched and stays Google.
+
+**Env / config shape.** The company config carries the flat `m365:`
+section (template: `shared/config/connections.m365.yaml.example`):
+
+```yaml
+integrations:
+  workspace: {provider: m365, mode: direct}
+m365:
+  tenant_id: "<entra tenant guid>"
+  client_id: "<'My Work Pal' app registration client id>"
+  auth: "refresh_token"          # the worker's mode
+  refresh_token_env: "M365_REFRESH_TOKEN"   # env var NAME only
+  client_secret_env: "M365_CLIENT_SECRET"   # only for a confidential client
+  user_principal: "owner@yourbusiness.example"
+  scopes: ["offline_access", "User.Read", "Mail.ReadWrite",
+           "Mail.Send", "Calendars.ReadWrite", "Files.ReadWrite.All"]
+```
+
+Values never live in config: the refresh token (and the client
+secret, when the registration has one) are read from the env vars
+the config names, through `plugin_secrets`. The provider exchanges
+the refresh token at the Entra token endpoint through its own seam
+(`_token_request`), caches the access token to its expiry, and
+keeps a rotated refresh token in memory only. The app registration
+is the real one made Nov 29, 2026 ("My Work Pal", 7 delegated Graph
+permissions). With no token configured the provider is honestly not
+connected: token acquisition raises `M365NotConfiguredError` with a
+plain reason, reads return nothing, `health_check` is False. A
+Graph 403 with an access-denied code is a scope gap and surfaces as
+`SCOPE_NOT_GRANTED` (the WP33/WP35 outcome), never a raw Graph
+error in the brief. The foundation's other auth modes
+(`client_credentials`, `device_code`) are unchanged.
+
+**The consent sitting (one time, Ibrahim present).** Sign in as the
+owner at the Microsoft consent URL for the "My Work Pal" app
+(client id above, the scopes above, redirect to the JobOS Labs
+callback), approve the delegated permissions, and take the resulting
+refresh token from the callback exchange. Paste it — console to
+Railway only, never through chat — as `M365_REFRESH_TOKEN` on the
+worker service (`my-work-pal`), alongside `M365_CLIENT_SECRET` if
+the registration is confidential. No restart of anything else is
+needed; the worker's next daily run picks it up.
+
+**Live proof, once the token lands:** point a workspace at m365
+(provider declaration + the `m365:` section), and the morning brief
+shows the Outlook inbox in the mail section, the Outlook calendar,
+Teams meetings detected in the Meetings section, and OneDrive files
+in the Drive section; then one `mail.send` prepared, approved in
+the queue and executed, confirmed in `.audit/workspace.log`.
+Tests (Graph seam faked throughout): `tests/test_outlook_wp36.py`
+— provider selection, the refresh-token exchange/rotation/
+not-configured story, the scope-gap outcome, Teams detection, full
+daily collect + render parity with the Google-shaped path, and a
+queued send executed over a real on-disk m365 workspace.
+
+**Follow-up, noted not built:** the business registry
+(`business_registry.BusinessRecord`) carries no provider field, so
+registry mode (WP23) cannot yet route a business to its own
+provider — each registry business would need the provider added to
+its record and honoured where the registry builds bridges. The
+single-workspace path above does not depend on it.
+
 ## The meeting bot joins calls (WP37)
 
 **The decision (Ibrahim's, Nov 30, 2026): "let have our agent join

@@ -88,8 +88,11 @@ def _workspace_provider(root: Path, config: Any) -> str:
 
     ``connections.yaml`` (``integrations.workspace.provider``) wins;
     otherwise a ``google:`` section in the company config means the
-    ``google_api`` provider; otherwise the workspace is the demo
-    provider over real files.
+    ``google_api`` provider and an ``m365:`` section means the
+    ``m365`` provider (WP36); otherwise the workspace is the demo
+    provider over real files. This is the one place the worker
+    resolves a workspace's provider: the bridge, the daily loop and
+    the queue all stand over the client it selects.
     """
     connections = root / "connections.yaml"
     if connections.is_file():
@@ -109,6 +112,11 @@ def _workspace_provider(root: Path, config: Any) -> str:
             return "google_api"
     except Exception:
         pass
+    try:
+        if config.get("m365"):
+            return "m365"
+    except Exception:
+        pass
     return "demo"
 
 
@@ -117,21 +125,30 @@ def _workspace_mailbox(provider: str, config: Any, root: Path) -> Any:
 
     ``google_api`` gets the provider's real client (it shells out to
     the shipped ``google_api.py`` with the owner's stored token, the
-    pilot's own path). ``demo`` keeps the stand-in mailbox over the
-    real files. Anything else is not wired into the voice bridge yet
-    and must say so loudly rather than fake a send.
+    pilot's own path). ``m365`` gets the Graph client over the same
+    neutral WorkspaceClient surface (WP36) — the bridge only ever
+    calls neutral methods (``mail_send``), so an Outlook workspace
+    executes exactly like a Google one. ``demo`` keeps the stand-in
+    mailbox over the real files. Anything else is not wired into the
+    voice bridge yet and must say so loudly rather than fake a send:
+    an unknown provider fails HERE, at bridge open (the worker's
+    config load), never mid-loop.
     """
     if provider == "google_api":
         from providers.google_workspace import GoogleWorkspaceClient
 
         return GoogleWorkspaceClient(config)
+    if provider == "m365":
+        from providers.m365_graph import M365GraphClient
+
+        return M365GraphClient(config)
     if provider == "demo":
         import demo_flow
 
         return demo_flow._demo_mailbox_class()(config)
     raise RuntimeError(
         f"workspace provider {provider!r} at {root} is not wired into "
-        "the voice bridge yet; only google_api and demo are"
+        "the voice bridge yet; only google_api, m365 and demo are"
     )
 
 
@@ -240,7 +257,10 @@ class VoiceBridge:
         mailbox is the provider's real client — for the ``google_api``
         provider, :class:`providers.google_workspace.GoogleWorkspaceClient`,
         which drives the shipped ``shared/scripts/google_api.py`` with
-        the owner's stored token, exactly as the local pilot does.
+        the owner's stored token, exactly as the local pilot does; for
+        an ``m365`` provider (WP36),
+        :class:`providers.m365_graph.M365GraphClient` over Microsoft
+        Graph, selected the same way from the workspace's own config.
 
         State therefore persists across calls and across bridges opened
         over the same root. It persists across restarts only if the
@@ -543,9 +563,16 @@ class VoiceBridge:
         """
         import state_db
 
+        # The action type is the provider-neutral ``mail.send`` except
+        # on the Google-shaped providers, whose queue history is
+        # written in the legacy ``gmail.send`` spelling (an alias in
+        # the capability matrix — the two gate and execute identically).
+        action_type = (
+            "gmail.send" if self._provider in ("google_api", "demo") else "mail.send"
+        )
         return state_db.create_pending_action(
             self._config,
-            "gmail.send",
+            action_type,
             self._provider,
             to,
             {"to": to, "subject": subject, "body": body},

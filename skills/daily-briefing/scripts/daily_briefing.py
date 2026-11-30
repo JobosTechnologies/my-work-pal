@@ -129,6 +129,12 @@ def _operator_email(config: Any) -> str:
     delegate = str(google_cfg.get("delegate_email") or "").strip()
     if delegate:
         return delegate.lower()
+    # WP36: an Outlook workspace names its mailbox as the m365 UPN —
+    # the same operator, without a Google section anywhere in config.
+    m365_cfg = config.get("m365", {}) if isinstance(config.get("m365"), dict) else {}
+    upn = str(m365_cfg.get("user_principal") or "").strip()
+    if upn:
+        return upn.lower()
     user_cfg = config.get("user", {}) if isinstance(config.get("user"), dict) else {}
     email = str(user_cfg.get("email") or "").strip()
     return email.lower()
@@ -368,6 +374,11 @@ def collect_gmail(config: Any, project_root: Path) -> list[dict[str, Any]] | dic
     google_cfg = config.get("google", {}) if isinstance(config.get("google"), dict) else {}
     delegate = str(google_cfg.get("delegate_email", ""))
     operator = _operator_email(config) or delegate.strip().lower()
+    # Query templates address the operator's own mailbox as
+    # {delegate_email}; on a non-Google workspace (WP36) there is no
+    # Google delegate, so the operator identity (e.g. the m365 UPN)
+    # fills the same slot.
+    template_email = delegate or operator
     import re as _re
     client = _get_workspace_client(config)
     items: list[dict[str, Any]] = []
@@ -378,7 +389,7 @@ def collect_gmail(config: Any, project_root: Path) -> list[dict[str, Any]] | dic
             continue
         q = str(query.get("query", ""))
         # Replace known template variables
-        q = q.replace("{delegate_email}", delegate)
+        q = q.replace("{delegate_email}", template_email)
         # Skip if any unresolved template variables remain
         if _re.search(r'\{[a-z_]+\}', q):
             continue
@@ -527,18 +538,24 @@ def collect_drive(config: Any, project_root: Path) -> list[dict[str, Any]] | dic
             status = "unavailable" if ("SCOPE_NOT_GRANTED" in error or "NOT_AUTHENTICATED" in error) else "failed"
             return {"status": status, "items": [], "error": error}
         return []
+    # Providers shape file records in their own spelling (google_api:
+    # modifiedTime/mimeType/webViewLink; m365: modified/mime_type/link).
+    # Read both — the brief's shape below is the one downstream renders.
+    def _modified(f: dict[str, Any]) -> str:
+        return str(f.get("modifiedTime") or f.get("modified") or "")
+
     recent = sorted(
         (f for f in files if isinstance(f, dict)),
-        key=lambda f: str(f.get("modifiedTime") or ""),
+        key=_modified,
         reverse=True,
     )
     return [
         {
             "id": f.get("id"),
             "name": f.get("name"),
-            "mimeType": f.get("mimeType"),
-            "webViewLink": f.get("webViewLink"),
-            "modifiedTime": f.get("modifiedTime"),
+            "mimeType": f.get("mimeType") or f.get("mime_type"),
+            "webViewLink": f.get("webViewLink") or f.get("link"),
+            "modifiedTime": _modified(f) or None,
         }
         for f in recent[:10]
     ]
@@ -645,7 +662,7 @@ def _meeting_prep(client: Any, meeting: dict[str, Any], operator: str) -> dict[s
         for f in found if isinstance(found, list) else []:
             if isinstance(f, dict) and str(f.get("id")) not in seen_ids:
                 seen_ids.add(str(f.get("id")))
-                files.append({"name": f.get("name"), "webViewLink": f.get("webViewLink")})
+                files.append({"name": f.get("name"), "webViewLink": f.get("webViewLink") or f.get("link")})
     return {"threads": threads[:6], "files": files[:6]}
 
 

@@ -15,8 +15,10 @@ Config (under the top-level ``m365`` key, with
       tenant_id: "<entra-tenant-guid>"
       client_id: "<app-registration-client-id>"
       client_secret_env: "M365_CLIENT_SECRET"   # env var holding the secret (default)
-      auth: "client_credentials"                # or "device_code"
+      auth: "client_credentials"                # or "device_code" / "refresh_token"
       user_principal: "user@tenant.com"         # mailbox UPN, REQUIRED for client_credentials
+      refresh_token_env: "M365_REFRESH_TOKEN"   # env var holding the refresh token (refresh_token auth)
+      scopes: ["https://graph.microsoft.com/Mail.ReadWrite", ...]  # optional, refresh_token auth
       token_cache_path: "..."   # parsed but unused: tokens stay in memory only
 
 Auth modes:
@@ -25,6 +27,24 @@ Auth modes:
     ``/users/{user_principal}/...``.
   * ``device_code`` -> msal.PublicClientApplication with the device flow message
     printed to stderr, endpoints operate on ``/me/...``.
+  * ``refresh_token`` (WP36) -> the worker's mode: a delegated refresh token
+    from a ONE-TIME owner consent (the "My Work Pal" app registration's
+    delegated permissions) is held in the env var ``refresh_token_env``
+    names — never in config — and exchanged directly against the Entra
+    token endpoint through :meth:`_token_request` (no msal). Endpoints
+    operate on ``/me/...``, or ``/users/{user_principal}/...`` when a
+    UPN is configured. When the env var is unset the provider is simply
+    not connected: token acquisition raises
+    :class:`M365NotConfiguredError` with a plain reason, reads degrade
+    to their usual warn + ``[]``, and ``health_check`` returns False.
+
+Scope honesty (WP36): a Graph 403 whose error code is an access-denied
+code (the app lacks a granted permission, or admin consent is missing)
+is raised with the ``SCOPE_NOT_GRANTED`` marker leading the message —
+the same outcome WP33's Google provider and WP35's Slack provider
+surface — with the base ``Graph API 403: ...`` text and the
+permission-specific hint preserved after it, so the brief and the
+queue never show a raw Graph error for a scope gap.
 
 All HTTP is routed through :meth:`_request` and all token acquisition through
 :meth:`_get_token` so both can be monkeypatched in unit tests (no network, no
@@ -160,6 +180,27 @@ DEVICE_SCOPE = [
     "https://graph.microsoft.com/User.Read",
 ]
 
+# Graph error codes (matched case-insensitively) that mean "the app does
+# not hold a granted permission for this call" — a scope gap, surfaced
+# as SCOPE_NOT_GRANTED (WP36), as opposed to a per-item 403.
+_SCOPE_DENIED_CODES = frozenset({
+    "erroraccessdenied",
+    "accessdenied",
+    "authorization_requestdenied",
+    "errorauthorizationrequestdenied",
+})
+
+
+class M365NotConfiguredError(RuntimeError):
+    """The m365 provider has no usable credentials configured (WP36).
+
+    Raised by token acquisition only, with a plain reason (what is
+    missing and what produces it). Reads catch it like any provider
+    failure (warn + ``[]``); ``health_check`` turns it into False. It
+    exists so "Outlook is not connected yet" is a stated outcome, not
+    a raw msal/HTTP error leaking into a brief or a queue item.
+    """
+
 
 # Neutral mail.*/files.* guardrail action ids used by this provider
 # (mail.send destructive; mail.draft / calendar.create|update / files.upload|download
@@ -275,10 +316,25 @@ class M365GraphClient(WorkspaceClient):
         self.client_secret_env = str(m365.get("client_secret_env", "M365_CLIENT_SECRET") or "M365_CLIENT_SECRET")
         self.auth_mode = str(m365.get("auth", "client_credentials") or "client_credentials")
         self.user_principal = str(m365.get("user_principal", "") or "")
+        # WP36 refresh_token auth: config names the env var ONLY; the
+        # token value never lives in config (house pattern, cf. WP35).
+        self.refresh_token_env = str(
+            m365.get("refresh_token_env", "M365_REFRESH_TOKEN") or "M365_REFRESH_TOKEN"
+        )
+        raw_scopes = m365.get("scopes")
+        self.scopes: list[str] = (
+            [str(s) for s in raw_scopes if str(s).strip()]
+            if isinstance(raw_scopes, (list, tuple)) else []
+        )
         tcp = m365.get("token_cache_path")
         self.token_cache_path = str(tcp) if tcp else ""
 
         self._token: str | None = None
+        # WP36: refresh_token mode tracks access-token expiry itself
+        # (no msal cache) and keeps a rotated refresh token in memory
+        # only — it is never written back to config or disk.
+        self._token_expires_at: float = 0.0
+        self._refresh_token_override: str | None = None
         self._spo_tokens: dict[str, str] = {}
         self._msal_app = None
         # Injectable so retry/backoff tests don't actually block. Overridden in
@@ -289,7 +345,9 @@ class M365GraphClient(WorkspaceClient):
 
     def acting_identity(self, family: str) -> str | None:
         """client_credentials acts as the configured mailbox; device_code acts
-        as whoever signed in, which is not knowable without a network call."""
+        as whoever signed in, which is not knowable without a network call.
+        refresh_token acts as the consenting owner — the configured UPN
+        when one is named, else unknowable without a network call."""
         if self.auth_mode == "device_code":
             return None
         return str(self.user_principal or "").strip() or None
@@ -297,6 +355,9 @@ class M365GraphClient(WorkspaceClient):
     def _user_base(self) -> str:
         """Return the Graph path prefix for the active identity."""
         if self.auth_mode == "device_code":
+            return "/me"
+        if self.auth_mode == "refresh_token" and not self.user_principal:
+            # Delegated token, no UPN pinned: the token IS the identity.
             return "/me"
         if not self.user_principal:
             raise RuntimeError(
@@ -307,8 +368,93 @@ class M365GraphClient(WorkspaceClient):
 
     # ── Auth (msal imported lazily) ───────────────────────────────────
 
+    def _token_request(self, url: str, form: dict[str, str]) -> "requests.Response":
+        """The token endpoint's HTTP seam (WP36): one form POST.
+
+        Kept separate from :meth:`_send` because the token endpoint is
+        not Graph (no bearer header, form body, its own error shape);
+        tests monkeypatch this to script the exchange with no network.
+        """
+        return requests.request("POST", url, data=form, timeout=30)
+
+    def _get_token_via_refresh_token(self) -> str:
+        """Exchange the stored refresh token for an access token (WP36).
+
+        The refresh token comes from the env var the config names
+        (``refresh_token_env``) — a one-time owner consent produced it;
+        it is never read from config and never logged. A rotated
+        refresh token in the response is kept in memory for the next
+        exchange. Raises :class:`M365NotConfiguredError` when nothing
+        is configured, RuntimeError (token values never included) when
+        the exchange itself is refused.
+        """
+        if self._token and time.time() < self._token_expires_at - 60:
+            return self._token
+        refresh = self._refresh_token_override or plugin_secrets.get(
+            self.refresh_token_env, ""
+        )
+        if not refresh:
+            raise M365NotConfiguredError(
+                f"Microsoft 365 is not connected for this workspace: no "
+                f"refresh token in env var {self.refresh_token_env}. A "
+                f"one-time Microsoft consent produces it (see the WP36 "
+                f"section of voice/README.md); until then Outlook reads "
+                f"return nothing and Outlook sends cannot run."
+            )
+        if not self.tenant_id or not self.client_id:
+            raise M365NotConfiguredError(
+                "Microsoft 365 is not connected for this workspace: the "
+                "m365 config requires tenant_id and client_id alongside "
+                f"the refresh token in env var {self.refresh_token_env}."
+            )
+        form = {
+            "client_id": self.client_id,
+            "grant_type": "refresh_token",
+            "refresh_token": refresh,
+        }
+        # A confidential client (web app registration with a secret)
+        # must present it; a public client has none and omits it.
+        secret = plugin_secrets.get(self.client_secret_env, "")
+        if secret:
+            form["client_secret"] = secret
+        if self.scopes:
+            form["scope"] = " ".join(self.scopes)
+        url = (
+            f"https://login.microsoftonline.com/{self.tenant_id}"
+            f"/oauth2/v2.0/token"
+        )
+        resp = self._token_request(url, form)
+        try:
+            payload = resp.json()
+        except Exception:
+            payload = None
+        if not isinstance(payload, Mapping):
+            payload = {}
+        token = payload.get("access_token")
+        if not (200 <= resp.status_code < 300) or not token:
+            err = (
+                payload.get("error_description")
+                or payload.get("error")
+                or f"HTTP {resp.status_code}"
+            )
+            raise RuntimeError(
+                f"Failed to refresh the Microsoft Graph token: {err}"
+            )
+        self._token = str(token)
+        try:
+            expires_in = float(payload.get("expires_in") or 3600)
+        except (TypeError, ValueError):
+            expires_in = 3600.0
+        self._token_expires_at = time.time() + expires_in
+        rotated = payload.get("refresh_token")
+        if rotated:
+            self._refresh_token_override = str(rotated)
+        return self._token
+
     def _get_token(self) -> str:
         """Acquire a Graph access token. Raises RuntimeError on any failure."""
+        if self.auth_mode == "refresh_token":
+            return self._get_token_via_refresh_token()
         if self._token:
             return self._token
         try:
@@ -440,11 +586,24 @@ class M365GraphClient(WorkspaceClient):
         that warn+return ``[]`` and guarded writes that convert the exception into
         an audited-failure ``ActionResult`` both inherit the hint automatically,
         since they surface this exception's text.
+
+        WP36: a 403 carrying an access-denied error code is a scope gap
+        (the app lacks a granted permission, or admin consent is
+        missing), so the message LEADS with the ``SCOPE_NOT_GRANTED``
+        marker — the same outcome WP33/WP35 surface — while keeping the
+        base text and hint intact after it.
         """
         base = self._error_message(resp)
         _, code = self._error_body(resp)
         hint = self._permission_hint(resp.status_code, url, code, self.client_secret_env)
-        raise RuntimeError(f"{base} {hint}" if hint else base)
+        text = f"{base} {hint}" if hint else base
+        if resp.status_code == 403 and str(code or "").lower() in _SCOPE_DENIED_CODES:
+            text = (
+                "SCOPE_NOT_GRANTED: the Microsoft app lacks a granted "
+                f"permission for this call, or admin consent is missing "
+                f"({text})"
+            )
+        raise RuntimeError(text)
 
     def _send(self, method: str, url: str, **kwargs: Any) -> "requests.Response":
         """Lowest HTTP seam: the single raw ``requests.request`` call.

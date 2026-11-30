@@ -14,6 +14,7 @@ from typing import Mapping
 # env name -> description (declared in plugin.yaml config_schema).
 SECRETS: Mapping[str, str] = {
     "M365_CLIENT_SECRET": "Microsoft Entra app client secret, for the m365 workspace provider (client-credentials flow).",
+    "M365_REFRESH_TOKEN": "Microsoft delegated refresh token from the owner's one-time consent, for the m365 workspace provider (refresh_token flow, WP36).",
     "GOOGLE_SERVICE_ACCOUNT_JSON": "Google service-account key JSON (the file's contents), for the google_api provider's REST writes.",
     "DOCUSEAL_API_KEY": "DocuSeal API key, for the esign-connector skill (self-hosted DocuSeal).",
     "DOCUSEAL_MCP_TOKEN": "DocuSeal MCP token, if DocuSeal is reached through its MCP server.",

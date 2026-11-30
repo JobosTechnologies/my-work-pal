@@ -1,0 +1,63 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# My Work Pal — Microsoft 365 / Outlook connection template (WP36)
+#
+# One copy of this file per business owner. It describes HOW the assistant
+# connects to the owner's Outlook mail, calendar and OneDrive through the
+# Microsoft Graph API directly. It never contains a secret: credential
+# values live in the host's secret store and are referenced here by
+# environment-variable name only.
+#
+# The consent screen the owner sees during sign-in shows "My Work Pal" —
+# that name comes from the JobOS Labs app registration in Microsoft Entra,
+# never from a third-party connector service.
+#
+# The keys below are the flat `m365:` shape providers/m365_graph.py
+# parses (the same section lives in company.yaml; connections.yaml's
+# integrations block is what names the provider to the worker).
+# ─────────────────────────────────────────────────────────────────────────────
+
+integrations:
+  workspace:
+    # m365      = the real account, through Microsoft Graph directly.
+    # google_api / sample_google are the other providers; a workspace
+    #              picks exactly one, here or in company.yaml.
+    provider: m365
+    mode: direct
+
+m365:
+  # The JobOS Labs app registration ("My Work Pal") in the owner's
+  # Entra tenant. GUIDs are identifiers, not secrets.
+  tenant_id: "00000000-0000-0000-0000-000000000000"
+  client_id: "00000000-0000-0000-0000-000000000000"
+
+  # refresh_token   — the worker's mode (WP36): the owner consents ONCE
+  #                   in a browser; the resulting delegated refresh
+  #                   token is stored by the host and named below. The
+  #                   worker exchanges it for access tokens on its own.
+  # client_credentials / device_code — the foundation's other modes;
+  #                   see providers/m365_graph.py.
+  auth: "refresh_token"
+
+  # The env var holding the refresh token from the one-time consent.
+  # Only the NAME lives here — never the value.
+  refresh_token_env: "M365_REFRESH_TOKEN"
+  # If the app registration is a confidential client, its secret is
+  # named the same way and presented at exchange time.
+  client_secret_env: "M365_CLIENT_SECRET"
+
+  # The mailbox the assistant acts as. With refresh_token auth this is
+  # the consenting owner's own mailbox; it also names the operator for
+  # the brief's reply-awareness checks.
+  user_principal: "owner@yourbusiness.example"
+
+  # Delegated permissions the one-time consent asks for — one per
+  # capability the owner turns on. A token granted before a permission
+  # was added keeps working for the rest; the new surface reports
+  # SCOPE_NOT_GRANTED until the owner re-consents.
+  scopes:
+    - "offline_access"                    # so the refresh token itself is issued
+    - "User.Read"                         # the owner's own profile
+    - "Mail.ReadWrite"                    # brief + read one email in full + draft replies into the Review Queue
+    - "Mail.Send"                         # send — only as the guarded execution of an approved draft
+    - "Calendars.ReadWrite"               # brief + schedule questions + guarded event changes
+    - "Files.ReadWrite.All"               # OneDrive search/read for the brief; uploads only as approved actions

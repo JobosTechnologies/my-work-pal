@@ -26,6 +26,7 @@ python_dependencies:
 # plugin_secrets.py — this schema is the audited list of what the code reads.
 config_schema:
   m365_client_secret: {type: secret, env: M365_CLIENT_SECRET, description: "Microsoft Entra app client secret, for the m365 workspace provider (client-credentials flow)."}
+  m365_refresh_token: {type: secret, env: M365_REFRESH_TOKEN, description: "Microsoft delegated refresh token from the owner's one-time consent, for the m365 workspace provider (refresh_token flow, WP36)."}
   google_service_account_json: {type: secret, env: GOOGLE_SERVICE_ACCOUNT_JSON, description: "Google service-account key JSON (the file's contents), for the google_api provider's REST writes."}
   docuseal_api_key: {type: secret, env: DOCUSEAL_API_KEY, description: "DocuSeal API key, for the esign-connector skill (self-hosted DocuSeal)."}
   docuseal_mcp_token: {type: secret, env: DOCUSEAL_MCP_TOKEN, description: "DocuSeal MCP token, if DocuSeal is reached through its MCP server."}
