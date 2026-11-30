@@ -44,6 +44,13 @@ Unset, calls keep the throwaway sample workspace. The deploy must mount
 persistent storage at that path; the code supports the stable path, the
 volume is the host's job (see voice/README.md).
 
+The first-boot seed (WP25): a fresh volume is empty and the host offers
+no way to upload files into it, so with ``MWP_SEED_URL`` configured the
+worker fetches the workspace bundle once, before the first open, from
+that one-time URL (workspace_seed.py). Once ``company.yaml`` exists the
+seed never runs again, and a failed seed never blocks startup — the
+WP22 load above reports the missing workspace as it always did.
+
 The caller check (WP22): an inbound call is verified only when the SIP
 caller's number (the participant's ``sip.phoneNumber`` attribute)
 matches ``MWP_OWNER_PHONE``; outbound calls are verified by
@@ -122,6 +129,7 @@ from .voice_config import (
     resolve_turn_timing,
     resolve_workspace_dir,
 )
+from .workspace_seed import maybe_seed_workspace
 
 
 # The one real-workspace bridge for this process (WP22). Built lazily by
@@ -151,6 +159,12 @@ def _build_bridge() -> VoiceBridge:
         return bridge
     global _REAL_BRIDGE
     if _REAL_BRIDGE is None:
+        # First boot on a fresh volume (WP25, workspace_seed.py): when
+        # a one-time seed URL is configured and the volume carries no
+        # workspace yet, fetch it before the open below. A no-op once
+        # company.yaml exists, and a failure never raises — the open
+        # reports a missing workspace in its own words.
+        maybe_seed_workspace(workspace)
         _REAL_BRIDGE = VoiceBridge.open(workspace)
     return _REAL_BRIDGE
 

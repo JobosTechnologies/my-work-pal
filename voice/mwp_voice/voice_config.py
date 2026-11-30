@@ -52,6 +52,11 @@ the docs all agree:
   throwaway sample workspace, as before. The path must live on
   persistent storage at deploy time, or the state still dies with the
   container — see voice/README.md.
+* The first-boot seed (WP25) — ``MWP_SEED_URL`` / ``MWP_SEED_TOKEN`` /
+  ``MWP_SEED_SHA256``: on a fresh volume (no ``company.yaml`` yet) the
+  worker downloads the workspace bundle once from the one-time seed
+  URL before opening it, so a host with no volume file upload can
+  still receive the real workspace. See workspace_seed.py.
 
 * The business registry (WP23) — ``MWP_BUSINESS_REGISTRY`` (the path
   of the registry file mapping each business's own phone number to
