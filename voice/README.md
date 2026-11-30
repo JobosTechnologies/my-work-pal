@@ -19,11 +19,13 @@ provisioned yet; see "What remains for real telephony" below.
 | `mwp_voice/speech.py` | The latency dial as an interface: `mock`, `local` (faster-whisper + Kokoro), `cloud` (inside the LiveKit session). |
 | `mwp_voice/mock_provider.py` | A full call with no phone: scripted owner lines drive the real engine, gateway, and execution path; the record is transcript + events + audit. |
 | `mwp_voice/scheduler.py` | Outbound logic on the foundation's cron store: owner-set morning call time, quiet hours (held and logged, wake-up exception), the 10/30-minute retry pattern, the urgent-call daily limit, bad-time notes, and the WP20 per-item follow-up (one spaced follow-up, cancelled if the item is handled in the app first). Every decision is logged. It decides; it does not dial. |
-| `mwp_voice/scheduler_driver.py` | The scheduler's driver (WP21): on a tick it consumes the planner's due decisions (morning brief, per-item first calls, due follow-ups re-checked against the Review Queue at fire time; urgent calls via its `request_urgent` entry point), dials each "place" through the worker's async dial path, and records outcomes back through the planner. Idles quietly when outbound is unprovisioned or no owner phone is set; never overrides a hold. |
+| `mwp_voice/scheduler_driver.py` | The scheduler's driver (WP21): on a tick it consumes the planner's due decisions (morning brief, per-item first calls, due follow-ups re-checked against the Review Queue at fire time; urgent calls via its `request_urgent` entry point), dials each "place" through the worker's async dial path, and records outcomes back through the planner. Idles quietly when outbound is unprovisioned or no owner phone is set; never overrides a hold. WP23: one driver per business in registry mode, each ringing that business's owner from that business's own number. |
+| `mwp_voice/business_registry.py` | The business registry (WP23): the central map from each business's own phone number to its workspace root, owner phone, assistant name and outbound caller ID, behind a small interface. Ships file-backed (one JSON document under a central root) plus the central routing log for calls that reach no business; a Supabase-backed implementation can replace it behind the same interface. |
+| `mwp_voice/provisioning.py` | Number provisioning (WP23): the carrier seam and the claim-then-register orchestration. The shipped carrier is LiveKit's: a claim wires the business's number in as a per-business inbound trunk plus a dispatch rule to the agent. No live purchase is made anywhere in the tests. |
 | `mwp_voice/livekit_worker.py` | The LiveKit Agents worker (written against livekit-agents 1.9): session, barge-in, and speech around the same engine the mock suite proves. |
 | `mwp_voice/free_conversation.py` | Free conversation mode: a real LLM talks, with the bridge as tools. Approval still reaches the gateway only through worker code classifying the owner's transcribed words — never through a tool. |
 | `mwp_voice/pin_gate.py` | The call PIN gate (WP19): for a critical approval (foundation risk `high`), a clear yes must be followed by the owner's spoken PIN before the decision reaches the gateway. Holds only a salted hash; three failed attempts hold the item, audit-logged. |
-| `mwp_voice/voice_config.py` | The settings, resolved in one place: `MWP_TTS_MODEL` / `MWP_TTS_VOICE` (which hosted voice speaks), `MWP_CONVERSATION_MODE` (`scripted` / `free`), `MWP_LLM_MODEL`, `MWP_OWNER_PIN_HASH`, and the WP21 driver settings (`MWP_OWNER_PHONE`, `MWP_SCHEDULER_DRIVER`, `MWP_SCHEDULER_TICK_SECONDS`). |
+| `mwp_voice/voice_config.py` | The settings, resolved in one place: `MWP_TTS_MODEL` / `MWP_TTS_VOICE` (which hosted voice speaks), `MWP_CONVERSATION_MODE` (`scripted` / `free`), `MWP_LLM_MODEL`, `MWP_OWNER_PIN_HASH`, the WP21 driver settings (`MWP_OWNER_PHONE`, `MWP_SCHEDULER_DRIVER`, `MWP_SCHEDULER_TICK_SECONDS`), the WP22 workspace (`MWP_WORKSPACE_DIR`), and the WP23 registry (`MWP_BUSINESS_REGISTRY`). |
 | `mwp_voice/demo_call.py` | Two scripted calls, printed with checks: the full loop, and stop-the-task. |
 | `mwp_voice/local_speech_check.py` | Exercises the local speech setting once: Kokoro speaks a line, faster-whisper transcribes it back, timings printed. |
 
@@ -283,6 +285,86 @@ and fake participants for owner, stranger and missing-number
 calls. The full voice suite plus the Google provider tests: 196
 passed.
 
+## One number per business (WP23)
+
+Until WP23 the worker served exactly one business: one workspace,
+one owner phone, one caller ID — a pilot shape, not the product.
+The product design was settled on 2026-11-27: **every business gets
+its own number**, bought inside the system at signup (the owner
+picks it in the app and pays through the platform; the system
+provisions it under JobOS Labs; owners never visit a carrier site).
+WP23 builds the phone layer that design needs, switched on by
+`MWP_BUSINESS_REGISTRY` naming the registry file. Without it,
+nothing changes: the single-business behaviour of WP20–WP22 runs
+exactly as before.
+
+- **The registry** (`business_registry.py`) maps a phone number to
+  a `BusinessRecord`: workspace root, business name, owner phone,
+  assistant name, outbound caller ID. It sits behind a small
+  interface (`by_number`, `by_id`, `by_owner_phone`, `all`,
+  `register`, `remove`) and ships file-backed — one JSON document
+  under a central root, rewritten atomically. The architecture
+  decision for central hosting data is Supabase (2026-11-26); a
+  Supabase-backed registry can replace this one behind the same
+  interface without the worker, the drivers, or provisioning
+  changing. That swap is a deploy step, not a rewrite.
+- **Routing by dialled number.** An inbound job is routed before
+  any workspace opens: the dialled number is read from the SIP
+  participant's `sip.trunkPhoneNumber` attribute (the dispatch
+  metadata's business id, stamped by provisioning, is a second
+  signal), the registry names the business, and the worker opens
+  THAT business's workspace (`VoiceBridge.open`, one bridge per
+  business per process) with that business's names and owner phone
+  feeding the WP22 caller check. An unknown dialled number fails
+  politely and reaches nothing: no workspace opens, the attempt is
+  written to the central routing log (`routing-log.jsonl` beside
+  the registry), and the caller hears one neutral "this number is
+  not in service" line before the call ends.
+- **Provisioning** (`provisioning.py`) is split at the carrier
+  seam. The orchestration claims a number through the carrier,
+  then registers the business with the number as both its line and
+  its outbound caller ID — a failed claim leaves no record
+  pointing at a number nobody owns. The shipped carrier is
+  LiveKit's (the pilot's inbound number came through LiveKit): a
+  claim creates or reuses a per-business inbound trunk
+  (`mwp-inbound-<business_id>`) carrying the number, plus a
+  dispatch rule (`mwp-route-<business_id>`) that puts its calls in
+  their own rooms and dispatches the `my-work-pal` agent with the
+  business id in the metadata. Release unwires both.
+- **Outbound per business.** In registry mode the scheduler runs
+  one driver per business (`build_drivers_from_registry`): that
+  business's planner, its call log inside its own workspace, its
+  owner phone as the destination, and its own number as the caller
+  ID presented on the wire (the dial path's `sip_number`), with
+  the business id stamped into the dispatch metadata so the
+  answering worker opens the same business's workspace. The global
+  `MWP_OWNER_PHONE` / `MWP_CALLER_ID` behaviour remains the
+  single-business fallback.
+
+**The honest limits.** No live carrier purchase was made building
+this, and the tests fake the carrier completely. The LiveKit SDK
+in this repo exposes the SIP trunk and dispatch APIs but no number
+inventory or purchase API, so the LiveKit carrier's claim requires
+the picked number itself, already in the project's inventory;
+search-and-purchase inside the claim is what a carrier with a
+numbers API (Telnyx's) adds behind the same seam later. The
+Supabase-backed registry and the in-app pick-and-pay flow are
+deploy and product steps that sit on top of this layer — the
+interfaces they plug into are what WP23 builds. One operational
+note: the outbound trunk must be allowed by the carrier account to
+send from each business's number, or the per-business caller ID is
+rejected at the carrier, loudly, on that business's calls only.
+
+Proof: `tests/test_voice_multi_customer.py` (18 tests) — registry
+mapping and persistence, routing resolution and the central log,
+provisioning against fake and LiveKit-shaped carriers, and the
+isolation proofs with two real workspaces: a call to A's number
+opens only A's workspace, the caller check uses A's owner phone,
+provisioning B leaves A's record and files untouched, an approval
+executed on A's line writes only A's audit log and state.db, and
+A's driver rings A's owner from A's number while writing nothing
+into B's workspace. Full suite: 211 passed.
+
 ## Run the proof
 
 From the repo root, with the foundation venv:
@@ -294,7 +376,8 @@ PYTHONPATH=voice .venv/bin/python -m pytest tests/test_voice_bridge.py \
     tests/test_voice_speech.py tests/test_voice_livekit.py \
     tests/test_voice_free_mode.py tests/test_voice_pin.py \
     tests/test_voice_followup.py tests/test_voice_driver.py \
-    tests/test_voice_safety.py tests/test_google_api_cli.py
+    tests/test_voice_safety.py tests/test_voice_multi_customer.py \
+    tests/test_google_api_cli.py
 ```
 
 `tests/test_voice_livekit.py` additionally drives the engine through a real
