@@ -591,6 +591,7 @@ body[data-view="settings"] .settingsview { display: block; }
   color: var(--ink); font: 500 15px/22px var(--font-sans);
 }
 .settings-control:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.settings-control--time { flex: 0 1 128px; }
 .settings-saved { margin: var(--space-3) 0 0; min-height: 16px; font: var(--text-caption); color: var(--green-text); }
 .queue-empty {
   margin: 0; padding: var(--space-5); text-align: center;
@@ -2065,7 +2066,7 @@ Sample Co</div>
 
         <section class="settings-section" aria-label="Assistant">
           <h2 class="settings-h2">Assistant</h2>
-          <p class="settings-note">These are yours to change. Each one saves as you change it, in this browser.</p>
+          <p class="settings-note" id="settings-note">These are yours to change. Each one saves as you change it, in this browser.</p>
           <div class="settings-row"><label class="settings-row__label" for="set-name">Assistant name</label><input class="settings-control" id="set-name" data-setting="name" type="text" value="WorkPal" autocomplete="off"></div>
           <div class="settings-row"><label class="settings-row__label" for="set-voice">Voice</label><select class="settings-control" id="set-voice" data-setting="voice">
             <option value="jacqueline" selected>Jacqueline, female, American</option>
@@ -2074,7 +2075,7 @@ Sample Co</div>
             <option value="female-nigerian">Female, Nigerian</option>
           </select></div>
           <div class="settings-row"><label class="settings-row__label" for="set-call-time">Morning call</label><input class="settings-control" id="set-call-time" data-setting="callTime" type="time" value="08:00"></div>
-          <div class="settings-row"><span class="settings-row__label">Quiet hours</span><span class="settings-row__value">9:00 PM to 7:00 AM</span></div>
+          <div class="settings-row"><span class="settings-row__label">Quiet hours</span><span class="settings-row__value"><input class="settings-control settings-control--time" id="set-quiet-start" data-setting="quietStart" type="time" value="21:00" aria-label="Quiet hours begin"> to <input class="settings-control settings-control--time" id="set-quiet-end" data-setting="quietEnd" type="time" value="07:00" aria-label="Quiet hours end"></span></div>
           <div class="settings-row"><label class="settings-row__label" for="set-urgent">Urgent calls per day</label><select class="settings-control" id="set-urgent" data-setting="urgent">
             <option value="0">0</option>
             <option value="1">1</option>
@@ -5280,28 +5281,102 @@ Sample Co</div>
 </script>
 <script>
   // Settings: the owner's own choices in the Assistant section.
-  // Each control saves as it changes, to this browser only
-  // (localStorage, the same pattern as the first-run panel), and
-  // the Saved line confirms it. In the live product these are the
-  // values WorkPal acts on: the name it answers to, the voice it
-  // speaks in, when the morning call lands, and how many urgent
-  // calls a day it may make.
+  // Each control saves as it changes. Signed out (the preview), the
+  // values live in this browser only (localStorage, the same pattern
+  // as the first-run panel) and the Saved line confirms it. Signed
+  // in (WP31), the panel loads from /api/settings — for the pilot
+  // that is the worker's own resolved config — and every change is
+  // saved through PUT /api/settings, so the assistant's name, voice,
+  // morning call, quiet hours and urgent limit the owner sets here
+  // are the ones WorkPal acts on. A failed save says so plainly and
+  // never claims Saved.
   (function(){
     var KEY = 'mwp-settings-v1';
     var saved = {};
     try { saved = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch (e) { saved = {}; }
     var note = document.getElementById('settings-saved');
+    var sectionNote = document.getElementById('settings-note');
+    var accountMode = false;
+    var fields = {};
     document.querySelectorAll('[data-setting]').forEach(function(f){
-      var key = f.getAttribute('data-setting');
+      fields[f.getAttribute('data-setting')] = f;
+    });
+    function persist(){
+      try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch (e) {}
+    }
+    function fieldValue(key){
+      var f = fields[key];
+      return f ? f.value : undefined;
+    }
+    function saveToAccount(){
+      var urgent = parseInt(fieldValue('urgent'), 10);
+      var body = {
+        assistant_name: fieldValue('name'),
+        voice: fieldValue('voice'),
+        morning_time: fieldValue('callTime'),
+        quiet_start: fieldValue('quietStart'),
+        quiet_end: fieldValue('quietEnd'),
+        urgent_limit: isNaN(urgent) ? undefined : urgent
+      };
+      fetch('/api/settings', {
+        method: 'PUT', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      }).then(function(r){
+        if (!r.ok) throw new Error('settings save failed');
+        if (note) note.textContent = 'Saved.';
+      }).catch(function(){
+        if (note) note.textContent = 'Could not save just now. The change is kept in this browser; try again in a moment.';
+      });
+    }
+    Object.keys(fields).forEach(function(key){
+      var f = fields[key];
       if (saved[key] !== undefined && saved[key] !== null) f.value = saved[key];
       function store(){
         saved[key] = f.value;
-        try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch (e) {}
+        persist();
+        if (accountMode) { saveToAccount(); return; }
         if (note) note.textContent = 'Saved.';
       }
       f.addEventListener('input', store);
       f.addEventListener('change', store);
     });
+    function applyValue(key, value){
+      if (value === undefined || value === null) return;
+      var f = fields[key];
+      if (!f) return;
+      if (f.tagName === 'SELECT') {
+        var known = false;
+        for (var i = 0; i < f.options.length; i++) {
+          if (f.options[i].value === String(value)) { known = true; break; }
+        }
+        if (!known) return; // a voice this panel does not offer: leave the control as it is
+      }
+      f.value = String(value);
+      saved[key] = f.value;
+    }
+    fetch('/api/me', { credentials: 'same-origin' }).then(function(r){
+      return r.ok ? r.json() : null;
+    }).then(function(me){
+      if (!me || !me.email) return; // signed out: the browser-local path above stands
+      accountMode = true;
+      if (sectionNote) sectionNote.textContent = 'These are yours to change. Each one saves as you change it, and your WorkPal uses them on its next call.';
+      return fetch('/api/settings', { credentials: 'same-origin' }).then(function(r){
+        return r.ok ? r.json() : null;
+      }).then(function(payload){
+        if (!payload || !payload.settings) return;
+        var s = payload.settings;
+        applyValue('name', s.assistant_name);
+        applyValue('voice', s.voice);
+        applyValue('callTime', s.morning_time);
+        applyValue('quietStart', s.quiet_start);
+        applyValue('quietEnd', s.quiet_end);
+        if (s.urgent_limit !== undefined && s.urgent_limit !== null) {
+          applyValue('urgent', String(s.urgent_limit));
+        }
+        persist();
+      }).catch(function(){});
+    }).catch(function(){});
   })();
 </script>
 <script>

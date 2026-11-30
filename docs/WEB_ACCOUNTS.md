@@ -21,6 +21,8 @@ accounts. Code: `web_auth.py` (the flow and the store) wired into
 | `GET /api/scan` | The latest daily run for the mapped business (WP30): `{wired, reachable, scan}`; same not-wired and 502 rules as `/api/queue`. |
 | `POST /api/queue/<id>/approve` | Approves one real queue item through the worker (WP30). Body: `{"readback_confirmed": true}` once the app has shown the read-back. The worker's verdict passes through: 200 with the settled state, or 409 with its reason (`readback_required`, `pin_required`, `not_requested`, `approval_refused`). 409 `not_wired` for an unmapped owner; 502 when the worker is silent. |
 | `POST /api/queue/<id>/reject` | Settles one real queue item as rejected through the worker (WP30); 200 with the new state, 409 `not_actionable` / `not_wired`, 502 when the worker is silent. |
+| `GET /api/settings` | The settings the app's panel shows (WP31): for a mapped owner, the worker's currently resolved values read through (`{wired: true, reachable: true, settings}`); for an unmapped owner, the business record's values with `{"wired": false}`; 502 with `reachable: false` when a mapped owner's worker does not answer. 401 without a session. |
+| `PUT /api/settings` | Saves settings (WP31): local validation first (400, nothing stored, the worker never called); a mapped owner's cleaned fields go to the worker, whose verdict is final — its 200 mirrors the accepted values into the record, its 400 passes through with nothing mirrored, an unreachable worker is a 502 with nothing mirrored; an unmapped owner stores in the record only, `{"wired": false}`. 401 without a session. |
 
 Everything else is served exactly as before: the landing at `/`, the
 app under `/app/`. The landing's Google and Microsoft buttons (signup
@@ -211,6 +213,90 @@ and the web service reaches it at `my-work-pal.railway.internal` —
 the worker service's name as the hostname. The API is never given a
 public domain; the token is the only credential and the internal
 network the only road.
+
+## Settings (WP31)
+
+Audit item 12: the app's Settings used to save to the browser only.
+Now a save lands in the same config the worker reads, so the
+assistant's name, its voice, the morning call time, the quiet hours
+and the urgent-call limit the owner sets in the app are the values
+WorkPal acts on.
+
+### The worker's contract
+
+Two routes join the WP30 internal API, same Bearer token:
+
+* `GET /internal/settings` → `{"settings": {...}}`: the worker's
+  *currently resolved* values — the six call rules
+  (`morning_time`, `quiet_start`, `quiet_end`, `urgent_limit`,
+  `followup_gap_hours`, `followup_cap`) resolved by WP27's
+  `resolve_call_rules` from the workspace `company.yaml`
+  `call_rules` section (with the delivery briefing time as the
+  morning fallback), plus `assistant_name` and `voice`.
+* `POST /internal/settings` accepts any subset of those eight
+  fields. Validation reuses the WP27 resolution rules
+  (`call_rules_errors`): an unusable field is a 400
+  `{"error": "invalid_settings", "fields": {<field>: <problem>}}`
+  and nothing is written — the update is all-or-nothing. A valid
+  update is written to `company.yaml` atomically, line by line: the
+  rule fields into the `call_rules` section, the name and voice
+  into the `assistant` section, every other line, comment and
+  unknown field preserved. The write is also mirrored into the
+  bridge's live config, so it takes effect without a restart: the
+  single-business scheduler driver re-resolves its call rules from
+  that config on every planning tick, and the next call resolves
+  the name and voice from it. The answer is the resolved settings
+  after the write plus the `changed` field names; one log line
+  names the fields changed (never values).
+
+### Who wins
+
+* **Mapped owner (the pilot): the worker's truth wins.** GET reads
+  the worker's resolved settings through; PUT forwards the cleaned
+  fields to the worker and mirrors only what the worker accepted
+  into the business record (the six rule fields and
+  `assistant_name` onto the record fields of the same names, the
+  voice into the wizard dict, then the usual `company.yaml` sync).
+  The worker's 400 passes through untouched and nothing mirrors;
+  an unreachable worker is a 502 and nothing mirrors.
+* **Unmapped owner: the record is the only store.** GET and PUT
+  read and write the record, answered with `{"wired": false}`.
+  Unset rule fields read as `null` — the worker's defaults are the
+  worker's to state, and this owner has no worker yet.
+* **Resolution precedence (worker side):** the deployment's
+  environment still outranks the file — `MWP_ASSISTANT_NAME` over
+  `assistant.name`, `MWP_TTS_MODEL` / `MWP_TTS_VOICE` over
+  `assistant.voice` — then the workspace config, then the standing
+  defaults ("Pal"; Cartesia's Jacqueline). The config's voice may
+  be a named voice from the app (`jacqueline`, `alistair`,
+  `female-nigerian`) or the wizard (`Female · American`,
+  `Female · Nigerian`, `Male · British`, `Male · American`), a bare
+  Cartesia voice id, or a full model string. One honest gap: the
+  app's "Allen" choice has no Cartesia voice id recorded anywhere
+  in the product, so choosing it stores and reports the choice but
+  the worker keeps speaking in the standing default and logs a
+  warning, rather than inventing an id.
+
+### What the app does with it
+
+Signed in, the Assistant settings panel loads from `/api/settings`
+and applies the values to its controls (a voice the panel does not
+offer leaves the select as it is); the section note switches from
+"in this browser" to the account wording. Every change PUTs the
+panel's full field set — assistant name, voice, morning time,
+quiet start and end (the quiet-hours row is now two time inputs in
+the existing layout), urgent limit. Success shows "Saved."; any
+failure shows a plain "could not save" note instead — the panel
+never claims a save the server refused. Signed out, the panel is
+exactly the WP29-era preview: localStorage only.
+
+### Environment (WP31 additions)
+
+None. WP31 rides the WP30 variables on both services
+(`MWP_WORKSPACE_API_TOKEN` / `MWP_WORKSPACE_API_PORT` on the
+worker; `MWP_WORKER_API_BASE` / `MWP_WORKER_API_TOKEN` /
+`MWP_PILOT_BUSINESS_NAME` on the web). No new variable is read or
+required by either side.
 
 ## Sessions
 

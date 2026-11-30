@@ -31,6 +31,15 @@ docs/wiring-audit-2026-11-30.md. It adds:
   An owner with no mapping gets the honest ``{"wired": false}``
   state; a mapped owner whose worker does not answer gets a 502
   with ``reachable: false``. Nothing here fabricates queue data.
+* ``GET /api/settings`` and ``PUT /api/settings`` (WP31) — the app's
+  Settings, wired to the same config the worker reads. For a mapped
+  owner the worker's resolved settings are the truth: GET reads
+  them through, and PUT forwards the cleaned fields to the worker
+  (its verdict is final — a 400 passes through and nothing is
+  mirrored) and mirrors only what the worker accepted into the
+  business record. For an unmapped owner the record is the only
+  store and the answer carries ``wired: false``. A mapped owner
+  whose worker does not answer gets a 502 and nothing is mirrored.
 
 Accounts live in a SQLite database (``MWP_ACCOUNTS_DB``): an ``owners``
 table keyed by (provider, provider_subject) and a ``businesses`` table
@@ -99,6 +108,10 @@ class NotConfigured(AuthError):
 
 class WizardError(AuthError):
     """A wizard update failed validation; nothing was stored."""
+
+
+class SettingsError(AuthError):
+    """A settings update failed validation; nothing was stored."""
 
 
 @dataclass(frozen=True)
@@ -341,6 +354,12 @@ class WorkerApiClient:
     def reject(self, action_id: str) -> tuple[int, dict]:
         quoted = urllib.parse.quote(action_id, safe="")
         return self._call("POST", f"/internal/queue/{quoted}/reject", {})
+
+    def get_settings(self) -> tuple[int, dict]:
+        return self._call("GET", "/internal/settings")
+
+    def update_settings(self, fields: dict) -> tuple[int, dict]:
+        return self._call("POST", "/internal/settings", fields)
 
 
 def normalize_profile(provider_name: str, raw: dict) -> dict:
@@ -948,6 +967,75 @@ class AuthService:
             return status, {**payload, "wired": True, "reachable": True}
         return self._unreachable("workspace_api_error")
 
+    # -- settings (WP31) ---------------------------------------------
+    #
+    # The app's Settings write the same config the worker reads. For
+    # a mapped owner the worker's resolved values are the truth: GET
+    # reads them through, PUT forwards the cleaned fields and mirrors
+    # only what the worker accepted. For an unmapped owner the
+    # business record is the only store — the record fields the
+    # worker's registry shape already names (morning_time,
+    # quiet_start, quiet_end, urgent_limit, followup_gap_hours,
+    # followup_cap, assistant_name), plus the voice in the wizard
+    # dict where the wizard keeps it.
+
+    def settings_for(self, owner_id: str) -> tuple[int, dict]:
+        """(status, payload) for GET /api/settings."""
+        business = self._business_or_raise(owner_id)
+        client = self._worker_for(business)
+        if client is None:
+            return 200, {"wired": False, "settings": _record_settings(business)}
+        try:
+            status, payload = client.get_settings()
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
+        if status != 200:
+            return self._unreachable("workspace_api_error")
+        return 200, {
+            "wired": True,
+            "reachable": True,
+            "settings": payload.get("settings", {}),
+        }
+
+    def update_settings_for(
+        self, owner_id: str, payload: object
+    ) -> tuple[int, dict]:
+        """(status, payload) for PUT /api/settings.
+
+        Local validation runs first (SettingsError -> 400, nothing
+        stored, the worker never called). For a mapped owner the
+        worker's verdict is final: its 200 mirrors the accepted
+        fields into the record, its 400 passes through with nothing
+        mirrored, and an unreachable worker is a 502 with nothing
+        mirrored.
+        """
+        business = self._business_or_raise(owner_id)
+        cleaned = _validate_settings_payload(payload)
+        client = self._worker_for(business)
+        if client is None:
+            _mirror_settings_into_record(business, cleaned)
+            self.store.save_business(owner_id, business)
+            self._sync_company_yaml(business)
+            return 200, {"wired": False, "settings": _record_settings(business)}
+        try:
+            status, result = client.update_settings(cleaned)
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
+        if status == 400:
+            # The worker refused the update: its field errors pass
+            # through and the record keeps the old values.
+            return 400, {**result, "wired": True, "reachable": True}
+        if status != 200:
+            return self._unreachable("workspace_api_error")
+        _mirror_settings_into_record(business, cleaned)
+        self.store.save_business(owner_id, business)
+        self._sync_company_yaml(business)
+        return 200, {
+            "wired": True,
+            "reachable": True,
+            "settings": result.get("settings", {}),
+        }
+
 
 # ---------------------------------------------------------------------------
 # The wizard's field rules (WP29)
@@ -1077,3 +1165,136 @@ def _set_yaml_section_value(text: str, section: str, key: str, value: str) -> st
             lines[i] = f"{indent}{key}: {json.dumps(value, ensure_ascii=False)}"
             break
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# The settings field rules (WP31)
+#
+# The same vocabulary the worker's settings routes speak: the six
+# call-rule fields plus assistant_name and voice. Validation here is
+# plan-level sanity (times are HH:MM, counts are non-negative); the
+# worker re-validates with its own resolver and its verdict is final.
+
+_SETTINGS_TIME_KEYS = ("morning_time", "quiet_start", "quiet_end")
+_SETTINGS_COUNT_KEYS = ("urgent_limit", "followup_cap")
+_SETTINGS_RULE_KEYS = _SETTINGS_TIME_KEYS + _SETTINGS_COUNT_KEYS + (
+    "followup_gap_hours",
+)
+_TIME_SHAPE = re.compile(r"^(\d{1,2}):(\d{2})$")
+
+
+def _settings_time(key: str, value: object) -> str:
+    if not isinstance(value, str):
+        raise SettingsError(f"{key} must be a time like 08:00")
+    match = _TIME_SHAPE.match(value.strip())
+    if match is None or int(match.group(1)) > 23 or int(match.group(2)) > 59:
+        raise SettingsError(f"{key} must be a time like 08:00")
+    return f"{int(match.group(1)):02d}:{int(match.group(2)):02d}"
+
+
+def _settings_count(key: str, value: object) -> int:
+    if isinstance(value, bool):
+        raise SettingsError(f"{key} must be a whole number, 0 or more")
+    if isinstance(value, int):
+        number = value
+    elif isinstance(value, float) and value.is_integer():
+        number = int(value)
+    elif isinstance(value, str) and value.strip().isdigit():
+        number = int(value.strip())
+    else:
+        raise SettingsError(f"{key} must be a whole number, 0 or more")
+    if number < 0:
+        raise SettingsError(f"{key} must be 0 or more")
+    return number
+
+
+def _settings_gap(key: str, value: object) -> int | float:
+    if isinstance(value, bool):
+        raise SettingsError(f"{key} must be a number of hours, 0 or more")
+    if isinstance(value, (int, float)):
+        number = float(value)
+    elif isinstance(value, str):
+        try:
+            number = float(value.strip())
+        except ValueError:
+            raise SettingsError(
+                f"{key} must be a number of hours, 0 or more"
+            ) from None
+    else:
+        raise SettingsError(f"{key} must be a number of hours, 0 or more")
+    if number < 0:
+        raise SettingsError(f"{key} must be 0 or more")
+    return int(number) if number.is_integer() else number
+
+
+def _validate_settings_payload(payload: object) -> dict:
+    """A settings PUT body as cleaned fields in the worker's vocabulary.
+
+    Raises SettingsError on the first bad field; the caller stores
+    nothing in that case. Unknown keys and explicit Nones are ignored,
+    so the app can send its whole panel and newer fields do not break
+    an older server.
+    """
+    if not isinstance(payload, dict):
+        raise SettingsError("the settings update must be a JSON object")
+    cleaned: dict = {}
+    for key in _SETTINGS_TIME_KEYS:
+        if key in payload and payload[key] is not None:
+            cleaned[key] = _settings_time(key, payload[key])
+    for key in _SETTINGS_COUNT_KEYS:
+        if key in payload and payload[key] is not None:
+            cleaned[key] = _settings_count(key, payload[key])
+    if "followup_gap_hours" in payload and payload["followup_gap_hours"] is not None:
+        cleaned["followup_gap_hours"] = _settings_gap(
+            "followup_gap_hours", payload["followup_gap_hours"]
+        )
+    for key, cap in (("assistant_name", 80), ("voice", 200)):
+        if key not in payload or payload[key] is None:
+            continue
+        value = payload[key]
+        if not isinstance(value, str) or not value.strip():
+            raise SettingsError(f"{key} must be text")
+        value = value.strip()
+        if len(value) > cap:
+            raise SettingsError(f"{key} is too long")
+        cleaned[key] = value
+    return cleaned
+
+
+def _record_settings(business: dict) -> dict:
+    """The settings an unmapped owner's record holds, in API shape.
+
+    Unset rule fields read as None (the record's "" / None), never as
+    invented defaults: the worker's defaults are the worker's to
+    state, and this owner has no worker yet.
+    """
+    wizard = business.get("wizard") or {}
+    return {
+        "morning_time": business.get("morning_time") or None,
+        "quiet_start": business.get("quiet_start") or None,
+        "quiet_end": business.get("quiet_end") or None,
+        "urgent_limit": business.get("urgent_limit"),
+        "followup_gap_hours": business.get("followup_gap_hours"),
+        "followup_cap": business.get("followup_cap"),
+        "assistant_name": business.get("assistant_name") or "Pal",
+        "voice": wizard.get("voice"),
+    }
+
+
+def _mirror_settings_into_record(business: dict, cleaned: dict) -> None:
+    """Store accepted settings fields on the business record.
+
+    The rule fields and the assistant name land on the record fields
+    the worker's registry shape already names; the voice joins the
+    wizard dict, where the wizard keeps it (and from where
+    ``_sync_company_yaml`` writes it on).
+    """
+    for key in _SETTINGS_RULE_KEYS:
+        if key in cleaned:
+            business[key] = cleaned[key]
+    if "assistant_name" in cleaned:
+        business["assistant_name"] = cleaned["assistant_name"]
+    if "voice" in cleaned:
+        wizard = dict(business.get("wizard") or {})
+        wizard["voice"] = cleaned["voice"]
+        business["wizard"] = wizard

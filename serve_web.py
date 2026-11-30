@@ -17,6 +17,8 @@ handful of routes before the file server sees them:
     GET  /api/queue                                  the real Review Queue (WP30)
     GET  /api/scan                                   the latest daily scan (WP30)
     POST /api/queue/<id>/approve, /api/queue/<id>/reject
+    GET  /api/settings                               the worker's settings (WP31)
+    PUT  /api/settings                               save settings (WP31)
     POST /auth/logout                                clear the cookie
 
 Everything else is served exactly as before. See docs/WEB_ACCOUNTS.md
@@ -37,6 +39,7 @@ from web_auth import (
     AuthError,
     AuthService,
     NotConfigured,
+    SettingsError,
     WebAuthConfig,
     WizardError,
 )
@@ -252,6 +255,39 @@ class Handler(SimpleHTTPRequestHandler):
             return
         self._send_json(status, result)
 
+    # -- WP31 routes ------------------------------------------------------
+
+    def _api_settings_get(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        try:
+            status, payload = self._auth.settings_for(owner_id)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, payload)
+
+    def _api_settings_put(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        payload, error = self._read_json_body("the settings update")
+        if error is not None:
+            self._send_json(error[0], error[1])
+            return
+        try:
+            status, result = self._auth.update_settings_for(owner_id, payload)
+        except SettingsError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, result)
+
     def _logout(self) -> None:
         body = b'{"ok": true}'
         self.send_response(200)
@@ -284,6 +320,9 @@ class Handler(SimpleHTTPRequestHandler):
         if parts.path == "/api/scan":
             self._api_scan()
             return
+        if parts.path == "/api/settings":
+            self._api_settings_get()
+            return
         super().do_GET()
 
     def do_POST(self):
@@ -303,6 +342,9 @@ class Handler(SimpleHTTPRequestHandler):
         parts = urllib.parse.urlsplit(self.path)
         if parts.path == "/api/wizard":
             self._api_wizard_put()
+            return
+        if parts.path == "/api/settings":
+            self._api_settings_put()
             return
         self._send_json(404, {"error": "not found"})
 
