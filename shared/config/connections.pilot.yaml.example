@@ -44,13 +44,24 @@ google:
       # One file per owner instance, owner-only permissions, never in
       # this repo.
       token_path: "~/.myworkpal/moe-j-diamonds/google-token.json"
-      # Least-access scopes — exactly these five, one per capability:
+      # Least-access scopes — one per capability. The original five
+      # (mail + calendar) plus the WP33 set (Drive, Contacts, Sheets,
+      # Docs), matching google_oauth.py's REQUIRED_SCOPES so a fresh
+      # consent at the sitting covers the whole tool surface in one
+      # pass; a token granted before WP33 keeps working for
+      # mail/calendar and reports SCOPE_NOT_GRANTED for the new tools
+      # until the owner re-consents.
       scopes:
         - "https://www.googleapis.com/auth/gmail.readonly"    # brief + read one email in full
         - "https://www.googleapis.com/auth/gmail.compose"     # draft replies into the Review Queue
         - "https://www.googleapis.com/auth/gmail.send"        # send — only as the guarded execution of an approved draft
         - "https://www.googleapis.com/auth/calendar.readonly" # brief + schedule questions
         - "https://www.googleapis.com/auth/calendar.events"   # move an event — only as the guarded execution of an approved change
+        - "https://www.googleapis.com/auth/drive.readonly"    # WP33: search/read files, read Docs
+        - "https://www.googleapis.com/auth/drive"             # WP33: create a Doc — only as the guarded execution of an approved action
+        - "https://www.googleapis.com/auth/contacts.readonly" # WP33: list/search contacts for the brief
+        - "https://www.googleapis.com/auth/spreadsheets.readonly" # WP33: read sheet values
+        - "https://www.googleapis.com/auth/spreadsheets"      # WP33: append a row — only as the guarded execution of an approved action
 
 connections:
   # A live probe runs only when this is true AND every local check in
