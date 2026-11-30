@@ -1,0 +1,462 @@
+#!/usr/bin/env python3
+"""Serve My Work Pal: landing page, the app, and accounts (WP28).
+
+Stdlib only. The landing page (ui/landing) is served at the root and
+routes in the browser by hash (#/signup, #/welcome/1, ...). Paths under
+/app/ serve the app (ui/app), with /app and /app/ both serving its
+index.html.
+
+On top of the static files, the WP28 backend (web_auth.py) answers a
+handful of routes before the file server sees them:
+
+    GET  /auth/google/start, /auth/microsoft/start   begin OAuth sign-in
+    GET  /auth/google/callback, /auth/microsoft/callback
+    GET  /api/me                                     session as JSON
+    GET  /api/wizard                                 the wizard's state
+    PUT  /api/wizard                                 merge a wizard update
+    GET  /api/queue                                  the real Review Queue (WP30)
+    GET  /api/scan                                   the latest daily scan (WP30)
+    POST /api/queue/<id>/approve, /api/queue/<id>/reject
+    GET  /api/settings                               the worker's settings (WP31)
+    PUT  /api/settings                               save settings (WP31)
+    GET  /api/billing                                plan + billing state (WP32)
+    POST /api/billing/start-trial                    begin a 14-day trial (WP32)
+    POST /api/billing/portal                         Stripe billing portal (WP32)
+    POST /api/billing/webhook                        Stripe webhooks (WP32)
+    POST /auth/logout                                clear the cookie
+
+Everything else is served exactly as before. See docs/WEB_ACCOUNTS.md
+for the environment the auth routes need.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import urllib.parse
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from web_auth import (
+    SESSION_COOKIE,
+    SESSION_TTL_SECONDS,
+    AuthError,
+    AuthService,
+    BillingError,
+    NotConfigured,
+    SettingsError,
+    WebAuthConfig,
+    WizardError,
+)
+
+BASE = Path(__file__).resolve().parent / "ui"
+LANDING_ROOT = BASE / "landing"
+APP_ROOT = BASE / "app"
+
+_AUTH_STARTS = {"/auth/google/start": "google", "/auth/microsoft/start": "microsoft"}
+_AUTH_CALLBACKS = {
+    "/auth/google/callback": "google",
+    "/auth/microsoft/callback": "microsoft",
+}
+_QUEUE_ACTION = re.compile(r"^/api/queue/([^/]+)/(approve|reject)$")
+
+
+class Handler(SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(LANDING_ROOT), **kwargs)
+
+    # -- WP28 routes ----------------------------------------------------
+
+    @property
+    def _auth(self) -> AuthService:
+        return self.server.auth_service  # type: ignore[attr-defined]
+
+    def _send_json(self, status: int, payload: dict) -> None:
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_text(self, status: int, text: str) -> None:
+        body = text.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _redirect(self, location: str, extra_headers: list[tuple[str, str]] = ()) -> None:
+        self.send_response(302)
+        self.send_header("Location", location)
+        for name, value in extra_headers:
+            self.send_header(name, value)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _cookie_header(self, value: str, max_age: int) -> str:
+        parts = [
+            f"{SESSION_COOKIE}={value}",
+            "Path=/",
+            "HttpOnly",
+            "SameSite=Lax",
+            f"Max-Age={max_age}",
+        ]
+        if self._auth.config.public_base_url.startswith("https://"):
+            parts.append("Secure")
+        return "; ".join(parts)
+
+    def _session_cookie_value(self) -> str | None:
+        header = self.headers.get("Cookie") or ""
+        for part in header.split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == SESSION_COOKIE:
+                return value
+        return None
+
+    def _auth_start(self, provider: str) -> None:
+        try:
+            url = self._auth.authorize_url(provider)
+        except NotConfigured as exc:
+            self._send_text(503, str(exc))
+            return
+        self._redirect(url)
+
+    def _auth_callback(self, provider: str, query: dict) -> None:
+        code = (query.get("code") or [""])[0]
+        state = (query.get("state") or [None])[0]
+        try:
+            owner = self._auth.handle_callback(provider, code, state)
+        except NotConfigured as exc:
+            self._send_text(503, str(exc))
+            return
+        except AuthError as exc:
+            self._send_text(400, f"Sign-in did not complete: {exc}")
+            return
+        cookie = self._cookie_header(
+            self._auth.session_value_for(owner["id"]), SESSION_TTL_SECONDS
+        )
+        self._redirect("/app/", [("Set-Cookie", cookie)])
+
+    def _api_me(self) -> None:
+        found = self._auth.owner_for_session(self._session_cookie_value())
+        if found is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        owner, business = found
+        self._send_json(
+            200,
+            {
+                "email": owner["email"],
+                "name": owner["name"],
+                "provider": owner["provider"],
+                "business_id": business["business_id"],
+                "business_name": business["business_name"],
+                "plan": business.get("plan", "free"),
+            },
+        )
+
+    # -- WP29 routes ------------------------------------------------------
+
+    def _session_owner_id(self) -> str | None:
+        found = self._auth.owner_for_session(self._session_cookie_value())
+        return found[0]["id"] if found else None
+
+    def _api_wizard_get(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        try:
+            state = self._auth.wizard_state(owner_id)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(200, state)
+
+    def _read_json_body(self, what: str):
+        """(payload, None) or (None, (status, error payload)).
+
+        An empty body reads as None; an oversized one is a 413 and a
+        malformed one a 400, in the wizard handler's original terms.
+        """
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length > 65536:
+            return None, (413, {"error": f"{what} is too large"})
+        raw = self.rfile.read(length) if length > 0 else b""
+        try:
+            payload = json.loads(raw.decode("utf-8")) if raw else None
+        except (ValueError, UnicodeDecodeError):
+            return None, (400, {"error": f"{what} must be JSON"})
+        return payload, None
+
+    def _api_wizard_put(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        payload, error = self._read_json_body("the wizard update")
+        if error is not None:
+            self._send_json(error[0], error[1])
+            return
+        # The body can carry the step 6 PIN: it is never logged here or
+        # in web_auth — it is hashed on arrival and only the hash kept.
+        try:
+            state = self._auth.update_wizard(owner_id, payload)
+        except WizardError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(200, state)
+
+    # -- WP30 routes ------------------------------------------------------
+
+    def _api_queue(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        try:
+            status, payload = self._auth.queue_for(owner_id)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, payload)
+
+    def _api_scan(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        try:
+            status, payload = self._auth.scan_for(owner_id)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, payload)
+
+    def _api_queue_action(self, action_id: str, action: str) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        try:
+            if action == "approve":
+                payload, error = self._read_json_body("the approval")
+                if error is not None:
+                    self._send_json(error[0], error[1])
+                    return
+                status, result = self._auth.approve_for(owner_id, action_id, payload)
+            else:
+                status, result = self._auth.reject_for(owner_id, action_id)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, result)
+
+    # -- WP31 routes ------------------------------------------------------
+
+    def _api_settings_get(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        try:
+            status, payload = self._auth.settings_for(owner_id)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, payload)
+
+    def _api_settings_put(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        payload, error = self._read_json_body("the settings update")
+        if error is not None:
+            self._send_json(error[0], error[1])
+            return
+        try:
+            status, result = self._auth.update_settings_for(owner_id, payload)
+        except SettingsError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, result)
+
+    # -- WP32 routes ------------------------------------------------------
+
+    def _api_billing_get(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        try:
+            status, payload = self._auth.billing_for(owner_id)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, payload)
+
+    def _api_billing_start_trial(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        payload, error = self._read_json_body("the trial request")
+        if error is not None:
+            self._send_json(error[0], error[1])
+            return
+        try:
+            status, result = self._auth.start_trial_for(owner_id, payload)
+        except BillingError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, result)
+
+    def _api_billing_portal(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        try:
+            status, result = self._auth.portal_for(owner_id)
+        except BillingError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, result)
+
+    def _api_billing_webhook(self) -> None:
+        # No session here by design: Stripe is the caller, and the
+        # signature over the raw body is the credential. The body is
+        # read unparsed — parsing first would break the signature.
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length > 1_000_000:
+            self._send_json(413, {"error": "the webhook payload is too large"})
+            return
+        raw = self.rfile.read(length) if length > 0 else b""
+        status, payload = self._auth.handle_billing_webhook(
+            raw, self.headers.get("Stripe-Signature")
+        )
+        self._send_json(status, payload)
+
+    def _logout(self) -> None:
+        body = b'{"ok": true}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Set-Cookie", self._cookie_header("", 0))
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    # -- HTTP verbs -------------------------------------------------------
+
+    def do_GET(self):
+        parts = urllib.parse.urlsplit(self.path)
+        if parts.path in _AUTH_STARTS:
+            self._auth_start(_AUTH_STARTS[parts.path])
+            return
+        if parts.path in _AUTH_CALLBACKS:
+            query = urllib.parse.parse_qs(parts.query)
+            self._auth_callback(_AUTH_CALLBACKS[parts.path], query)
+            return
+        if parts.path == "/api/me":
+            self._api_me()
+            return
+        if parts.path == "/api/wizard":
+            self._api_wizard_get()
+            return
+        if parts.path == "/api/queue":
+            self._api_queue()
+            return
+        if parts.path == "/api/scan":
+            self._api_scan()
+            return
+        if parts.path == "/api/settings":
+            self._api_settings_get()
+            return
+        if parts.path == "/api/billing":
+            self._api_billing_get()
+            return
+        super().do_GET()
+
+    def do_POST(self):
+        parts = urllib.parse.urlsplit(self.path)
+        if parts.path == "/auth/logout":
+            self._logout()
+            return
+        if parts.path == "/api/billing/start-trial":
+            self._api_billing_start_trial()
+            return
+        if parts.path == "/api/billing/portal":
+            self._api_billing_portal()
+            return
+        if parts.path == "/api/billing/webhook":
+            self._api_billing_webhook()
+            return
+        match = _QUEUE_ACTION.match(parts.path)
+        if match:
+            self._api_queue_action(
+                urllib.parse.unquote(match.group(1)), match.group(2)
+            )
+            return
+        self._send_json(404, {"error": "not found"})
+
+    def do_PUT(self):
+        parts = urllib.parse.urlsplit(self.path)
+        if parts.path == "/api/wizard":
+            self._api_wizard_put()
+            return
+        if parts.path == "/api/settings":
+            self._api_settings_put()
+            return
+        self._send_json(404, {"error": "not found"})
+
+    # -- static files (unchanged behavior) --------------------------------
+
+    def send_head(self):
+        # Route /app and /app/... to the app tree, everything else to
+        # the landing tree. self.directory is read per request, and a
+        # connection can carry several requests, so set it every time.
+        path = self.path.split("?", 1)[0]
+        if path == "/app" or path.startswith("/app/"):
+            self.directory = str(APP_ROOT)
+            self.path = self.path[len("/app"):] or "/"
+            if self.path.startswith("?"):
+                self.path = "/" + self.path
+        else:
+            self.directory = str(LANDING_ROOT)
+        return super().send_head()
+
+    def log_message(self, fmt, *args):  # keep logs to real errors
+        if args and str(args[1]) not in ('"200"', '"304"'):
+            super().log_message(fmt, *args)
+
+
+def make_server(port: int, auth_service: AuthService | None = None) -> ThreadingHTTPServer:
+    server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    server.auth_service = auth_service or AuthService(WebAuthConfig.from_env())  # type: ignore[attr-defined]
+    return server
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", "8080"))
+    make_server(port).serve_forever()

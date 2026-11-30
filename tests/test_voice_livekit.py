@@ -104,7 +104,7 @@ def _sip_config(**overrides):
         "MWP_SIP_TRUNK_ADDRESS": "sip.signalwire.com",
         "MWP_SIP_USERNAME": "carrier-user",
         "MWP_SIP_PASSWORD": "carrier-pass",
-        "MWP_CALLER_ID": "+12402316158",
+        "MWP_CALLER_ID": "+15550100100",
     }
     env.update(overrides)
     return resolve_outbound_config(env)
@@ -129,7 +129,7 @@ def test_outbound_call_creates_trunk_dispatches_agent_and_dials():
     trunk = lk.sip.created_trunks[0]
     assert trunk.name == livekit_worker.OUTBOUND_TRUNK_NAME
     assert trunk.address == "sip.signalwire.com"
-    assert trunk.numbers == ["+12402316158"]
+    assert trunk.numbers == ["+15550100100"]
     # The agent was dispatched into the call's room, reason attached.
     assert len(lk.agent_dispatch.dispatches) == 1
     dispatch = lk.agent_dispatch.dispatches[0]
@@ -141,7 +141,7 @@ def test_outbound_call_creates_trunk_dispatches_agent_and_dials():
     participant = lk.sip.participants[0]
     assert participant.sip_trunk_id == "ST_created"
     assert participant.sip_call_to == "+15550101010"
-    assert participant.sip_number == "+12402316158"
+    assert participant.sip_number == "+15550100100"
     assert participant.room_name == result["room"]
     assert participant.wait_until_answered
     assert result["participant_id"] == "PA_1"

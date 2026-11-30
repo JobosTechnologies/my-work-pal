@@ -1,0 +1,1407 @@
+#!/usr/bin/env python3
+"""Accounts and OAuth sign-in for the My Work Pal web service (WP28).
+
+Until WP28 the web service (``serve_web.py``) only served files: the
+landing page's "Start with Google" / "Continue with Microsoft" buttons
+were front-end decoration that routed to the onboarding preview. This
+module is the small backend behind them — audit item 8 in
+docs/wiring-audit-2026-11-30.md. It adds:
+
+* ``GET /auth/google/start`` and ``GET /auth/microsoft/start`` —
+  redirect to the provider's authorize URL with a random, single-use,
+  ten-minute ``state`` kept server-side.
+* ``GET /auth/google/callback`` and ``GET /auth/microsoft/callback`` —
+  verify the state, exchange the code, read the profile, find-or-create
+  the owner, set a signed session cookie, and redirect to ``/app/``.
+* ``GET /api/me`` — the signed-in owner's email, name, business name
+  and plan as JSON, or 401.
+* ``POST /auth/logout`` — clears the session cookie.
+* ``GET /api/wizard`` and ``PUT /api/wizard`` (WP29) — the setup
+  wizard's state, read and merged per signed-in owner. The wizard's
+  step 6 PIN is accepted only here, hashed on arrival with the
+  worker's exact PBKDF2 scheme (see :func:`hash_pin`), and stored as
+  a hash in the business record; the raw PIN is never kept, logged,
+  or echoed.
+* ``GET /api/queue``, ``GET /api/scan`` and
+  ``POST /api/queue/<id>/approve|reject`` (WP30) — the app's road to
+  the real Review Queue. The queue lives in the voice worker's
+  workspace, which this service cannot read, so these routes proxy
+  the worker's internal workspace API (see
+  :class:`WorkerApiClient`) for the one mapped business — the pilot.
+  An owner with no mapping gets the honest ``{"wired": false}``
+  state; a mapped owner whose worker does not answer gets a 502
+  with ``reachable: false``. Nothing here fabricates queue data.
+* ``GET /api/settings`` and ``PUT /api/settings`` (WP31) — the app's
+  Settings, wired to the same config the worker reads. For a mapped
+  owner the worker's resolved settings are the truth: GET reads
+  them through, and PUT forwards the cleaned fields to the worker
+  (its verdict is final — a 400 passes through and nothing is
+  mirrored) and mirrors only what the worker accepted into the
+  business record. For an unmapped owner the record is the only
+  store and the answer carries ``wired: false``. A mapped owner
+  whose worker does not answer gets a 502 and nothing is mirrored.
+* ``GET /api/billing``, ``POST /api/billing/start-trial``,
+  ``POST /api/billing/portal`` and ``POST /api/billing/webhook``
+  (WP32) — Stripe billing, in web_billing.py. A paid plan starts
+  from Settings as a 14-day trial with the card taken at trial
+  start; the record's ``plan`` moves only on a signature-verified
+  webhook, never on the browser's return from Checkout. With no
+  Stripe key set, the surface answers 503 ``billing_not_configured``.
+
+Accounts live in a SQLite database (``MWP_ACCOUNTS_DB``): an ``owners``
+table keyed by (provider, provider_subject) and a ``businesses`` table
+holding one BusinessRecord-shaped JSON document per owner (the same
+field shape as the worker's ``voice/mwp_voice/business_registry.py``,
+plus ``plan``, default ``"free"`` — the worker-side record gains the
+same field as a follow-up; its ``from_dict`` already ignores unknown
+keys, so records written here stay readable there). A first signup
+also creates the business's workspace directory under
+``MWP_WORKSPACES_DIR`` with a ``company.yaml`` seeded from
+``examples/company.yaml``.
+
+Configuration is environment only. Client *secrets* are never in code:
+``MWP_GOOGLE_OAUTH_CLIENT_SECRET`` and ``MWP_MS_OAUTH_CLIENT_SECRET``
+must be set or that provider's sign-in answers 503. Client *IDs* are
+public identifiers (they appear in every authorize URL), so they
+default to the registered apps and can be overridden by
+``MWP_GOOGLE_CLIENT_ID`` / ``MWP_MS_CLIENT_ID`` / ``MWP_MS_TENANT``.
+Sessions are stateless HMAC-signed cookies (``MWP_SESSION_SECRET``);
+logout clears the browser's cookie, and a token itself expires within
+thirty days. See docs/WEB_ACCOUNTS.md for the deployment checklist.
+
+Standard library only, like the server it extends.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import sqlite3
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+
+from web_billing import BillingError, BillingService
+
+# The registered apps (public identifiers, not secrets).
+GOOGLE_CLIENT_ID = "405208189499-3q9gbpc4idggq2eq8bmupncvkk3hk6md.apps.googleusercontent.com"
+MS_CLIENT_ID = "9808d71a-8438-4deb-b87e-9426f24ce5d9"
+MS_TENANT = "fd7dcfd0-c758-4166-a1ae-b490b81e7542"
+
+SESSION_COOKIE = "mwp_session"
+SESSION_TTL_SECONDS = 30 * 24 * 60 * 60
+STATE_TTL_SECONDS = 10 * 60
+SCOPES = "openid email profile"
+
+_REPO_ROOT = Path(__file__).resolve().parent
+
+
+class AuthError(Exception):
+    """A sign-in step failed in a way the user can be told about."""
+
+
+class NotConfigured(AuthError):
+    """The provider's OAuth client secret is not set on this server."""
+
+
+class WizardError(AuthError):
+    """A wizard update failed validation; nothing was stored."""
+
+
+class SettingsError(AuthError):
+    """A settings update failed validation; nothing was stored."""
+
+
+@dataclass(frozen=True)
+class Provider:
+    name: str
+    client_id: str
+    client_secret: str
+    authorize_url: str
+    token_url: str
+    userinfo_url: str
+
+
+@dataclass(frozen=True)
+class WorkerApiMapping:
+    """One business's road to a worker workspace API (WP30).
+
+    ``business_name`` names the business record this mapping serves;
+    None means "the only business" — the mapping applies when the
+    store holds exactly one business, which is the pilot deployment's
+    shape. The mapping list is built from the environment today (one
+    entry); a per-business map replaces that construction later
+    without changing the matching rule.
+    """
+
+    business_name: str | None
+    base_url: str
+    token: str
+
+
+@dataclass(frozen=True)
+class WebAuthConfig:
+    public_base_url: str
+    google_client_id: str
+    google_client_secret: str
+    ms_client_id: str
+    ms_client_secret: str
+    ms_tenant: str
+    session_secret: str
+    accounts_db: Path
+    workspaces_dir: Path
+    company_template: Path
+    # WP30: the pilot's worker workspace API (see WorkerApiMapping).
+    worker_api_base: str = ""
+    worker_api_token: str = ""
+    pilot_business_name: str = ""
+    # WP32: Stripe billing (web_billing.py). The secret key and the
+    # webhook secret are secrets, env only, never in code; the price
+    # ids are identifiers Stripe issues per product, also env so a
+    # test-mode and a live-mode deployment never share a record.
+    stripe_secret_key: str = ""
+    stripe_webhook_secret: str = ""
+    stripe_price_workpal: str = ""
+    stripe_price_team: str = ""
+
+    @classmethod
+    def from_env(cls, env: dict | None = None) -> "WebAuthConfig":
+        env = os.environ if env is None else env
+        return cls(
+            public_base_url=env.get("MWP_PUBLIC_BASE_URL", "http://localhost:8080").rstrip("/"),
+            google_client_id=env.get("MWP_GOOGLE_CLIENT_ID", GOOGLE_CLIENT_ID),
+            google_client_secret=env.get("MWP_GOOGLE_OAUTH_CLIENT_SECRET", ""),
+            ms_client_id=env.get("MWP_MS_CLIENT_ID", MS_CLIENT_ID),
+            ms_client_secret=env.get("MWP_MS_OAUTH_CLIENT_SECRET", ""),
+            ms_tenant=env.get("MWP_MS_TENANT", MS_TENANT),
+            # With no secret set (local dev), sessions use an ephemeral
+            # key: sign-in works, but a server restart signs everyone
+            # out. Production must set MWP_SESSION_SECRET.
+            session_secret=env.get("MWP_SESSION_SECRET", "") or secrets.token_hex(32),
+            accounts_db=Path(env.get("MWP_ACCOUNTS_DB", "accounts.db")),
+            workspaces_dir=Path(env.get("MWP_WORKSPACES_DIR", "workspaces")),
+            company_template=_REPO_ROOT / "examples" / "company.yaml",
+            worker_api_base=env.get("MWP_WORKER_API_BASE", "").rstrip("/"),
+            worker_api_token=env.get("MWP_WORKER_API_TOKEN", ""),
+            pilot_business_name=env.get("MWP_PILOT_BUSINESS_NAME", "").strip(),
+            stripe_secret_key=env.get("STRIPE_SECRET_KEY", ""),
+            stripe_webhook_secret=env.get("STRIPE_WEBHOOK_SECRET", ""),
+            stripe_price_workpal=env.get("STRIPE_PRICE_WORKPAL", ""),
+            stripe_price_team=env.get("STRIPE_PRICE_TEAM", ""),
+        )
+
+    def worker_mappings(self) -> list[WorkerApiMapping]:
+        """The configured business → worker-API mappings (WP30).
+
+        Today the environment describes at most one: the pilot's.
+        No base URL or no token means no mapping at all — the queue
+        routes then answer ``wired: false`` for every owner.
+        """
+        if not self.worker_api_base or not self.worker_api_token:
+            return []
+        return [
+            WorkerApiMapping(
+                business_name=self.pilot_business_name or None,
+                base_url=self.worker_api_base,
+                token=self.worker_api_token,
+            )
+        ]
+
+    def provider(self, name: str) -> Provider:
+        if name == "google":
+            return Provider(
+                name="google",
+                client_id=self.google_client_id,
+                client_secret=self.google_client_secret,
+                authorize_url="https://accounts.google.com/o/oauth2/v2/auth",
+                token_url="https://oauth2.googleapis.com/token",
+                userinfo_url="https://openidconnect.googleapis.com/v1/userinfo",
+            )
+        if name == "microsoft":
+            base = f"https://login.microsoftonline.com/{self.ms_tenant}/oauth2/v2.0"
+            return Provider(
+                name="microsoft",
+                client_id=self.ms_client_id,
+                client_secret=self.ms_client_secret,
+                authorize_url=f"{base}/authorize",
+                token_url=f"{base}/token",
+                userinfo_url="https://graph.microsoft.com/v1.0/me",
+            )
+        raise AuthError(f"unknown sign-in provider: {name}")
+
+    def redirect_uri(self, provider_name: str) -> str:
+        return f"{self.public_base_url}/auth/{provider_name}/callback"
+
+
+# ---------------------------------------------------------------------------
+# Provider HTTP (the two injectable seams the tests fake)
+
+
+def http_post_form(url: str, form: dict[str, str]) -> dict:
+    """POST a form, return the JSON body. Raises AuthError on failure."""
+    body = urllib.parse.urlencode(form).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:  # HTTPError, URLError, bad JSON
+        raise AuthError(f"token exchange with {url} failed: {exc.__class__.__name__}") from exc
+
+
+def http_get_json(url: str, access_token: str) -> dict:
+    """GET JSON with a bearer token. Raises AuthError on failure."""
+    req = urllib.request.Request(
+        url, headers={"Authorization": f"Bearer {access_token}"}, method="GET"
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:
+        raise AuthError(f"profile read from {url} failed: {exc.__class__.__name__}") from exc
+
+
+# ---------------------------------------------------------------------------
+# The worker workspace API client (WP30)
+#
+# The voice worker serves its workspace (queue, latest scan, gateway
+# approvals) over a small internal HTTP API on Railway's private
+# network, gated by a shared secret. This client is the web service's
+# only road to it. The HTTP call sits behind one injectable seam
+# (``worker_http_json``) that the tests fake, exactly like the OAuth
+# provider calls above.
+
+WORKER_API_TIMEOUT_SECONDS = 5.0
+
+
+class WorkerApiUnreachable(Exception):
+    """The worker's workspace API did not answer (or answered nonsense)."""
+
+
+def worker_http_json(
+    method: str, url: str, token: str, body: dict | None, timeout: float
+) -> tuple[int, dict]:
+    """One JSON call to the worker API. Returns (status, payload).
+
+    A non-2xx status is still a *response* — the worker's 401/404/409
+    payloads are part of the contract and are returned, not raised.
+    Only a transport failure (no answer, a timeout, a body that is
+    not a JSON object) raises WorkerApiUnreachable: the caller must
+    never mistake silence for data.
+    """
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(
+        url,
+        data=data,
+        method=method,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status, raw = resp.status, resp.read()
+    except urllib.error.HTTPError as exc:
+        status, raw = exc.code, exc.read()
+    except Exception as exc:  # URLError, timeout, connection refused
+        raise WorkerApiUnreachable(
+            f"worker API {method} {url} did not answer: {exc.__class__.__name__}"
+        ) from exc
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except Exception as exc:
+        raise WorkerApiUnreachable(
+            f"worker API {method} {url} answered with a non-JSON body"
+        ) from exc
+    if not isinstance(payload, dict):
+        raise WorkerApiUnreachable(
+            f"worker API {method} {url} answered with a non-object body"
+        )
+    return status, payload
+
+
+class WorkerApiClient:
+    """Calls one worker's workspace API through the injectable seam."""
+
+    def __init__(
+        self,
+        mapping: WorkerApiMapping,
+        *,
+        http_json: Callable[..., tuple[int, dict]] | None = None,
+        timeout: float = WORKER_API_TIMEOUT_SECONDS,
+    ) -> None:
+        self._base = mapping.base_url.rstrip("/")
+        self._token = mapping.token
+        self._http = http_json or worker_http_json
+        self._timeout = timeout
+
+    def _call(
+        self, method: str, path: str, body: dict | None = None
+    ) -> tuple[int, dict]:
+        return self._http(
+            method, f"{self._base}{path}", self._token, body, self._timeout
+        )
+
+    def queue(self) -> tuple[int, dict]:
+        return self._call("GET", "/internal/queue")
+
+    def scan(self) -> tuple[int, dict]:
+        return self._call("GET", "/internal/scan")
+
+    def approve(self, action_id: str, readback_confirmed: bool) -> tuple[int, dict]:
+        quoted = urllib.parse.quote(action_id, safe="")
+        return self._call(
+            "POST",
+            f"/internal/queue/{quoted}/approve",
+            {"readback_confirmed": readback_confirmed},
+        )
+
+    def reject(self, action_id: str) -> tuple[int, dict]:
+        quoted = urllib.parse.quote(action_id, safe="")
+        return self._call("POST", f"/internal/queue/{quoted}/reject", {})
+
+    def get_settings(self) -> tuple[int, dict]:
+        return self._call("GET", "/internal/settings")
+
+    def update_settings(self, fields: dict) -> tuple[int, dict]:
+        return self._call("POST", "/internal/settings", fields)
+
+
+def normalize_profile(provider_name: str, raw: dict) -> dict:
+    """A provider profile as {subject, email, name}."""
+    if provider_name == "google":
+        subject, email, name = raw.get("sub"), raw.get("email"), raw.get("name")
+    elif provider_name == "microsoft":
+        subject = raw.get("id")
+        email = raw.get("mail") or raw.get("userPrincipalName")
+        name = raw.get("displayName")
+    else:
+        raise AuthError(f"unknown sign-in provider: {provider_name}")
+    if not subject or not email:
+        raise AuthError(f"the {provider_name} profile came back without an id or email")
+    return {"subject": str(subject), "email": str(email), "name": str(name or "")}
+
+
+# ---------------------------------------------------------------------------
+# The accounts store
+
+
+def new_business_record(
+    *, business_id: str, business_name: str, workspace_root: str, owner_name: str
+) -> dict:
+    """A BusinessRecord-shaped dict (worker registry shape) plus plan.
+
+    Mirrors voice/mwp_voice/business_registry.py's BusinessRecord field
+    for field; ``plan`` is the one addition (default "free"), to be
+    added to the worker-side record as a follow-up.
+    """
+    return {
+        "business_id": business_id,
+        "business_name": business_name,
+        "workspace_root": workspace_root,
+        "owner_phone": "",
+        "assistant_name": "Pal",
+        "owner_name": owner_name,
+        "number": "",
+        "caller_id": "",
+        "timezone": "America/New_York",
+        "morning_time": "",
+        "quiet_start": "",
+        "quiet_end": "",
+        "urgent_limit": None,
+        "followup_gap_hours": None,
+        "followup_cap": None,
+        "plan": "free",
+        # WP32: the Stripe billing state (web_billing.py). ``plan``
+        # above stays the app's source of truth and moves only on a
+        # verified webhook; this section carries Stripe's ids and
+        # the subscription's own state beside it.
+        "billing": {
+            "stripe_customer_id": None,
+            "stripe_subscription_id": None,
+            "billing_status": "none",
+            "trial_end": None,
+            "current_period_end": None,
+        },
+    }
+
+
+class AccountStore:
+    """Owners and their businesses in one SQLite database.
+
+    A fresh database (or a fresh, empty Railway volume) is fine: the
+    tables are created on open and the parent directory on demand.
+    """
+
+    def __init__(self, db_path: Path | str) -> None:
+        self.path = Path(db_path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        with self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS owners (
+                    id TEXT PRIMARY KEY,
+                    provider TEXT NOT NULL,
+                    provider_subject TEXT NOT NULL,
+                    email TEXT NOT NULL,
+                    name TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    UNIQUE (provider, provider_subject)
+                );
+                CREATE TABLE IF NOT EXISTS businesses (
+                    owner_id TEXT PRIMARY KEY REFERENCES owners (id),
+                    record TEXT NOT NULL
+                );
+                """
+            )
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def get_owner(self, provider: str, subject: str) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM owners WHERE provider = ? AND provider_subject = ?",
+                (provider, subject),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def get_owner_by_id(self, owner_id: str) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM owners WHERE id = ?", (owner_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def count_businesses(self) -> int:
+        with self._connect() as conn:
+            row = conn.execute("SELECT COUNT(*) AS n FROM businesses").fetchone()
+        return int(row["n"])
+
+    def get_business(self, owner_id: str) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT record FROM businesses WHERE owner_id = ?", (owner_id,)
+            ).fetchone()
+        return json.loads(row["record"]) if row else None
+
+    def find_business_by_stripe_customer(
+        self, customer_id: str
+    ) -> tuple[str, dict] | None:
+        """(owner_id, record) whose billing names this Stripe customer.
+
+        The webhook's road back to a record (WP32): Stripe events
+        carry the customer id, not the owner. The store is small (one
+        row per owner), so a scan is the honest lookup; records
+        written before WP32 have no billing section and never match.
+        """
+        if not customer_id:
+            return None
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT owner_id, record FROM businesses"
+            ).fetchall()
+        for row in rows:
+            try:
+                record = json.loads(row["record"])
+            except ValueError:
+                continue
+            billing = record.get("billing")
+            if (
+                isinstance(billing, dict)
+                and billing.get("stripe_customer_id") == customer_id
+            ):
+                return row["owner_id"], record
+        return None
+
+    def save_business(self, owner_id: str, business: dict) -> None:
+        """Replace an owner's business record (the wizard's writes)."""
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE businesses SET record = ? WHERE owner_id = ?",
+                (json.dumps(business), owner_id),
+            )
+
+    def create_owner_with_business(self, owner: dict, business: dict) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO owners (id, provider, provider_subject, email, name, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    owner["id"],
+                    owner["provider"],
+                    owner["provider_subject"],
+                    owner["email"],
+                    owner["name"],
+                    owner["created_at"],
+                ),
+            )
+            conn.execute(
+                "INSERT INTO businesses (owner_id, record) VALUES (?, ?)",
+                (owner["id"], json.dumps(business)),
+            )
+
+
+# ---------------------------------------------------------------------------
+# OAuth state and session cookies
+
+
+class StateStore:
+    """Single-use OAuth state tokens, ten-minute life, in memory."""
+
+    def __init__(self) -> None:
+        self._states: dict[str, tuple[str, float]] = {}
+        self._lock = threading.Lock()
+
+    def issue(self, provider_name: str) -> str:
+        state = secrets.token_urlsafe(32)
+        with self._lock:
+            self._states[state] = (provider_name, time.time() + STATE_TTL_SECONDS)
+        return state
+
+    def consume(self, state: str | None, provider_name: str) -> bool:
+        if not state:
+            return False
+        with self._lock:
+            entry = self._states.pop(state, None)
+        if entry is None:
+            return False
+        provider, expires = entry
+        return provider == provider_name and time.time() <= expires
+
+
+def _b64encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _b64decode(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def make_session_value(owner_id: str, secret: str, *, now: float | None = None) -> str:
+    exp = int(now if now is not None else time.time()) + SESSION_TTL_SECONDS
+    payload = f"{owner_id}.{exp}"
+    sig = hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).digest()
+    return f"{payload}.{_b64encode(sig)}"
+
+
+def read_session_value(value: str | None, secret: str, *, now: float | None = None) -> str | None:
+    """The owner id in a session cookie value, or None if not valid."""
+    if not value:
+        return None
+    try:
+        owner_id, exp_text, sig_text = value.rsplit(".", 2)
+        payload = f"{owner_id}.{exp_text}"
+        expected = hmac.new(
+            secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256
+        ).digest()
+        if not hmac.compare_digest(expected, _b64decode(sig_text)):
+            return None
+        if int(exp_text) < int(now if now is not None else time.time()):
+            return None
+    except Exception:
+        return None
+    return owner_id
+
+
+# ---------------------------------------------------------------------------
+# The call PIN hash (WP29) — the worker's scheme, copied exactly
+#
+# The wizard's step 6 collects the owner's call PIN. The worker judges
+# PINs on a call with voice/mwp_voice/pin_gate.py (railway-worker
+# branch): PBKDF2-HMAC-SHA256, 200,000 iterations, a 16-byte random
+# salt, stored as "pbkdf2_sha256$<iterations>$<salt hex>$<digest hex>".
+# The two functions below reproduce that scheme byte for byte so a
+# hash written here verifies there. If pin_gate's parameters ever
+# change, these must change with it — the WP29 tests pin the format.
+
+_PIN_HASH_SCHEME = "pbkdf2_sha256"
+_PIN_HASH_ITERATIONS = 200_000
+_PIN_SALT_BYTES = 16
+
+
+def hash_pin(pin: str) -> str:
+    """The stored form of a PIN: scheme, iterations, salt, digest."""
+    salt = secrets.token_bytes(_PIN_SALT_BYTES)
+    digest = hashlib.pbkdf2_hmac("sha256", pin.encode("utf-8"), salt, _PIN_HASH_ITERATIONS)
+    return f"{_PIN_HASH_SCHEME}${_PIN_HASH_ITERATIONS}${salt.hex()}${digest.hex()}"
+
+
+def verify_pin_hash(stored: str | None, pin: str) -> bool:
+    """Constant-time check of a candidate PIN against a stored hash.
+
+    Mirrors pin_gate.verify_pin_hash: a malformed stored value is
+    simply False, never an exception.
+    """
+    if not stored or not pin:
+        return False
+    try:
+        scheme, iterations, salt_hex, digest_hex = stored.split("$")
+        if scheme != _PIN_HASH_SCHEME:
+            return False
+        candidate = hashlib.pbkdf2_hmac(
+            "sha256", pin.encode("utf-8"), bytes.fromhex(salt_hex), int(iterations)
+        )
+    except (ValueError, TypeError):
+        return False
+    return hmac.compare_digest(candidate.hex(), digest_hex)
+
+
+# ---------------------------------------------------------------------------
+# The service the HTTP handler calls
+
+
+_FALLBACK_COMPANY_YAML = """\
+company:
+  name: "{name}"
+
+delivery:
+  timezone: "America/New_York"
+"""
+
+
+class AuthService:
+    """The WP28 sign-in flow, independent of the HTTP layer."""
+
+    def __init__(
+        self,
+        config: WebAuthConfig,
+        *,
+        http_post: Callable[[str, dict], dict] | None = None,
+        http_get: Callable[[str, str], dict] | None = None,
+        worker_http: Callable[..., tuple[int, dict]] | None = None,
+        stripe_http: Callable[..., tuple[int, dict]] | None = None,
+    ) -> None:
+        self.config = config
+        self.store = AccountStore(config.accounts_db)
+        self.states = StateStore()
+        self._http_post = http_post or http_post_form
+        self._http_get = http_get or http_get_json
+        self._worker_http = worker_http
+        # WP32: Stripe billing over the same store (web_billing.py).
+        self.billing = BillingService(
+            secret_key=config.stripe_secret_key,
+            webhook_secret=config.stripe_webhook_secret,
+            prices={
+                "workpal": config.stripe_price_workpal,
+                "team": config.stripe_price_team,
+            },
+            public_base_url=config.public_base_url,
+            store=self.store,
+            http=stripe_http,
+        )
+        # Boot on a fresh volume must just work: create the roots.
+        self.config.workspaces_dir.mkdir(parents=True, exist_ok=True)
+
+    # -- the flow ---------------------------------------------------------
+
+    def authorize_url(self, provider_name: str) -> str:
+        provider = self.config.provider(provider_name)
+        if not provider.client_secret:
+            raise NotConfigured(
+                f"{provider_name} sign-in is not configured on this server yet"
+            )
+        state = self.states.issue(provider_name)
+        params = {
+            "client_id": provider.client_id,
+            "redirect_uri": self.config.redirect_uri(provider_name),
+            "response_type": "code",
+            "scope": SCOPES,
+            "state": state,
+        }
+        return f"{provider.authorize_url}?{urllib.parse.urlencode(params)}"
+
+    def handle_callback(self, provider_name: str, code: str, state: str | None) -> dict:
+        """Finish a sign-in; returns the owner row. Raises AuthError."""
+        provider = self.config.provider(provider_name)
+        if not provider.client_secret:
+            raise NotConfigured(
+                f"{provider_name} sign-in is not configured on this server yet"
+            )
+        if not code:
+            raise AuthError("the sign-in callback arrived without a code")
+        if not self.states.consume(state, provider_name):
+            raise AuthError("this sign-in link has expired or was already used")
+        token = self._http_post(
+            provider.token_url,
+            {
+                "client_id": provider.client_id,
+                "client_secret": provider.client_secret,
+                "code": code,
+                "redirect_uri": self.config.redirect_uri(provider_name),
+                "grant_type": "authorization_code",
+            },
+        )
+        access_token = token.get("access_token")
+        if not access_token:
+            raise AuthError(f"{provider_name} did not return an access token")
+        profile = normalize_profile(
+            provider_name, self._http_get(provider.userinfo_url, access_token)
+        )
+        return self._find_or_create(provider_name, profile)
+
+    def _find_or_create(self, provider_name: str, profile: dict) -> dict:
+        owner = self.store.get_owner(provider_name, profile["subject"])
+        if owner is not None:
+            return owner
+        owner_id = f"own_{uuid.uuid4().hex}"
+        business_id = f"biz_{uuid.uuid4().hex}"
+        owner_name = profile["name"] or profile["email"]
+        # The wizard (audit item 9) collects the real business name;
+        # until then the record carries an honest placeholder.
+        business_name = (
+            f"{profile['name']}'s business" if profile["name"] else "My business"
+        )
+        workspace = self.config.workspaces_dir / business_id
+        self._create_workspace(workspace, business_name)
+        owner = {
+            "id": owner_id,
+            "provider": provider_name,
+            "provider_subject": profile["subject"],
+            "email": profile["email"],
+            "name": profile["name"],
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        business = new_business_record(
+            business_id=business_id,
+            business_name=business_name,
+            workspace_root=str(workspace),
+            owner_name=owner_name,
+        )
+        try:
+            self.store.create_owner_with_business(owner, business)
+        except sqlite3.IntegrityError:
+            # A concurrent first sign-in for the same person won the
+            # race; their record is the one that counts.
+            existing = self.store.get_owner(provider_name, profile["subject"])
+            if existing is not None:
+                return existing
+            raise
+        return owner
+
+    def _create_workspace(self, workspace: Path, business_name: str) -> None:
+        workspace.mkdir(parents=True, exist_ok=True)
+        company_yaml = workspace / "company.yaml"
+        if company_yaml.exists():
+            return
+        try:
+            text = self.config.company_template.read_text(encoding="utf-8")
+        except OSError:
+            text = _FALLBACK_COMPANY_YAML
+        safe_name = business_name.replace('"', "").replace("\n", " ")
+        if "Example Consulting Pte Ltd" in text:
+            text = text.replace("Example Consulting Pte Ltd", safe_name)
+        elif "{name}" in text:
+            text = text.replace("{name}", safe_name)
+        company_yaml.write_text(text, encoding="utf-8")
+
+    # -- sessions -----------------------------------------------------------
+
+    def session_value_for(self, owner_id: str) -> str:
+        return make_session_value(owner_id, self.config.session_secret)
+
+    def owner_for_session(self, value: str | None) -> tuple[dict, dict] | None:
+        """(owner, business) for a session cookie value, or None."""
+        owner_id = read_session_value(value, self.config.session_secret)
+        if owner_id is None:
+            return None
+        owner = self.store.get_owner_by_id(owner_id)
+        if owner is None:
+            return None
+        business = self.store.get_business(owner_id)
+        if business is None:
+            return None
+        return owner, business
+
+    # -- the setup wizard (WP29) -----------------------------------------
+    #
+    # The wizard's choices live in the business record under "wizard",
+    # and the ones the worker's record shape already names are mirrored
+    # onto it: business_name, plan, assistant_name, owner_phone (the
+    # owner's mobile), number (the chosen WorkPal number) and pin_hash.
+    # The mailbox connection itself stays the connector hub's job: the
+    # wizard records which mailbox the owner picked (email_provider +
+    # email_address), it does not pretend to have connected it.
+
+    def wizard_state(self, owner_id: str) -> dict:
+        """The owner's public wizard state (never the PIN or its hash)."""
+        business = self.store.get_business(owner_id)
+        if business is None:
+            raise AuthError("this account has no business record")
+        return _public_wizard_state(business)
+
+    def update_wizard(self, owner_id: str, payload: object) -> dict:
+        """Validate and merge one wizard update; returns the new state.
+
+        Validation is all-or-nothing: any bad field raises WizardError
+        before anything is stored. The PIN, when present, is hashed
+        here and only the hash is kept — the raw value never reaches
+        the store, a log, or the response.
+        """
+        business = self.store.get_business(owner_id)
+        if business is None:
+            raise AuthError("this account has no business record")
+        cleaned, pin = _validate_wizard_payload(payload)
+        wizard = dict(business.get("wizard") or {})
+        wizard.update(cleaned)
+        if pin is not None:
+            business["pin_hash"] = hash_pin(pin)
+        # Mirror the fields the worker's record shape already names.
+        if "business_name" in cleaned:
+            business["business_name"] = cleaned["business_name"]
+        if "plan" in cleaned:
+            business["plan"] = cleaned["plan"]
+        if "number_choice" in cleaned:
+            business["number"] = cleaned["number_choice"]
+        if "assistant_name" in cleaned:
+            business["assistant_name"] = cleaned["assistant_name"]
+        if "owner_mobile" in cleaned:
+            business["owner_phone"] = cleaned["owner_mobile"]
+        # The call-permission rule is judged on the merged state: a
+        # permission granted in an earlier step still needs its mobile.
+        if wizard.get("call_permission"):
+            digits = sum(ch.isdigit() for ch in wizard.get("owner_mobile", ""))
+            if digits < 7:
+                raise WizardError(
+                    "a mobile number with at least 7 digits is needed "
+                    "when WorkPal may call you"
+                )
+        wizard["wizard_complete"] = _wizard_complete(wizard, business)
+        business["wizard"] = wizard
+        self.store.save_business(owner_id, business)
+        self._sync_company_yaml(business)
+        return _public_wizard_state(business)
+
+    def _sync_company_yaml(self, business: dict) -> None:
+        """Rewrite the workspace company.yaml from the record.
+
+        Only the lines the record owns change — the business name under
+        ``company:``, and the assistant name / voice when the file's
+        shape has an ``assistant:`` section carrying those keys. Every
+        other line (comments, sections this service does not own) is
+        preserved exactly.
+        """
+        workspace_root = business.get("workspace_root") or ""
+        if not workspace_root:
+            return
+        workspace = Path(workspace_root)
+        path = workspace / "company.yaml"
+        if not path.exists():
+            self._create_workspace(workspace, business.get("business_name") or "My business")
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            return
+        wizard = business.get("wizard") or {}
+        updated = _set_yaml_section_value(
+            text, "company", "name", business.get("business_name") or ""
+        )
+        if wizard.get("assistant_name"):
+            updated = _set_yaml_section_value(
+                updated, "assistant", "name", wizard["assistant_name"]
+            )
+        if wizard.get("voice"):
+            updated = _set_yaml_section_value(
+                updated, "assistant", "voice", wizard["voice"]
+            )
+        if updated != text:
+            path.write_text(updated, encoding="utf-8")
+
+    # -- the real queue (WP30) -----------------------------------------
+    #
+    # The Review Queue lives in the worker's workspace, not in this
+    # store. For the one mapped business (the pilot) these methods
+    # proxy the worker's internal workspace API; every other owner
+    # gets the honest not-wired state, and a mapped owner whose
+    # worker does not answer gets a 502 — never invented items.
+
+    def _business_or_raise(self, owner_id: str) -> dict:
+        business = self.store.get_business(owner_id)
+        if business is None:
+            raise AuthError("this account has no business record")
+        return business
+
+    def _worker_for(self, business: dict) -> WorkerApiClient | None:
+        """The worker client for this business, or None when unmapped.
+
+        A mapping with a name serves only that business; a nameless
+        mapping serves the store's only business (the pilot shape).
+        """
+        for mapping in self.config.worker_mappings():
+            if mapping.business_name is not None:
+                if business.get("business_name") == mapping.business_name:
+                    return WorkerApiClient(mapping, http_json=self._worker_http)
+            elif self.store.count_businesses() == 1:
+                return WorkerApiClient(mapping, http_json=self._worker_http)
+        return None
+
+    @staticmethod
+    def _not_wired_queue() -> dict:
+        return {
+            "wired": False,
+            "items": [],
+            "counts": {"waiting": 0, "total": 0, "by_state": {}},
+            "scan": None,
+        }
+
+    @staticmethod
+    def _unreachable(error: str) -> tuple[int, dict]:
+        return 502, {"wired": True, "reachable": False, "error": error}
+
+    def queue_for(self, owner_id: str) -> tuple[int, dict]:
+        """(status, payload) for GET /api/queue: items + latest scan."""
+        client = self._worker_for(self._business_or_raise(owner_id))
+        if client is None:
+            return 200, self._not_wired_queue()
+        try:
+            status, payload = client.queue()
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
+        if status != 200:
+            return self._unreachable("workspace_api_error")
+        scan = None
+        try:
+            scan_status, scan_payload = client.scan()
+            if scan_status == 200:
+                scan = scan_payload.get("scan")
+        except WorkerApiUnreachable:
+            scan = None  # the queue answered; the scan is best-effort
+        return 200, {
+            "wired": True,
+            "reachable": True,
+            "items": payload.get("items", []),
+            "counts": payload.get("counts", {}),
+            "scan": scan,
+        }
+
+    def scan_for(self, owner_id: str) -> tuple[int, dict]:
+        """(status, payload) for GET /api/scan: the latest daily run."""
+        client = self._worker_for(self._business_or_raise(owner_id))
+        if client is None:
+            return 200, {"wired": False, "scan": None}
+        try:
+            status, payload = client.scan()
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
+        if status != 200:
+            return self._unreachable("workspace_api_error")
+        return 200, {
+            "wired": True,
+            "reachable": True,
+            "scan": payload.get("scan"),
+        }
+
+    def approve_for(
+        self, owner_id: str, action_id: str, payload: object
+    ) -> tuple[int, dict]:
+        """(status, payload) for POST /api/queue/<id>/approve."""
+        readback = (
+            isinstance(payload, dict) and payload.get("readback_confirmed") is True
+        )
+        return self._queue_action(
+            owner_id, lambda client: client.approve(action_id, readback)
+        )
+
+    def reject_for(self, owner_id: str, action_id: str) -> tuple[int, dict]:
+        """(status, payload) for POST /api/queue/<id>/reject."""
+        return self._queue_action(
+            owner_id, lambda client: client.reject(action_id)
+        )
+
+    def _queue_action(self, owner_id: str, call) -> tuple[int, dict]:
+        client = self._worker_for(self._business_or_raise(owner_id))
+        if client is None:
+            return 409, {"wired": False, "error": "not_wired"}
+        try:
+            status, payload = call(client)
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
+        if status in (200, 404, 409):
+            # The worker's own verdict (settled, or a gate's 409 with
+            # its machine-readable reason) passes through untouched.
+            return status, {**payload, "wired": True, "reachable": True}
+        return self._unreachable("workspace_api_error")
+
+    # -- settings (WP31) ---------------------------------------------
+    #
+    # The app's Settings write the same config the worker reads. For
+    # a mapped owner the worker's resolved values are the truth: GET
+    # reads them through, PUT forwards the cleaned fields and mirrors
+    # only what the worker accepted. For an unmapped owner the
+    # business record is the only store — the record fields the
+    # worker's registry shape already names (morning_time,
+    # quiet_start, quiet_end, urgent_limit, followup_gap_hours,
+    # followup_cap, assistant_name), plus the voice in the wizard
+    # dict where the wizard keeps it.
+
+    def settings_for(self, owner_id: str) -> tuple[int, dict]:
+        """(status, payload) for GET /api/settings."""
+        business = self._business_or_raise(owner_id)
+        client = self._worker_for(business)
+        if client is None:
+            return 200, {"wired": False, "settings": _record_settings(business)}
+        try:
+            status, payload = client.get_settings()
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
+        if status != 200:
+            return self._unreachable("workspace_api_error")
+        return 200, {
+            "wired": True,
+            "reachable": True,
+            "settings": payload.get("settings", {}),
+        }
+
+    def update_settings_for(
+        self, owner_id: str, payload: object
+    ) -> tuple[int, dict]:
+        """(status, payload) for PUT /api/settings.
+
+        Local validation runs first (SettingsError -> 400, nothing
+        stored, the worker never called). For a mapped owner the
+        worker's verdict is final: its 200 mirrors the accepted
+        fields into the record, its 400 passes through with nothing
+        mirrored, and an unreachable worker is a 502 with nothing
+        mirrored.
+        """
+        business = self._business_or_raise(owner_id)
+        cleaned = _validate_settings_payload(payload)
+        client = self._worker_for(business)
+        if client is None:
+            _mirror_settings_into_record(business, cleaned)
+            self.store.save_business(owner_id, business)
+            self._sync_company_yaml(business)
+            return 200, {"wired": False, "settings": _record_settings(business)}
+        try:
+            status, result = client.update_settings(cleaned)
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
+        if status == 400:
+            # The worker refused the update: its field errors pass
+            # through and the record keeps the old values.
+            return 400, {**result, "wired": True, "reachable": True}
+        if status != 200:
+            return self._unreachable("workspace_api_error")
+        _mirror_settings_into_record(business, cleaned)
+        self.store.save_business(owner_id, business)
+        self._sync_company_yaml(business)
+        return 200, {
+            "wired": True,
+            "reachable": True,
+            "settings": result.get("settings", {}),
+        }
+
+    # -- billing (WP32) ---------------------------------------------
+    #
+    # Stripe billing lives in web_billing.py's BillingService over
+    # this same store. The plan the app shows is the record's
+    # ``plan`` field, and it moves only when a signature-verified
+    # webhook says so — the browser's return from Checkout is never
+    # evidence of anything.
+
+    def billing_for(self, owner_id: str) -> tuple[int, dict]:
+        """(status, payload) for GET /api/billing."""
+        return 200, self.billing.summary(self._business_or_raise(owner_id))
+
+    def start_trial_for(
+        self, owner_id: str, payload: object
+    ) -> tuple[int, dict]:
+        """(status, payload) for POST /api/billing/start-trial.
+
+        Raises BillingError on a bad plan (the handler answers 400).
+        """
+        self._business_or_raise(owner_id)
+        return self.billing.start_trial(owner_id, payload)
+
+    def portal_for(self, owner_id: str) -> tuple[int, dict]:
+        """(status, payload) for POST /api/billing/portal."""
+        self._business_or_raise(owner_id)
+        return self.billing.portal(owner_id)
+
+    def handle_billing_webhook(
+        self, raw_body: bytes, signature_header: str | None
+    ) -> tuple[int, dict]:
+        """(status, payload) for POST /api/billing/webhook (no session)."""
+        return self.billing.handle_webhook(raw_body, signature_header)
+
+
+# ---------------------------------------------------------------------------
+# The wizard's field rules (WP29)
+
+WIZARD_PLANS = ("free", "workpal", "team")
+
+# String fields the wizard may send, with their length caps. "pin" is
+# deliberately not one of them: it is handled apart and never stored.
+_WIZARD_STRING_FIELDS = {
+    "business_name": 120,
+    "business_does": 500,
+    "business_based": 120,
+    "kind_of_work": 60,
+    "email_provider": 40,
+    "email_address": 254,
+    "number_choice": 40,
+    "voice": 80,
+    "assistant_name": 80,
+    "owner_mobile": 40,
+}
+
+# The wizard keys the public state exposes (pin_hash is not a wizard
+# key at all; it lives on the record and is never returned).
+_WIZARD_PUBLIC_KEYS = (
+    "kind_of_work",
+    "jobs",
+    "business_name",
+    "business_does",
+    "business_based",
+    "email_provider",
+    "email_address",
+    "plan",
+    "number_choice",
+    "voice",
+    "assistant_name",
+    "owner_mobile",
+    "call_permission",
+)
+
+
+def _public_wizard_state(business: dict) -> dict:
+    wizard = business.get("wizard") or {}
+    return {
+        "business_id": business.get("business_id", ""),
+        "wizard": {k: wizard[k] for k in _WIZARD_PUBLIC_KEYS if k in wizard},
+        "pin_set": bool(business.get("pin_hash")),
+        "wizard_complete": bool(wizard.get("wizard_complete")),
+    }
+
+
+def _wizard_complete(wizard: dict, business: dict) -> bool:
+    """True when steps 2, 5 and 6 have all given the wizard their fields.
+
+    Step 2 is the business details (what the business does, or the
+    real name the signup carried), step 5 the plan, step 6 the mobile
+    plus the PIN (judged by its stored hash, never the raw value).
+    """
+    step2 = bool(wizard.get("business_does") or wizard.get("business_name"))
+    step5 = bool(wizard.get("plan"))
+    step6 = bool(wizard.get("owner_mobile")) and bool(business.get("pin_hash"))
+    return step2 and step5 and step6
+
+
+def _validate_wizard_payload(payload: object) -> tuple[dict, str | None]:
+    """A wizard PUT body as (cleaned fields, raw PIN or None).
+
+    Raises WizardError on the first bad field; the caller stores
+    nothing in that case. Unknown keys are ignored, so a newer wizard
+    can send fields an older server does not know yet.
+    """
+    if not isinstance(payload, dict):
+        raise WizardError("the wizard update must be a JSON object")
+    cleaned: dict = {}
+    for key, cap in _WIZARD_STRING_FIELDS.items():
+        if key not in payload or payload[key] is None:
+            continue
+        value = payload[key]
+        if not isinstance(value, str):
+            raise WizardError(f"{key} must be text")
+        value = value.strip()
+        if len(value) > cap:
+            raise WizardError(f"{key} is too long")
+        cleaned[key] = value
+    if "email_address" in cleaned and cleaned["email_address"] and "@" not in cleaned["email_address"]:
+        raise WizardError("email_address does not look like an email address")
+    if "plan" in payload and payload["plan"] is not None:
+        if payload["plan"] not in WIZARD_PLANS:
+            raise WizardError("plan must be one of: " + ", ".join(WIZARD_PLANS))
+        cleaned["plan"] = payload["plan"]
+    if "jobs" in payload and payload["jobs"] is not None:
+        jobs = payload["jobs"]
+        if not isinstance(jobs, list) or any(not isinstance(j, str) for j in jobs):
+            raise WizardError("jobs must be a list of job names")
+        cleaned["jobs"] = [j.strip() for j in jobs if j.strip()][:50]
+        if any(len(j) > 200 for j in cleaned["jobs"]):
+            raise WizardError("a job name is too long")
+    if "call_permission" in payload and payload["call_permission"] is not None:
+        if not isinstance(payload["call_permission"], bool):
+            raise WizardError("call_permission must be true or false")
+        cleaned["call_permission"] = payload["call_permission"]
+    pin: str | None = None
+    if "pin" in payload and payload["pin"] is not None:
+        candidate = payload["pin"]
+        if not isinstance(candidate, str) or not re.fullmatch(r"[0-9]{6}", candidate):
+            raise WizardError("the PIN must be exactly 6 digits")
+        pin = candidate
+    return cleaned, pin
+
+
+def _set_yaml_section_value(text: str, section: str, key: str, value: str) -> str:
+    """Set one ``key:`` under a top-level ``section:`` in YAML text.
+
+    Line-based on purpose: the file is a template full of comments and
+    sections this service does not own, so only the one value line
+    changes and everything else is preserved byte for byte. A missing
+    section or key leaves the text unchanged.
+    """
+    lines = text.split("\n")
+    in_section = False
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if line and not line[0].isspace() and stripped.endswith(":") and not stripped.startswith("#"):
+            in_section = stripped[:-1].strip() == section
+            continue
+        if in_section and re.match(rf"^\s+{re.escape(key)}\s*:", line):
+            indent = line[: len(line) - len(line.lstrip())]
+            lines[i] = f"{indent}{key}: {json.dumps(value, ensure_ascii=False)}"
+            break
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# The settings field rules (WP31)
+#
+# The same vocabulary the worker's settings routes speak: the six
+# call-rule fields plus assistant_name and voice. Validation here is
+# plan-level sanity (times are HH:MM, counts are non-negative); the
+# worker re-validates with its own resolver and its verdict is final.
+
+_SETTINGS_TIME_KEYS = ("morning_time", "quiet_start", "quiet_end")
+_SETTINGS_COUNT_KEYS = ("urgent_limit", "followup_cap")
+_SETTINGS_RULE_KEYS = _SETTINGS_TIME_KEYS + _SETTINGS_COUNT_KEYS + (
+    "followup_gap_hours",
+)
+_TIME_SHAPE = re.compile(r"^(\d{1,2}):(\d{2})$")
+
+
+def _settings_time(key: str, value: object) -> str:
+    if not isinstance(value, str):
+        raise SettingsError(f"{key} must be a time like 08:00")
+    match = _TIME_SHAPE.match(value.strip())
+    if match is None or int(match.group(1)) > 23 or int(match.group(2)) > 59:
+        raise SettingsError(f"{key} must be a time like 08:00")
+    return f"{int(match.group(1)):02d}:{int(match.group(2)):02d}"
+
+
+def _settings_count(key: str, value: object) -> int:
+    if isinstance(value, bool):
+        raise SettingsError(f"{key} must be a whole number, 0 or more")
+    if isinstance(value, int):
+        number = value
+    elif isinstance(value, float) and value.is_integer():
+        number = int(value)
+    elif isinstance(value, str) and value.strip().isdigit():
+        number = int(value.strip())
+    else:
+        raise SettingsError(f"{key} must be a whole number, 0 or more")
+    if number < 0:
+        raise SettingsError(f"{key} must be 0 or more")
+    return number
+
+
+def _settings_gap(key: str, value: object) -> int | float:
+    if isinstance(value, bool):
+        raise SettingsError(f"{key} must be a number of hours, 0 or more")
+    if isinstance(value, (int, float)):
+        number = float(value)
+    elif isinstance(value, str):
+        try:
+            number = float(value.strip())
+        except ValueError:
+            raise SettingsError(
+                f"{key} must be a number of hours, 0 or more"
+            ) from None
+    else:
+        raise SettingsError(f"{key} must be a number of hours, 0 or more")
+    if number < 0:
+        raise SettingsError(f"{key} must be 0 or more")
+    return int(number) if number.is_integer() else number
+
+
+def _validate_settings_payload(payload: object) -> dict:
+    """A settings PUT body as cleaned fields in the worker's vocabulary.
+
+    Raises SettingsError on the first bad field; the caller stores
+    nothing in that case. Unknown keys and explicit Nones are ignored,
+    so the app can send its whole panel and newer fields do not break
+    an older server.
+    """
+    if not isinstance(payload, dict):
+        raise SettingsError("the settings update must be a JSON object")
+    cleaned: dict = {}
+    for key in _SETTINGS_TIME_KEYS:
+        if key in payload and payload[key] is not None:
+            cleaned[key] = _settings_time(key, payload[key])
+    for key in _SETTINGS_COUNT_KEYS:
+        if key in payload and payload[key] is not None:
+            cleaned[key] = _settings_count(key, payload[key])
+    if "followup_gap_hours" in payload and payload["followup_gap_hours"] is not None:
+        cleaned["followup_gap_hours"] = _settings_gap(
+            "followup_gap_hours", payload["followup_gap_hours"]
+        )
+    for key, cap in (("assistant_name", 80), ("voice", 200)):
+        if key not in payload or payload[key] is None:
+            continue
+        value = payload[key]
+        if not isinstance(value, str) or not value.strip():
+            raise SettingsError(f"{key} must be text")
+        value = value.strip()
+        if len(value) > cap:
+            raise SettingsError(f"{key} is too long")
+        cleaned[key] = value
+    return cleaned
+
+
+def _record_settings(business: dict) -> dict:
+    """The settings an unmapped owner's record holds, in API shape.
+
+    Unset rule fields read as None (the record's "" / None), never as
+    invented defaults: the worker's defaults are the worker's to
+    state, and this owner has no worker yet.
+    """
+    wizard = business.get("wizard") or {}
+    return {
+        "morning_time": business.get("morning_time") or None,
+        "quiet_start": business.get("quiet_start") or None,
+        "quiet_end": business.get("quiet_end") or None,
+        "urgent_limit": business.get("urgent_limit"),
+        "followup_gap_hours": business.get("followup_gap_hours"),
+        "followup_cap": business.get("followup_cap"),
+        "assistant_name": business.get("assistant_name") or "Pal",
+        "voice": wizard.get("voice"),
+    }
+
+
+def _mirror_settings_into_record(business: dict, cleaned: dict) -> None:
+    """Store accepted settings fields on the business record.
+
+    The rule fields and the assistant name land on the record fields
+    the worker's registry shape already names; the voice joins the
+    wizard dict, where the wizard keeps it (and from where
+    ``_sync_company_yaml`` writes it on).
+    """
+    for key in _SETTINGS_RULE_KEYS:
+        if key in cleaned:
+            business[key] = cleaned[key]
+    if "assistant_name" in cleaned:
+        business["assistant_name"] = cleaned["assistant_name"]
+    if "voice" in cleaned:
+        wizard = dict(business.get("wizard") or {})
+        wizard["voice"] = cleaned["voice"]
+        business["wizard"] = wizard

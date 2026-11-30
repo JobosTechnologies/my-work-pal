@@ -79,7 +79,7 @@ _SIP_ENV = {
     "MWP_SIP_TRUNK_ADDRESS": "sip.signalwire.com",
     "MWP_SIP_USERNAME": "carrier-user",
     "MWP_SIP_PASSWORD": "carrier-pass",
-    "MWP_CALLER_ID": "+12402316158",
+    "MWP_CALLER_ID": "+15550100100",
 }
 
 
@@ -100,12 +100,12 @@ def test_outbound_full_carrier_set_provisions_with_creation():
     config = resolve_outbound_config(_SIP_ENV)
     assert config.provisioned
     assert config.needs_trunk_creation
-    assert config.caller_id == "+12402316158"
+    assert config.caller_id == "+15550100100"
     assert config.partial == ()
 
 
 def test_outbound_partial_carrier_set_is_reported_not_provisioned():
-    env = {"MWP_SIP_TRUNK_ADDRESS": "sip.signalwire.com", "MWP_CALLER_ID": "+12402316158"}
+    env = {"MWP_SIP_TRUNK_ADDRESS": "sip.signalwire.com", "MWP_CALLER_ID": "+15550100100"}
     config = resolve_outbound_config(env)
     assert not config.provisioned
     assert set(config.partial) == {"MWP_SIP_TRUNK_ADDRESS", "MWP_CALLER_ID"}
