@@ -18,7 +18,7 @@ provisioned yet; see "What remains for real telephony" below.
 | `mwp_voice/conversation.py` | The conversation engine: turn-taking state, intent, the repair set ("say that again", "the other one", "stop the task", "why did you do that?"), and the ask-again ladder when it does not understand. It can ask for a decision; it cannot approve. |
 | `mwp_voice/speech.py` | The latency dial as an interface: `mock`, `local` (faster-whisper + Kokoro), `cloud` (inside the LiveKit session). |
 | `mwp_voice/mock_provider.py` | A full call with no phone: scripted owner lines drive the real engine, gateway, and execution path; the record is transcript + events + audit. |
-| `mwp_voice/scheduler.py` | Outbound logic on the foundation's cron store: owner-set morning call time, quiet hours (held and logged, wake-up exception), the 10/30-minute retry pattern, the urgent-call daily limit, bad-time notes. Every decision is logged. It decides; it does not dial. |
+| `mwp_voice/scheduler.py` | Outbound logic on the foundation's cron store: owner-set morning call time, quiet hours (held and logged, wake-up exception), the 10/30-minute retry pattern, the urgent-call daily limit, bad-time notes, and the WP20 per-item follow-up (one spaced follow-up, cancelled if the item is handled in the app first). Every decision is logged. It decides; it does not dial. |
 | `mwp_voice/livekit_worker.py` | The LiveKit Agents worker (written against livekit-agents 1.9): session, barge-in, and speech around the same engine the mock suite proves. |
 | `mwp_voice/free_conversation.py` | Free conversation mode: a real LLM talks, with the bridge as tools. Approval still reaches the gateway only through worker code classifying the owner's transcribed words — never through a tool. |
 | `mwp_voice/pin_gate.py` | The call PIN gate (WP19): for a critical approval (foundation risk `high`), a clear yes must be followed by the owner's spoken PIN before the decision reaches the gateway. Holds only a salted hash; three failed attempts hold the item, audit-logged. |
@@ -125,6 +125,44 @@ the config tests and a real-session acceptance test in
 `tests/test_voice_livekit.py`; a live call's feel can only be judged on
 a real call.
 
+## When the owner does not pick up (WP20)
+
+A call about one waiting Review Queue item behaves the way a person
+would, and the rules are the owner's (set 2026-11-29), in
+`scheduler.py` — deterministic, no LLM anywhere near them:
+
+1. **No answer, or a mailbox:** exactly one follow-up is scheduled,
+   `followup_gap` later (default two hours). When a mailbox answers,
+   the agent leaves the short message from
+   `OutboundPlanner.voicemail_message` and ends the call.
+2. **Handled in the app means no call.** When the follow-up comes due,
+   the driver re-reads the item's state from the Review Queue and
+   passes it in; if the owner has approved, dismissed, or otherwise
+   resolved the item, the follow-up is cancelled silently and never
+   placed. A call goes out only for something still pending.
+3. **Never constant calling.** Attempts per item are capped per day
+   (default two, the first call included), and item calls count
+   against the same daily urgent-call limit as urgent calls.
+4. **Quiet hours hold.** A follow-up that would land in quiet hours is
+   deferred to the moment quiet hours end, at schedule time and again
+   if the driver reaches it late.
+
+Every step — place, hold, cancel, the voicemail outcome — is written
+to the call log with the item id, so the day's calling can be audited
+item by item. The gap and the cap are `CallSettings` fields
+(`followup_gap`, `followup_daily_cap`), beside the quiet hours and the
+urgent limit they interact with.
+
+**The voicemail limit, stated plainly.** The current LiveKit/Telnyx
+path has no answering-machine detection: nothing in the SIP layer
+says "that was a mailbox". The `voicemail` outcome is recorded when a
+call connects but no human conversation happens (the SIP participant
+joined and the owner never spoke), which is the honest signal the
+stack has today. Where even that signal is absent, a mailbox pickup
+looks exactly like a human answer, and the item simply stays in the
+queue for the next regular call. Real detection, if a carrier ever
+offers it on this path, plugs into the same outcome slot.
+
 ## Run the proof
 
 From the repo root, with the foundation venv:
@@ -134,7 +172,8 @@ PYTHONPATH=voice .venv/bin/python -m mwp_voice.demo_call
 PYTHONPATH=voice .venv/bin/python -m pytest tests/test_voice_bridge.py \
     tests/test_voice_conversation.py tests/test_voice_scheduler.py \
     tests/test_voice_speech.py tests/test_voice_livekit.py \
-    tests/test_voice_free_mode.py tests/test_voice_pin.py
+    tests/test_voice_free_mode.py tests/test_voice_pin.py \
+    tests/test_voice_followup.py
 ```
 
 `tests/test_voice_livekit.py` additionally drives the engine through a real
