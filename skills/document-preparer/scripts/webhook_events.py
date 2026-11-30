@@ -63,6 +63,10 @@ ACTION_APPROVAL_CLI = {
     # executed through this module's generic execute path.
     "sheets.append": "sheets_docs_actions.py",
     "docs.create": "sheets_docs_actions.py",
+    # WP35 queued write is prepared by slack_actions.py and executed
+    # through this module's generic execute path (with the Slack
+    # provider's client, not the workspace client).
+    "slack.post": "slack_actions.py",
 }
 
 
@@ -381,9 +385,33 @@ def cmd_execute(args: argparse.Namespace) -> int:
                 body=payload.get("body", ""),
                 parent_id=payload.get("parent_id") or None,
             )
+        # WP35 queued write — the Slack provider's guarded post. The
+        # client here is the Slack client (see the run_approved call
+        # below), never the workspace client.
+        if action_type == "slack.post":
+            if not client.configured():
+                # Refused before any provider I/O (no bot token yet):
+                # the action stays approved and retryable, unlike a
+                # post that failed after the API call (final, like
+                # mail.send — see state_db.NON_IDEMPOTENT_ACTIONS).
+                raise NotAttempted(client.status()["reason"])
+            return client.post_message(
+                channel=payload.get("channel") or action.get("target", ""),
+                text=payload.get("text", ""),
+                thread_ts=payload.get("thread_ts") or None,
+            )
         raise NotAttempted(f"Unknown action type: {action_type}")
 
-    out = run_approved(cfg, action, get_workspace_client(cfg), dispatch, accept_non_dict=True)
+    if action_type == "slack.post":
+        # Slack is its own provider (WP35): the gateway's pre-flight and
+        # capability gates must check the Slack client, not the
+        # workspace (mail/calendar/files) client.
+        from providers.slack_workspace import get_slack_client
+
+        exec_client = get_slack_client(cfg)
+    else:
+        exec_client = get_workspace_client(cfg)
+    out = run_approved(cfg, action, exec_client, dispatch, accept_non_dict=True)
     if out.stage == "claim":
         print(f"Cannot execute (state={state}). Approval may have expired.", file=sys.stderr)
         return 1

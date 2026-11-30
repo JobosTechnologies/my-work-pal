@@ -272,6 +272,13 @@ def _expected_effect(action_type: str, target: str, payload: Mapping[str, Any]) 
     if action_type == "docs.create":
         return (f"Create Google Doc {payload.get('title') or target!r} in Drive "
                 f"with the approved content ({len(str(payload.get('body') or ''))} characters).")
+    if action_type == "slack.post":
+        # The message text IS the action — show an excerpt so the
+        # approver sees what will be posted, like gmail.send's subject.
+        text = " ".join(str(payload.get("text") or "").split())
+        excerpt = text if len(text) <= 120 else text[:117].rstrip() + "…"
+        thread = " as a thread reply" if payload.get("thread_ts") else ""
+        return f"Post a Slack message to {payload.get('channel') or target}{thread}: {excerpt!r}."
     if action_type == "notion.db.upsert":
         verb = "Update" if payload.get("page_id") else "Create"
         return (f"{verb} the Notion {payload.get('domain')} row for {payload.get('record_id')} "
@@ -324,6 +331,7 @@ def _reversal_hint(action_type: str) -> str:
         "contacts.delete": "Permanent — no undo. Recreate the contact by hand from your own records.",
         "sheets.append": "Delete the appended row in the spreadsheet.",
         "docs.create": "Trash the created document in Drive.",
+        "slack.post": "No reliable reversal — the message can be deleted in Slack, but anyone who saw or was notified by it cannot be un-notified.",
         "notion.db.upsert": "Restore the prior version from the Notion page history.",
         "notion.page.create": "Delete (archive) the created Notion page.",
         "notion.page.update": "Restore the prior version from the Notion page history.",

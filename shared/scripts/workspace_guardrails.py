@@ -58,6 +58,9 @@ WRITE_ACTIONS: frozenset[str] = frozenset({
     # they are approval-gated, not destructive-gated).
     "sheets.append",
     "docs.create",
+    # WP35 write (slack provider): a channel/DM post — see
+    # DESTRUCTIVE_ACTIONS for why it gates like mail.send.
+    "slack.post",
     "mail.archive",      # m365 move -> Archive (reversible)
     "mail.unarchive",    # m365 move -> Inbox
     "mail.trash",        # m365 move -> Deleted Items (30-day recoverable)
@@ -101,6 +104,10 @@ READ_ACTIONS: frozenset[str] = frozenset({
     "contacts.search",
     "sheets.read",
     "docs.read",
+    # WP35 reads (slack provider).
+    "slack.list",
+    "slack.history",
+    "slack.search",
     # NOTE: "unknown" is intentionally NOT in READ_ACTIONS. Unknown action
     # IDs must be denied by default-deny, not allowed as reads. Event
     # classification's "unknown" category is separate from executable
@@ -111,6 +118,10 @@ READ_ACTIONS: frozenset[str] = frozenset({
 DESTRUCTIVE_ACTIONS: frozenset[str] = frozenset({
     "gmail.send",
     "mail.send",
+    # WP35: a Slack post reaches other people and cannot be reliably
+    # unsent — calibrated exactly like mail.send, so AUTO_APPROVE alone
+    # cannot run it; the approved-execute path sets the dual gate.
+    "slack.post",
     "calendar.delete",
     "drive.delete",
     "files.delete",

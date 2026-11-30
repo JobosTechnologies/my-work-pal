@@ -10,6 +10,9 @@ from __future__ import annotations
 HIGH_RISK_TYPES: set[str] = {
     "gmail.send",
     "mail.send",
+    # WP35: a Slack post reaches other people and cannot be reliably
+    # unsent — calibrated exactly like mail.send.
+    "slack.post",
     "gmail.trash",
     "drive.trash",
     "calendar.cancel",
@@ -63,6 +66,10 @@ LOW_RISK_TYPES: set[str] = {
     "files.get",
     "sheets.read",
     "docs.read",
+    # WP35 reads (never queued in practice; classified for completeness).
+    "slack.list",
+    "slack.history",
+    "slack.search",
     "pipeline.deal.add_note",
     "pipeline.deal.link_document",
     # Mirrors the operator's own records into their own Notion; Notion keeps
@@ -115,6 +122,10 @@ _ACTION_EXPLANATIONS: dict[str, str] = {
     "docs.read": "Reading a document's text changes nothing.",
     "contacts.search": "Searching contacts reads the address book without changing it.",
     "files.get": "Reading one file's metadata changes nothing.",
+    "slack.post": "Posting to Slack puts a message in front of other people and cannot be reliably unsent; deleting it later does not unnotify anyone.",
+    "slack.list": "Listing Slack channels and DMs reads membership without changing anything.",
+    "slack.history": "Reading Slack message history changes nothing.",
+    "slack.search": "Searching Slack messages changes nothing.",
 }
 
 

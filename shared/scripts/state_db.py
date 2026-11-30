@@ -58,6 +58,10 @@ NON_IDEMPOTENT_ACTIONS = frozenset({
     "gmail.send", "mail.send", "gmail.draft", "mail.draft",
     "calendar.create", "drive.upload", "files.upload", "contacts.create",
     "notion.page.create", "notion.db.add_property",
+    # WP35: a Slack post that fails after the API call may still have
+    # landed — calibrated like mail.send. Pre-I/O refusals (no token)
+    # stay retryable via mark_failed(attempted=False).
+    "slack.post",
 })
 _EXTERNAL_PREFIXES = ("gmail.", "mail.", "calendar.", "drive.", "files.", "contacts.", "notion.")
 _CREATING_VERBS = ("send", "create", "draft", "upload", "add_property")

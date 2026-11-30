@@ -92,6 +92,19 @@ connections:
     account_id: ""                        # the owner's Zoom account id
     client_id_env: "MWP_ZOOM_CLIENT_ID"
     client_secret_env: "MWP_ZOOM_CLIENT_SECRET"
+
+  # Slack (WP35) — the worker engine's own Slack provider
+  # (shared/scripts/providers/slack_workspace.py) reads the workspace
+  # through the "My Work Pal" Slack app's bot token and posts only as
+  # approved slack.post queue actions. The token is named here by
+  # environment variable ONLY, never by value; it comes from the Slack
+  # app's OAuth & Permissions page (Bot User OAuth Token, xoxb-…) and
+  # is set on the worker as SLACK_BOT_TOKEN. owner_user_id is the
+  # owner's own Slack user id (U…) — config, not a secret — and is
+  # what mention detection looks for in the daily brief.
+  slack:
+    token_env: "SLACK_BOT_TOKEN"
+    owner_user_id: ""                     # the owner's Slack user id (U…)
     mcp:
       # The instance's MCP server is how the agent layer reaches the pieces
       # an owner connected. Per-owner endpoint + token, issued by the host.

@@ -74,6 +74,11 @@ CAPABILITIES: dict[str, dict[str, bool]] = {
         "sheets.append": True,
         "docs.read": True,
         "docs.create": True,
+        # WP35 — Slack is its own provider (providers/slack_workspace.py).
+        "slack.list": False,
+        "slack.history": False,
+        "slack.search": False,
+        "slack.post": False,
     },
     # WP5 sample provider — providers.sample_google_workspace. Seeded data,
     # no credentials, no network; mirrors the google_api surface the brief
@@ -110,6 +115,11 @@ CAPABILITIES: dict[str, dict[str, bool]] = {
         "sheets.append": False,
         "docs.read": False,
         "docs.create": False,
+        # WP35 — no Slack surface on the sample provider.
+        "slack.list": False,
+        "slack.history": False,
+        "slack.search": False,
+        "slack.post": False,
     },
     # Microsoft 365 (Graph) provider — providers.m365_graph.M365GraphClient.
     # Every neutral action below is implemented over Microsoft Graph REST v1.0.
@@ -161,6 +171,11 @@ CAPABILITIES: dict[str, dict[str, bool]] = {
         "sheets.append": False,
         "docs.read": False,
         "docs.create": False,
+        # WP35 — Slack is its own provider.
+        "slack.list": False,
+        "slack.history": False,
+        "slack.search": False,
+        "slack.post": False,
     },
     # Claude-native agent provider — actions are performed by the agent/tools,
     # not by script-callable provider methods, so every script-callable action
@@ -195,6 +210,52 @@ CAPABILITIES: dict[str, dict[str, bool]] = {
         "sheets.append": False,
         "docs.read": False,
         "docs.create": False,
+        "slack.list": False,
+        "slack.history": False,
+        "slack.search": False,
+        "slack.post": False,
+    },
+    # Slack provider (WP35) — providers/slack_workspace.py. Slack is a
+    # messaging surface, not a mail/calendar/files workspace: it reads
+    # its own channels/DMs/search and has exactly one write, the queued
+    # action "slack.post". Every workspace family stays False here.
+    "slack": {
+        "mail.search": False,
+        "mail.draft": False,
+        "mail.send": False,
+        "mail.list_folders": False,
+        "mail.move": False,
+        "mail.archive": False,
+        "mail.trash": False,
+        "mail.list_tags": False,
+        "mail.tag": False,
+        "mail.create_tag": False,
+        "calendar.list": False,
+        "calendar.create": False,
+        "calendar.update": False,
+        "calendar.cancel": False,
+        "files.search": False,
+        "files.upload": False,
+        "files.download": False,
+        "files.trash": False,
+        "files.untrash": False,
+        "contacts.list": False,
+        "contacts.create": False,
+        "contacts.update": False,
+        "contacts.delete": False,
+        "files.get": False,
+        "contacts.search": False,
+        "sheets.read": False,
+        "sheets.append": False,
+        "docs.read": False,
+        "docs.create": False,
+        # WP35 — the Slack surface itself. Reads are read-shaped keys;
+        # the write is the action type itself ("slack.post"), HIGH risk
+        # and destructive-gated like mail.send.
+        "slack.list": True,      # conversations.list (channels + DMs)
+        "slack.history": True,   # conversations.history
+        "slack.search": True,    # search.messages (mentions)
+        "slack.post": True,      # chat.postMessage — queued write only
     },
 }
 
@@ -222,6 +283,18 @@ _CONTACTS_REASONS = {
              "google_api for contacts, or manage them with your own connector",
 }
 
+# WP35 — Slack is a messaging surface: it has no mail/calendar/files/
+# contacts surface (those live on google_api / m365), and no other
+# provider posts to Slack.
+_SLACK_WORKSPACE_REASON = (
+    "Slack is a messaging surface with no mail, calendar, files or contacts "
+    "surface — use provider google_api or m365 for those"
+)
+_SLACK_ONLY_REASON = (
+    "Slack reads and posts live on the slack provider "
+    "(providers/slack_workspace.py) — use provider slack for this workflow"
+)
+
 UNSUPPORTED_REASONS: dict[tuple[str, str], str] = {
     ("m365", "calendar.cancel"): "Microsoft Graph has no uncancel/restore path and the "
                                  "recreate-event workflow is not implemented, so cancel cannot "
@@ -232,6 +305,13 @@ UNSUPPORTED_REASONS: dict[tuple[str, str], str] = {
     **{(provider, f"contacts.{op}"): _CONTACTS_REASONS[provider.split(":")[0]]
        for provider in ("m365", "agent")
        for op in ("list", "create", "update", "delete")},
+    **{("slack", action): _SLACK_WORKSPACE_REASON
+       for action in ("mail.search", "mail.send", "calendar.list", "calendar.create",
+                      "files.search", "files.upload", "contacts.list", "contacts.create",
+                      "sheets.read", "sheets.append", "docs.read", "docs.create")},
+    **{(provider, action): _SLACK_ONLY_REASON
+       for provider in ("google_api", "sample_google", "m365", "agent")
+       for action in ("slack.list", "slack.history", "slack.search", "slack.post")},
 }
 
 # Provider recommendations for each action/workflow.
@@ -258,6 +338,11 @@ PROVIDER_RECOMMENDATIONS: dict[str, str] = {
     "sheets.append": "google_api",
     "docs.read": "google_api",
     "docs.create": "google_api",
+    # WP35
+    "slack.list": "slack",
+    "slack.history": "slack",
+    "slack.search": "slack",
+    "slack.post": "slack",
 }
 
 

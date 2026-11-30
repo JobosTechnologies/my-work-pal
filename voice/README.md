@@ -414,6 +414,8 @@ and Calendar — the provider client (`providers/google_workspace.py`)
 shells out to `google_api.py`, reads flow into the daily loop, and
 writes exist ONLY as queued actions through the approval gateway.
 Outlook and Slack are not here; they ride the connector-hub path later.
+(Update: WP35 later wired Slack as a direct provider instead — see
+the Slack section below. Outlook still rides the hub path.)
 
 Reads (no queue, same surfaces as the Gmail/Calendar reads):
 
@@ -526,10 +528,96 @@ partner path) or a meeting-bot service, which is a paid utility in
 the same category as the phone carrier. WP34 deliberately covers
 everything that does not need that choice: detection, prep, and
 transcript intake from where transcripts already land. Slack is the
-remaining platform on the list; it rides the connector-hub path,
-not this build.
+remaining platform on the list; it was wired as a direct provider in
+WP35 — see the Slack section below.
 
 Tests (all seams faked): `tests/test_meetings_wp34.py` (20 tests).
+
+## Slack (WP35)
+
+Slack was the remaining platform on Ibrahim's list, and it existed
+only as an Active connection in the connector hub, which the engine
+never reads. WP35 wires it the WP33 way: a direct provider in the
+foundation (`shared/scripts/providers/slack_workspace.py`), reads in
+the daily loop, and one write that exists ONLY as a queued action
+through the approval gateway. The connection is the "My Work Pal"
+Slack app (workspace "JobOS Technologies", app A0CMY2CUL6Q).
+
+**The token is a sitting step, and the code is honest without it.**
+The bot token lives in exactly one place: the environment variable
+the config names — `connections.slack.token_env`, default
+`SLACK_BOT_TOKEN` — following the WP34 Zoom seam's env-var-name-only
+pattern; config never carries a token value. To connect:
+
+1. api.slack.com → the "My Work Pal" app → OAuth & Permissions →
+   copy the Bot User OAuth Token (`xoxb-…`).
+2. Set it on the Railway worker service as `SLACK_BOT_TOKEN`
+   (console-to-Railway paste, like the other secrets).
+3. In the workspace `connections.yaml`, under `connections.slack`,
+   set `owner_user_id` to the owner's own Slack user id (`U…`) —
+   config, not a secret — so the brief knows whose mentions matter.
+
+Until step 2 lands, the provider reports "not connected" with that
+reason, the brief's Slack section shows it as unavailable, and a
+queued `slack.post` refuses before any API call and stays approved
+(retryable) — nothing fabricates Slack data or a successful post.
+
+Reads (bot-token Web API, one injectable HTTP seam; no queue):
+
+| Surface | Provider method | Slack call | Brief use |
+| --- | --- | --- | --- |
+| Health / identity | `auth_test`, `health_check` | `auth.test` | connection checks |
+| Channels | `list_channels` | `conversations.list` (member only) | digest population |
+| History | `channel_history` | `conversations.history` | DMs + digest |
+| DMs | `list_dm_channels` | `conversations.list` (`im`) | unanswered-DM detection |
+| Mentions | `mentions_of`, `search_messages` | `search.messages` | owner mentions |
+| Names | `user_name` | `users.info` | best-effort display names |
+
+The daily loop gained a `slack` source
+(`daily_briefing.collect_slack`, rendered in the text brief and the
+chief-of-staff summary next to drive/meetings). The digest decides
+what matters by order, not by volume: (1) mentions of the owner
+(owner's own posts excluded), newest first; (2) DMs to the assistant
+whose latest message is still the human's — unanswered — newest
+first; (3) a compact per-channel digest: message count over 48h plus
+the busiest thread, busiest channel first. It is counts and top
+threads, never a message dump.
+
+Scope honesty mirrors WP33: Slack answers a missing bot scope with
+`missing_scope`; the provider translates it into a
+`SCOPE_NOT_GRANTED` outcome naming the needed scope (the fix: add
+the scope in the app config and reinstall). One surface losing its
+scope degrades the digest with a note; if nothing could be read at
+all, the source is unavailable with that error — never a raw Slack
+error in the brief, never a silent empty section.
+
+The one write:
+
+| Action | Provider method | Slack call | Prepare with |
+| --- | --- | --- | --- |
+| `slack.post` | `post_message` | `chat.postMessage` | `slack_actions.py prepare-post` |
+
+`slack.post` is HIGH risk (`action_risk.py`) and destructive-gated
+(`workspace_guardrails.py`), calibrated exactly against
+`mail.send`: a channel post reaches other people and cannot be
+reliably unsent, so auto-approve alone cannot run it, and a post
+that fails after the API call is final (`state_db` treats it as
+non-idempotent — a retry is a new action and a new approval).
+Execution goes prepare → approve (`review_queue.py`) → execute
+(`webhook_events.py` → `action_execution.run_approved` → the
+@guarded provider method, with the Slack client — not the workspace
+client — behind the gateway's pre-flight and capability gates), and
+lands in the workspace audit log like every other write. The
+capability matrix carries a `slack` provider entry: the four Slack
+actions true, every mail/calendar/files/contacts action false with
+reasons pointing at google_api/m365.
+
+Live proof, once the token lands: the morning brief shows a real
+Slack section (mentions/DMs/digest from the JobOS Technologies
+workspace), and one approved `slack.post` prepared with
+`slack_actions.py prepare-post`, approved in the queue and executed,
+confirmed in `.audit/workspace.log`. Tests (all seams faked):
+`tests/test_slack_wp35.py` (18 tests).
 
 ## Run the proof
 

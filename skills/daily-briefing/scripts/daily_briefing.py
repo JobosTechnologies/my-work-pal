@@ -42,7 +42,7 @@ except Exception as exc:  # pragma: no cover
     )
     raise SystemExit(2)
 
-SOURCE_NAMES = ["gmail", "calendar", "deadlines", "pipeline", "todos", "invoices", "email_org", "drive", "meetings"]
+SOURCE_NAMES = ["gmail", "calendar", "deadlines", "pipeline", "todos", "invoices", "email_org", "drive", "meetings", "slack"]
 
 
 def today() -> str:
@@ -627,6 +627,139 @@ def _meeting_prep(client: Any, meeting: dict[str, Any], operator: str) -> dict[s
     return {"threads": threads[:6], "files": files[:6]}
 
 
+def _slack_ts(value: Any) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def collect_slack(config: Any, project_root: Path) -> list[dict[str, Any]] | dict[str, Any]:
+    """Slack digest (WP35) — read-only, via the worker's own provider.
+
+    What matters, in order: mentions of the owner, DMs to the
+    assistant still waiting for an answer, then a compact per-channel
+    digest (message counts over 48h + the busiest thread — never a
+    message dump). When Slack is not connected this returns an
+    "unavailable" envelope (never raises) whose error carries the
+    plain reason. A surface whose bot scope is missing degrades with
+    a note; if nothing could be read at all, the envelope carries the
+    SCOPE_NOT_GRANTED outcome instead of a silent empty section.
+    """
+    from providers.slack_workspace import SlackError, SlackScopeError, get_slack_client
+
+    client = get_slack_client(config)
+    if not client.configured():
+        return {"status": "unavailable", "items": [], "error": client.status()["reason"]}
+
+    owner_id = client.owner_user_id()
+    items: list[dict[str, Any]] = []
+    notes: list[str] = []
+    scope_error: str | None = None
+    read_any = False
+
+    def _note_scope(surface: str, exc: SlackScopeError) -> None:
+        nonlocal scope_error
+        scope_error = scope_error or str(exc)
+        notes.append(f"{surface} unavailable: SCOPE_NOT_GRANTED")
+
+    # 1. Mentions of the owner (search.messages).
+    if owner_id:
+        try:
+            mentions = client.mentions_of(owner_id, count=10)
+            read_any = True
+            found = [
+                {
+                    "kind": "mention",
+                    "channel": m.get("channel") or m.get("channel_id"),
+                    "channel_id": m.get("channel_id"),
+                    "user": client.user_name(str(m.get("user") or "")) or m.get("username"),
+                    "text": m.get("text"),
+                    "ts": m.get("ts"),
+                    "time": m.get("time"),
+                }
+                for m in mentions
+                if m.get("user") != owner_id  # the owner's own posts need no chase
+            ]
+            items.extend(sorted(found, key=lambda i: _slack_ts(i.get("ts")), reverse=True))
+        except SlackScopeError as exc:
+            _note_scope("mentions", exc)
+        except SlackError as exc:
+            notes.append(f"mentions unavailable: {exc}")
+
+    # 2. Unanswered DMs: the bot's DM channels whose latest message is
+    # from the human on the other side — someone wrote to the
+    # assistant and nobody has answered yet.
+    try:
+        dm_channels = client.list_dm_channels()
+        read_any = True
+        waiting: list[dict[str, Any]] = []
+        for dm in dm_channels:
+            other = str(dm.get("user") or "")
+            if not other:
+                continue
+            try:
+                history = client.channel_history(str(dm.get("id") or ""), limit=5)
+            except SlackError:
+                continue
+            if history and history[0].get("user") == other:
+                waiting.append({
+                    "kind": "dm",
+                    "channel_id": dm.get("id"),
+                    "user": client.user_name(other),
+                    "text": history[0].get("text"),
+                    "ts": history[0].get("ts"),
+                    "time": history[0].get("time"),
+                })
+        items.extend(sorted(waiting, key=lambda i: _slack_ts(i.get("ts")), reverse=True))
+    except SlackScopeError as exc:
+        _note_scope("DMs", exc)
+    except SlackError as exc:
+        notes.append(f"DMs unavailable: {exc}")
+
+    # 3. Channel digest: counts + top thread per channel the bot is in.
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=48)).timestamp()
+    try:
+        channels = client.list_channels()
+        read_any = True
+        digests: list[dict[str, Any]] = []
+        for ch in channels:
+            try:
+                history = client.channel_history(str(ch.get("id") or ""), limit=30)
+            except SlackError:
+                continue
+            recent = [m for m in history if _slack_ts(m.get("ts")) >= cutoff]
+            if not recent:
+                continue
+            threads = sorted(
+                (m for m in recent if int(m.get("reply_count") or 0) > 0),
+                key=lambda m: -int(m.get("reply_count") or 0),
+            )
+            digests.append({
+                "kind": "channel",
+                "channel": ch.get("name"),
+                "channel_id": ch.get("id"),
+                "messages": len(recent),
+                "top_thread": (
+                    {"text": threads[0].get("text"), "replies": threads[0].get("reply_count")}
+                    if threads else None
+                ),
+            })
+        items.extend(sorted(digests, key=lambda d: -int(d.get("messages") or 0)))
+    except SlackScopeError as exc:
+        _note_scope("channel digest", exc)
+    except SlackError as exc:
+        notes.append(f"channel digest unavailable: {exc}")
+
+    if not read_any:
+        return {"status": "unavailable", "items": [],
+                "error": scope_error or "; ".join(notes) or "Slack reads failed"}
+    items = items[:12]
+    if notes:
+        return {"status": "ok", "items": items, "note": "; ".join(notes)}
+    return items
+
+
 def collect_deadlines(config: Any, project_root: Path) -> list[dict[str, Any]]:
     candidates = [
         PLUGIN_ROOT / "skills" / "deadline-tracker" / "scripts" / "deadlines.py",
@@ -867,6 +1000,7 @@ def collect(config_path: str | None, workspace_input: dict[str, Any] | None = No
         "email_org": collect_email_org,
         "drive": collect_drive,
         "meetings": collect_meetings,
+        "slack": collect_slack,
     }
     if workspace_input is not None:
         # Fetch/compute split: the agent already fetched mail + calendar via its
@@ -950,6 +1084,18 @@ def render(briefing: dict[str, Any]) -> str:
     lines.append("")
     if "drive" in sources:
         lines.extend(render_source("Drive", "📁", sources["drive"], lambda i: f"{i.get('name')} ({i.get('modifiedTime') or 'date unknown'})"))
+        lines.append("")
+    if "slack" in sources:
+        def _slack_line(i: dict[str, Any]) -> str:
+            if i.get("kind") == "mention":
+                return f"{i.get('user')} mentioned you in #{i.get('channel')}: {i.get('text')}"
+            if i.get("kind") == "dm":
+                return f"DM waiting from {i.get('user')}: {i.get('text')}"
+            top = i.get("top_thread") if isinstance(i.get("top_thread"), dict) else None
+            suffix = f" — top thread ({top.get('replies')} replies): {top.get('text')}" if top else ""
+            return f"#{i.get('channel')}: {i.get('messages')} message(s) in 48h{suffix}"
+
+        lines.extend(render_source("Slack", "💬", sources["slack"], _slack_line))
         lines.append("")
     lines.extend(render_source("Pipeline", "📊", sources["pipeline"], lambda i: f"{i.get('client_name')} — {i.get('stage')} ({i.get('stale_days')} days idle)"))
     lines.append("")
