@@ -202,6 +202,87 @@ worker starts the driver from `main()` on its own thread with its
 own event loop, behind a guard that logs and swallows any start
 failure: a driver bug can never take down a live call.
 
+## The safety pack (WP22)
+
+An external review of the worker found five gaps between what the
+voice layer claimed and what the code did. WP22 closes them; each
+item below names its honest limit too.
+
+- **Real workspace on the worker.** Live calls used to run on a
+  throwaway sample workspace, so approvals and the audit log died
+  with each call. With `MWP_WORKSPACE_DIR` set, the worker builds
+  one bridge over that root (`VoiceBridge.open`: the real company
+  config, state.db and audit log under one path, the same layout
+  the local pilot uses) and reuses it for every call in the
+  process; an invalid workspace fails the worker at startup rather
+  than silently falling back to the sample. Unset, calls keep the
+  sample behaviour for demos. The Google provider code
+  (`shared/scripts/google_api.py`) is on this branch, so a
+  workspace whose config names the Google provider gets the real
+  mailbox client, exactly as the pilot does. **Limit:** the code
+  supports the stable path; the deploy must mount persistent
+  storage at `MWP_WORKSPACE_DIR` or the state still dies with the
+  container.
+- **Read-back completion gate.** A read-back used to register when
+  it was generated, so a "yes" barged in mid-read-back could
+  approve something the owner had not finished hearing. Both
+  conversation layers now track read-back pending versus delivered:
+  a yes before delivery is dropped (not executed, not consumed —
+  the item is simply re-read), and delivery is proven by the
+  assistant's own read-back turn completing uninterrupted, never
+  by anything the caller says. **Limit:** in free mode the delivery
+  check matches the spoken turn against the read-back's recipient
+  and subject; if the model's spoken summary omits them, delivery
+  never registers and approvals fail closed (the owner hears the
+  item again) rather than open.
+- **PIN hardening.** Three parts. (a) Failed-attempt counts now
+  persist with the workspace (`pin_attempts.json`, counts only —
+  never the PIN), so three failures hold the item across calls,
+  not just within one; a call that arrives to a held item will not
+  even judge a PIN for it, and the hold clears when the item
+  leaves the queue's requested state (handled in the app) or the
+  owner clears it in code. Holds are audit-logged. (b) Setting a
+  PIN now requires at least 6 digits; the CLI rejects shorter with
+  a clear message. (c) Keypad entry is real: the LiveKit stack in
+  this repo emits `sip_dtmf_received` with the pressed digit, so
+  the worker buffers `#`-terminated keypad digits while a PIN step
+  is open and judges them without the PIN ever entering the speech
+  transcript (the transcript records only "(PIN entered on the
+  keypad)"). Spoken entry remains as the fallback, and a spoken
+  PIN is still classified worker-side and never echoed.
+- **Inbound caller check.** The public inbound number used to
+  reach the assistant on the strength of a prompt line. The worker
+  now reads the SIP caller's number from the participant's
+  `sip.phoneNumber` attribute and compares it with
+  `MWP_OWNER_PHONE`; outbound calls are verified by construction.
+  An unverified caller — a stranger, or a call with no number at
+  all — gets limited mode, enforced in the conversation layers:
+  no brief, no queue, no business data, no approvals, and the
+  global intents cannot confirm queue state. The one capability
+  left is leaving a message, recorded in the workspace audit log
+  for the owner. **Limit:** caller ID can be spoofed on real
+  networks; this check stops casual impersonation, and the PIN
+  still guards critical approvals on verified calls.
+- **Calendar risk re-rate.** `calendar.create` and
+  `calendar.update` notify attendees, so they moved from medium to
+  high risk in `action_risk.py`: like other outside-facing
+  actions, they now need the PIN.
+- **Number scrub.** The owner's real mobile number was committed
+  as a test fixture and a dial example; every occurrence in the
+  working tree is replaced with a reserved-range fictional number
+  (+1 555-010-1010). **Limit:** this is a working-tree fix only —
+  git history was deliberately not rewritten, so the number still
+  exists in earlier commits.
+
+Proof: `tests/test_voice_safety.py` (27 tests) covers each fix —
+state surviving across bridges on a real workspace, a yes before
+delivery executing nothing in either conversation layer, attempts
+persisting across gate instances, the lock clearing when the queue
+state moves, keypad entry approving without a transcript trace,
+and fake participants for owner, stranger and missing-number
+calls. The full voice suite plus the Google provider tests: 196
+passed.
+
 ## Run the proof
 
 From the repo root, with the foundation venv:
@@ -212,7 +293,8 @@ PYTHONPATH=voice .venv/bin/python -m pytest tests/test_voice_bridge.py \
     tests/test_voice_conversation.py tests/test_voice_scheduler.py \
     tests/test_voice_speech.py tests/test_voice_livekit.py \
     tests/test_voice_free_mode.py tests/test_voice_pin.py \
-    tests/test_voice_followup.py tests/test_voice_driver.py
+    tests/test_voice_followup.py tests/test_voice_driver.py \
+    tests/test_voice_safety.py tests/test_google_api_cli.py
 ```
 
 `tests/test_voice_livekit.py` additionally drives the engine through a real
