@@ -13,6 +13,10 @@ HIGH_RISK_TYPES: set[str] = {
     "gmail.trash",
     "drive.trash",
     "calendar.cancel",
+    # Creating or changing an event notifies attendees, so these reach
+    # people outside the business exactly like a send does (WP22).
+    "calendar.create",
+    "calendar.update",
     "contacts.delete",
     "bookkeeper.invoice.mark_paid",
     "bookkeeper.invoice.delete",
@@ -25,8 +29,6 @@ HIGH_RISK_TYPES: set[str] = {
 }
 
 MEDIUM_RISK_TYPES: set[str] = {
-    "calendar.create",
-    "calendar.update",
     "contacts.create",
     "contacts.update",
     "drive.upload",

@@ -71,11 +71,13 @@ class TestActionRisk:
         assert get_action_risk("gmail.trash") == "high"
         assert get_action_risk("drive.trash") == "high"
         assert get_action_risk("calendar.cancel") == "high"
+        # WP22: creating or changing an event notifies attendees, so
+        # calendar writes are outside-facing and rate high too.
+        assert get_action_risk("calendar.create") == "high"
+        assert get_action_risk("calendar.update") == "high"
 
     def test_medium_risk_types(self):
         from action_risk import get_action_risk
-        assert get_action_risk("calendar.create") == "medium"
-        assert get_action_risk("calendar.update") == "medium"
         assert get_action_risk("drive.upload") == "medium"
         assert get_action_risk("gmail.archive") == "medium"
 
