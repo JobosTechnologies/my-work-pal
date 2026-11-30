@@ -489,6 +489,26 @@ a { color: inherit; }
   .right { grid-template-columns: 1fr; }
 }
 
+/* ---- 761 to 900px: the sidebar becomes an icon rail, so it stops
+     taking a third of the screen on small windows and landscape
+     phones. The words hide; the labels stay in the markup for
+     assistive tech, and every item keeps its icon. Below 760px the
+     phone layout (top bar, tab bar, menu view) takes over. ---- */
+@media (max-width: 900px) and (min-width: 761px) {
+  .shell { grid-template-columns: 76px minmax(0, 1fr); }
+  .brand { justify-content: center; padding: var(--space-5) var(--space-2) var(--space-3); }
+  .brand > span { display: none; }
+  .side-scroll { padding: 0 var(--space-1) var(--space-3); }
+  .sidebar .mwp-nav { padding: var(--space-1); }
+  .sidebar .mwp-nav__item { justify-content: center; gap: 0; padding: 0; font-size: 0; }
+  .side-label, .chat-day, .chat-item { display: none; }
+  .side-foot { padding: var(--space-3) var(--space-2) var(--space-4); }
+  .line-status { justify-content: center; font-size: 0; padding-bottom: var(--space-2); }
+  .settings-entry { justify-content: center; gap: 0; padding: var(--space-2); font-size: 0; }
+  .account { justify-content: center; padding: var(--space-2); }
+  .account .who, .account > .mwp-icon { display: none; }
+}
+
 /* ---- Below 760px: mobile app layout ---- */
 @media (max-width: 760px) {
   .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; grid-template-areas: "top" "stage" "tab"; }
@@ -499,6 +519,7 @@ a { color: inherit; }
   }
   .topbar .brand-name { font-size: 16px; }
   .topbar .avatar { width: 32px; height: 32px; margin-left: auto; }
+  .topbar-menu { display: grid; place-items: center; width: 40px; height: 40px; margin-left: calc(var(--space-2) * -1); border-radius: var(--radius-md); color: var(--ink-muted); flex: none; }
   .sidebar { display: none; }
   .main, .right { grid-area: stage; }
   .main { overflow-y: auto; }
@@ -564,6 +585,19 @@ body[data-view="settings"] .settingsview { display: block; }
 .settings-row__value { font: 600 15px/22px var(--font-sans); color: var(--ink); text-align: right; }
 .settings-foot { margin-top: var(--space-8); }
 .settings-foot .mwp-btn { min-width: 160px; }
+.settings-control {
+  flex: 0 1 240px; min-width: 0; padding: var(--space-2) var(--space-3);
+  background: var(--surface-200); border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+  color: var(--ink); font: 500 15px/22px var(--font-sans);
+}
+.settings-control:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.settings-saved { margin: var(--space-3) 0 0; min-height: 16px; font: var(--text-caption); color: var(--green-text); }
+.queue-empty {
+  margin: 0; padding: var(--space-5); text-align: center;
+  border: 1px dashed var(--border-strong); border-radius: var(--radius-lg);
+  color: var(--ink-muted); font: var(--text-body-sm);
+}
+.added-where { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; margin: var(--space-3) 0 0; font: var(--text-body-sm); color: var(--ink-muted); }
 .settings-entry {
   display: flex; align-items: center; gap: var(--space-3); width: 100%; text-align: left;
   padding: var(--space-2) var(--space-3); margin-bottom: var(--space-2); border-radius: var(--radius-md);
@@ -1571,6 +1605,20 @@ body[data-view="customize"] .customview { display: block; }
   .ds .mwp-findings { grid-template-columns: 1fr; }
 }
 
+/* Read-back and in-card editing for the ApprovalCard. The
+   read-back is the product's own rule made visible: the draft is
+   read through line by line, and only then can the owner say
+   "Yes, send it". Editing opens the draft in a text box on the
+   card; saving returns the card to Needs review. */
+.ds .mwp-readback { margin-top: var(--space-16); padding: var(--space-16); background: var(--surface-raised); border: 1px solid var(--control-border); border-radius: var(--radius-control); }
+.ds .mwp-readback__title { display: flex; align-items: center; gap: var(--space-8); margin: 0; font-size: 14px; font-weight: 600; color: var(--text); }
+.ds .mwp-readback__lines { display: flex; flex-direction: column; gap: 4px; margin-top: var(--space-12); font-size: 14px; line-height: 21px; color: var(--text); }
+.ds .mwp-readback__line { opacity: .28; transition: opacity 300ms ease; }
+.ds .mwp-readback__line.is-read { opacity: 1; }
+.ds .mwp-readback__foot { display: flex; flex-wrap: wrap; gap: var(--space-8); margin-top: var(--space-16); }
+.ds .mwp-editbox { display: block; width: 100%; margin-top: var(--space-16); padding: var(--space-12); background: var(--surface); border: 1px solid var(--control-border); border-radius: var(--radius-control); font: inherit; font-size: 14px; line-height: 21px; color: var(--text); resize: vertical; }
+.ds .mwp-editbox:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
 /* App glue for the ported components. */
 .greeting .mwp-display { font-family: var(--font-serif); font-weight: 400; }
 .queue-section { margin-top: var(--space-6); }
@@ -1592,6 +1640,7 @@ body[data-view="customize"] .customview { display: block; }
 
   <!-- Mobile top bar -->
   <header class="topbar">
+    <button class="topbar-menu" type="button" data-set-view="menu" aria-label="Open menu"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
     <span class="brand-name">My Work Pal</span>
     <span class="mwp-badge mwp-badge--sample">Sample data</span>
     <span class="avatar" aria-hidden="true">DO</span>
@@ -1610,14 +1659,10 @@ body[data-view="customize"] .customview { display: block; }
       <nav class="mwp-nav" aria-label="Main">
         <a class="mwp-nav__item" href="#" aria-current="page"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>New</a>
         <a class="mwp-nav__item" href="#jobs" data-open-jobs><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>Jobs</a>
-        <a class="mwp-nav__item" href="#routines" data-open-routines><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>Routines</a>
+        <a class="mwp-nav__item" href="#routines" data-open-routines><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>Everyday jobs</a>
         <a class="mwp-nav__item" href="#meetings" data-open-meetings><svg class="mwp-icon" viewBox="0 0 24 24"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>Meetings</a>
-        <a class="mwp-nav__item" href="#"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>Library</a>
-        <a class="mwp-nav__item" href="#"><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>Client messages<span class="mwp-badge mwp-badge--count" data-approval-count aria-label="1 waiting">1</span></a>
         <a class="mwp-nav__item" href="#apps" data-open-apps><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>Connected apps</a>
         <a class="mwp-nav__item" href="#customize" data-open-customize><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M21 4h-7"/><path d="M10 4H3"/><path d="M21 12h-9"/><path d="M8 12H3"/><path d="M21 20h-5"/><path d="M12 20H3"/><path d="M14 2v4"/><path d="M8 10v4"/><path d="M16 18v4"/></svg>Customize</a>
-        <a class="mwp-nav__item" href="#"><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>Vault</a>
-        <a class="mwp-nav__item" href="#"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Contacts</a>
       </nav>
       <div class="side-label">Chats <svg class="mwp-icon" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></div>
       <div class="chat-day">Today</div>
@@ -1626,7 +1671,7 @@ body[data-view="customize"] .customview { display: block; }
       <button class="chat-item" type="button"><span class="dot"></span>Get started</button>
     </div>
     <div class="side-foot">
-      <div class="line-status"><span class="mwp-dot"></span>Sample line · +1 609 555 0148</div>
+      <div class="line-status"><span class="mwp-dot"></span>Your WorkPal line · +1 609 555 0148 (sample number)</div>
       <button class="settings-entry" type="button" data-open-settings>
         <svg class="mwp-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         Settings
@@ -1644,9 +1689,9 @@ body[data-view="customize"] .customview { display: block; }
     <div class="homeview">
       <div class="center-wrap">
         <div class="greeting">
-          <p class="mwp-eyebrow" id="today-line">Today</p>
+          <p class="mwp-eyebrow" id="today-line">Monday</p>
           <h1 class="mwp-display"><span id="greeting-word">Good morning</span>. Point <em>WorkPal</em> at the busywork.</h1>
-          <p class="mwp-lede">Your brief is ready, and one draft is waiting for your yes.</p>
+          <p class="mwp-lede" data-waiting-lede>Your brief is ready, and one draft is waiting for your yes.</p>
         </div>
 
         <div class="thread" id="thread" aria-live="polite"></div>
@@ -1689,14 +1734,14 @@ body[data-view="customize"] .customview { display: block; }
         <div class="status-wrap">
           <div class="mwp ds">
             <div class="mwp-strip" role="status">
-              <a href="#call" data-open-call><span class="mwp-call"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg></span><span class="mwp-status mwp-status--sample">Sample line</span><strong>+1 609 555 0148</strong></a>
+              <a href="#call" data-open-call><span class="mwp-call"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg></span>Your WorkPal line <strong>+1 609 555 0148</strong> <span class="mwp-meta">(sample number)</span></a>
               <a href="#settings" data-open-settings><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>Next briefing <strong>Mon 8:00 AM EST</strong></a>
               <a href="#settings" data-open-settings><svg class="mwp-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>Quiet hours <strong>9:00 PM to 7:00 AM</strong></a>
             </div>
           </div>
         </div>
 
-        <p class="needs-line">Just one thing needs you — one draft is waiting for your yes.</p>
+        <p class="needs-line" data-waiting-line>Just one thing needs you, and one draft is waiting for your yes.</p>
 
         <section class="home-section queue-section" aria-label="Needs your approval">
           <h2 class="mwp-section-title mwp-section-title--tight">
@@ -1724,6 +1769,21 @@ Following up on our proposal and the countersigned NDA. Both are with your team,
 
 Thanks,
 Sample Co</div>
+              <div class="mwp-readback" data-readback hidden>
+                <p class="mwp-readback__title"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>WorkPal is reading this back to you</p>
+                <div class="mwp-readback__lines" data-readback-lines></div>
+                <div class="mwp-readback__foot" data-readback-foot hidden>
+                  <button class="mwp-btn mwp-btn--primary" type="button" data-readback-yes>Yes, send it</button>
+                  <button class="mwp-btn mwp-btn--secondary" type="button" data-readback-no>Not yet</button>
+                </div>
+              </div>
+              <div data-edit-area hidden>
+                <textarea class="mwp-editbox" data-edit-text rows="7" aria-label="Edit the draft"></textarea>
+                <div class="mwp-panel__foot" style="margin-top:12px">
+                  <button class="mwp-btn mwp-btn--primary" type="button" data-edit-save>Save changes</button>
+                  <button class="mwp-btn mwp-btn--secondary" type="button" data-edit-cancel>Cancel</button>
+                </div>
+              </div>
               <div class="mwp-panel__foot" data-approval-actions>
                 <button class="mwp-btn mwp-btn--primary" type="button" data-approve>Approve and send</button>
                 <button class="mwp-btn mwp-btn--secondary" type="button" data-edit-card>Edit</button>
@@ -1736,11 +1796,12 @@ Sample Co</div>
               </ol>
             </article>
           </div>
+          <p class="queue-empty" data-queue-empty hidden>Nothing is waiting. WorkPal will bring the next one here.</p>
         </section>
 
         <section class="mwp-card setup-card" id="firstrun-panel" aria-label="Finish setup">
           <h2 class="mwp-card__title">Finish setup</h2>
-          <p class="mwp-card__body">Two things turn this preview into your WorkPal: hear a brief, and approve a draft. Phone, email and calendar are already connected for the pilot business.</p>
+          <p class="mwp-card__body">Two things turn this preview into your WorkPal: hear a brief, and approve a draft. In this sample, the pilot business already has its phone, email and calendar connected, so you can see the whole morning working.</p>
           <div class="setup-list">
             <div class="setup-row" data-firstrun-step="brief">
               <span class="setup-row__icon setup-row__icon--phone"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg></span>
@@ -1791,7 +1852,7 @@ Sample Co</div>
 
           <section class="mwp-callcard" aria-label="Talk to WorkPal">
             <p class="mwp-eyebrow"><svg class="mwp-icon mwp-icon--sm" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>Talk to WorkPal</p>
-            <div><span class="mwp-callcard__live"><span class="mwp-dot"></span>Sample line. WorkPal answers.</span></div>
+            <div><span class="mwp-callcard__live"><span class="mwp-dot"></span>Your WorkPal line (sample number). WorkPal answers.</span></div>
             <button class="mwp-btn mwp-btn--pill talk-btn" id="btn-talk" type="button" data-open-call>
               <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/></svg>
               Talk to WorkPal
@@ -1823,7 +1884,7 @@ Sample Co</div>
           <details class="suggest-fold">
           <summary class="mwp-section-title mwp-section-title--tight">
             <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg>
-            Suggested for you <span class="mwp-badge">JobOS pilot</span> <span class="fold-caret" aria-hidden="true"></span>
+            Suggested for you <span class="mwp-badge">The pilot business</span> <span class="fold-caret" aria-hidden="true"></span>
           </summary>
           <p class="home-note">From WorkPal&rsquo;s first look through the pilot inbox on Nov 28 &mdash; real findings from a read-only scan. Nothing was changed, and nothing here sends on its own.</p>
           <div class="suggest-list">
@@ -1935,17 +1996,13 @@ Sample Co</div>
       <nav class="mwp-nav" aria-label="Menu">
         <a class="mwp-nav__item" href="#" aria-current="page"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>New</a>
         <a class="mwp-nav__item" href="#jobs" data-open-jobs><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>Jobs</a>
-              <a class="mwp-nav__item" href="#routines" data-open-routines><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>Routines</a>
+              <a class="mwp-nav__item" href="#routines" data-open-routines><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>Everyday jobs</a>
               <a class="mwp-nav__item" href="#meetings" data-open-meetings><svg class="mwp-icon" viewBox="0 0 24 24"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>Meetings</a>
-        <a class="mwp-nav__item" href="#"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>Library</a>
-        <a class="mwp-nav__item" href="#"><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>Client messages</a>
         <a class="mwp-nav__item" href="#apps" data-open-apps><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>Connected apps</a>
               <a class="mwp-nav__item" href="#customize" data-open-customize><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M21 4h-7"/><path d="M10 4H3"/><path d="M21 12h-9"/><path d="M8 12H3"/><path d="M21 20h-5"/><path d="M12 20H3"/><path d="M14 2v4"/><path d="M8 10v4"/><path d="M16 18v4"/></svg>Customize</a>
-        <a class="mwp-nav__item" href="#"><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>Vault</a>
-        <a class="mwp-nav__item" href="#"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Contacts</a>
               <button class="mwp-nav__item" type="button" data-open-settings><svg class="mwp-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>Settings</button>
       </nav>
-      <div class="line-status"><span class="mwp-dot"></span>Sample line · Quiet hours 9:00 PM to 7:00 AM</div>
+      <div class="line-status"><span class="mwp-dot"></span>Your WorkPal line · Quiet hours 9:00 PM to 7:00 AM</div>
       <button class="account" type="button" data-open-settings aria-label="Demo Owner, Sample Co — open settings">
         <span class="avatar" aria-hidden="true">DO</span>
         <span class="who"><b>Demo Owner</b><span>Sample Co · Owner</span></span>
@@ -2008,10 +2065,25 @@ Sample Co</div>
 
         <section class="settings-section" aria-label="Assistant">
           <h2 class="settings-h2">Assistant</h2>
-          <div class="settings-row"><span class="settings-row__label">Assistant name</span><span class="settings-row__value">WorkPal</span></div>
-          <div class="settings-row"><span class="settings-row__label">Voice</span><span class="settings-row__value">Warm female · American</span></div>
-          <div class="settings-row"><span class="settings-row__label">Morning call</span><span class="settings-row__value">8:00 AM</span></div>
+          <p class="settings-note">These are yours to change. Each one saves as you change it, in this browser.</p>
+          <div class="settings-row"><label class="settings-row__label" for="set-name">Assistant name</label><input class="settings-control" id="set-name" data-setting="name" type="text" value="WorkPal" autocomplete="off"></div>
+          <div class="settings-row"><label class="settings-row__label" for="set-voice">Voice</label><select class="settings-control" id="set-voice" data-setting="voice">
+            <option value="jacqueline" selected>Jacqueline, female, American</option>
+            <option value="alistair">Alistair, male, British</option>
+            <option value="allen">Allen, male, American</option>
+            <option value="female-nigerian">Female, Nigerian</option>
+          </select></div>
+          <div class="settings-row"><label class="settings-row__label" for="set-call-time">Morning call</label><input class="settings-control" id="set-call-time" data-setting="callTime" type="time" value="08:00"></div>
           <div class="settings-row"><span class="settings-row__label">Quiet hours</span><span class="settings-row__value">9:00 PM to 7:00 AM</span></div>
+          <div class="settings-row"><label class="settings-row__label" for="set-urgent">Urgent calls per day</label><select class="settings-control" id="set-urgent" data-setting="urgent">
+            <option value="0">0</option>
+            <option value="1">1</option>
+            <option value="2">2</option>
+            <option value="3" selected>3</option>
+            <option value="4">4</option>
+            <option value="5">5</option>
+          </select></div>
+          <p class="settings-saved" id="settings-saved" role="status"></p>
         </section>
 
         <section class="settings-section" aria-label="Business">
@@ -2110,10 +2182,10 @@ Sample Co</div>
               <span class="mwp-call-icon"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg></span>
               <h3 class="mwp-heading">Your WorkPal line</h3>
               <span class="mwp-spacer"></span>
-              <span class="mwp-status mwp-status--sample">Sample line</span>
+              <span class="mwp-status mwp-status--sample">Sample</span>
             </div>
             <p class="mwp-number">+1 609 555 0148</p>
-            <p class="mwp-meta">United States number</p>
+            <p class="mwp-meta">United States number (sample number)</p>
             <div class="mwp-panel__foot">
               <a class="mwp-btn mwp-btn--primary" href="tel:+16095550148"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>Call WorkPal</a>
               <button class="mwp-btn mwp-btn--secondary" type="button" id="btn-copy-number"><svg class="mwp-icon" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>Copy number</button>
@@ -2169,6 +2241,21 @@ Following up on our proposal and the countersigned NDA. Both are with your team,
 
 Thanks,
 Sample Co</div>
+              <div class="mwp-readback" data-readback hidden>
+                <p class="mwp-readback__title"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>WorkPal is reading this back to you</p>
+                <div class="mwp-readback__lines" data-readback-lines></div>
+                <div class="mwp-readback__foot" data-readback-foot hidden>
+                  <button class="mwp-btn mwp-btn--primary" type="button" data-readback-yes>Yes, send it</button>
+                  <button class="mwp-btn mwp-btn--secondary" type="button" data-readback-no>Not yet</button>
+                </div>
+              </div>
+              <div data-edit-area hidden>
+                <textarea class="mwp-editbox" data-edit-text rows="7" aria-label="Edit the draft"></textarea>
+                <div class="mwp-panel__foot" style="margin-top:12px">
+                  <button class="mwp-btn mwp-btn--primary" type="button" data-edit-save>Save changes</button>
+                  <button class="mwp-btn mwp-btn--secondary" type="button" data-edit-cancel>Cancel</button>
+                </div>
+              </div>
               <div class="mwp-panel__foot" data-approval-actions>
                 <button class="mwp-btn mwp-btn--primary" type="button" data-approve>Approve and send</button>
                 <button class="mwp-btn mwp-btn--secondary" type="button" data-edit-card>Edit</button>
@@ -2181,6 +2268,7 @@ Sample Co</div>
               </ol>
             </article>
           </div>
+          <p class="queue-empty" data-queue-empty hidden>Nothing is waiting. WorkPal will bring the next one here.</p>
           <div class="mwp ds">
             <article class="mwp-panel" aria-label="Failed send: invoice follow-up to Dana at Oak and Ivy">
               <div class="mwp-panel__head">
@@ -2403,7 +2491,7 @@ Sample Co</div>
               <div class="mwp-panel__head">
                 <h3 class="mwp-heading">First inbox scan</h3>
                 <span class="mwp-spacer"></span>
-                <span class="mwp-meta">Scanned Nov 28, the JobOS pilot inbox</span>
+                <span class="mwp-meta">Scanned Nov 28, the pilot inbox</span>
                 <span class="mwp-status mwp-status--sample">Sample data</span>
               </div>
               <div class="mwp-findings">
@@ -2517,7 +2605,7 @@ Sample Co</div>
             <svg class="mwp-icon" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
             Back
           </button>
-          <span class="mwp-badge">JobOS pilot</span>
+          <span class="mwp-badge">The pilot business</span>
         </div>
         <h1 class="apps-title">Connected apps</h1>
         <p class="apps-lede">Connect the apps WorkPal uses to help run your business.</p>
@@ -2561,7 +2649,7 @@ Sample Co</div>
               </div>
               <span class="app-card__use">WorkPal answers this number: <span class="apps-phone-num">+1 609 555 0148</span>. Call it any time for the brief, your jobs, and the one thing that needs you.</span>
               <div class="app-card__foot">
-                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Sample line &middot; answers as WorkPal</span>
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Sample number &middot; answers as WorkPal</span>
               </div>
             </article>
             <article class="app-card app-card--connected" data-app-tile data-app-key="gmail" data-name="gmail email mail google inbox" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Gmail details" data-app-connected="Connected">
@@ -3162,7 +3250,7 @@ Sample Co</div>
               </div>
               <span class="app-card__use">Call your number any time and WorkPal answers: your brief, your jobs, and the one thing that needs you.</span>
               <div class="app-card__foot">
-                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Sample line &middot; answers as WorkPal</span>
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Sample number &middot; answers as WorkPal</span>
               </div>
             </article>
             <article class="app-card channel-card" data-app-tile data-channel-key="sms" data-name="sms text messages number">
@@ -3200,7 +3288,7 @@ Sample Co</div>
                   <span class="app-card__name">Slack</span>
                   <span class="app-card__sub">Channels and direct messages</span>
                 </div>
-                <span class="app-status app-status--designed"><span class="app-status__dot"></span>Designed</span>
+                <span class="app-status app-status--designed"><span class="app-status__dot"></span>In the works</span>
               </div>
               <span class="app-card__use">Mention @WorkPal in a channel or DM and it answers in the thread, from your inbox, calendar and files.</span>
               <div class="app-card__foot">
@@ -3228,11 +3316,11 @@ Sample Co</div>
                   <span class="app-card__name">iMessage</span>
                   <span class="app-card__sub">Apple business messaging only</span>
                 </div>
-                <span class="app-status app-status--roadmap"><span class="app-status__dot"></span>Roadmap</span>
+                <span class="app-status app-status--roadmap"><span class="app-status__dot"></span>Planned</span>
               </div>
               <span class="app-card__use">iMessage only works through Apple&rsquo;s business messaging program, with an approved provider. It is not connectable yet.</span>
               <div class="app-card__foot">
-                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>On the roadmap &middot; nothing to connect yet</span>
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Planned &middot; nothing to connect yet</span>
               </div>
             </article>
           </div>
@@ -3278,15 +3366,15 @@ Sample Co</div>
           </button>
           <span class="mwp-badge mwp-badge--sample">Sample data</span>
         </div>
-        <h1 class="sub-title">Routines</h1>
+        <h1 class="sub-title">Everyday jobs</h1>
         <p class="sub-lede">The built-in jobs. Switch one off and WorkPal stops running it. Switch it back on any time.</p>
 
         <p class="mwp-assurance routine-note">
           <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg>
-          Routines run inside your business. Anything that would leave it &mdash; an email, a chase, a post &mdash; is drafted and waits for your yes. A routine never sends on its own.
+          These jobs run inside your business. Anything that would leave it, an email, a chase, a post, is drafted and waits for your yes. A job never sends on its own.
         </p>
 
-        <section class="sub-section" aria-label="Your routines">
+        <section class="sub-section" aria-label="Your everyday jobs">
           <div class="routine-list">
             <div class="routine-row">
               <span class="routine-row__icon routine-row__icon--phone"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg></span>
@@ -3369,7 +3457,7 @@ Sample Co</div>
             <svg class="mwp-icon" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
             Back
           </button>
-          <span class="mwp-badge">JobOS pilot</span>
+          <span class="mwp-badge">The pilot business</span>
         </div>
         <h1 class="sub-title">Meetings</h1>
         <p class="sub-lede">WorkPal can sit in on your calls and take the notes, so you can stay in the conversation.</p>
@@ -3398,7 +3486,7 @@ Sample Co</div>
                 <span class="app-row__name">Zoom</span>
                 <span class="app-row__desc">WorkPal joins from the meeting link on your calendar.</span>
               </div>
-              <span class="app-status app-status--off"><span class="app-status__dot"></span>Designed</span>
+              <span class="app-status app-status--off"><span class="app-status__dot"></span>In the works</span>
             </article>
             <article class="app-row">
               <span class="app-row__icon"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="3.5" width="17" height="17" rx="4" fill="#5059C9"/><circle cx="17.6" cy="7.4" r="2.7" fill="#7B83EB"/><path fill="#fff" d="M6.8 8h9v2.6h-3.1v7h-2.6v-7H6.8z"/></svg></span>
@@ -3406,7 +3494,7 @@ Sample Co</div>
                 <span class="app-row__name">Microsoft Teams</span>
                 <span class="app-row__desc">WorkPal joins from the meeting link on your calendar.</span>
               </div>
-              <span class="app-status app-status--off"><span class="app-status__dot"></span>Designed</span>
+              <span class="app-status app-status--off"><span class="app-status__dot"></span>In the works</span>
             </article>
             <article class="app-row">
               <span class="app-row__icon"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="2.5" width="19" height="19" rx="4.5" fill="#00832D"/><rect x="6" y="8.2" width="8.6" height="7.6" rx="1.8" fill="#fff"/><path fill="#fff" d="M15.8 10.8l3.7-2.2v6.8l-3.7-2.2z"/></svg></span>
@@ -3414,10 +3502,10 @@ Sample Co</div>
                 <span class="app-row__name">Google Meet</span>
                 <span class="app-row__desc">WorkPal joins from the meeting link on your calendar.</span>
               </div>
-              <span class="app-status app-status--off"><span class="app-status__dot"></span>Designed</span>
+              <span class="app-status app-status--off"><span class="app-status__dot"></span>In the works</span>
             </article>
           </div>
-          <p class="home-note">Meeting joining is designed and specced; the bot wiring lands in phases. Nothing on this page is live yet, and the switch above stays the gate: off means WorkPal never joins.</p>
+          <p class="home-note">Meeting joining is in the works, and it arrives in stages. Nothing on this page is live yet, and the switch above stays the gate: off means WorkPal never joins.</p>
         </section>
 
         <section class="sub-section" aria-label="Upcoming meetings">
@@ -3494,7 +3582,7 @@ Sample Co</div>
             <svg class="mwp-icon" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
             Back
           </button>
-          <span class="mwp-badge">JobOS pilot</span>
+          <span class="mwp-badge">The pilot business</span>
         </div>
         <h1 class="sub-title">Customize</h1>
         <p class="sub-lede">What WorkPal knows how to do, and what it remembers about your business.</p>
@@ -3659,6 +3747,21 @@ Following up on our proposal and the countersigned NDA. Both are with your team,
 
 Thanks,
 Sample Co</div>
+          <div class="mwp-readback" data-readback hidden>
+            <p class="mwp-readback__title"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>WorkPal is reading this back to you</p>
+            <div class="mwp-readback__lines" data-readback-lines></div>
+            <div class="mwp-readback__foot" data-readback-foot hidden>
+              <button class="mwp-btn mwp-btn--primary" type="button" data-readback-yes>Yes, send it</button>
+              <button class="mwp-btn mwp-btn--secondary" type="button" data-readback-no>Not yet</button>
+            </div>
+          </div>
+          <div data-edit-area hidden>
+            <textarea class="mwp-editbox" data-edit-text rows="7" aria-label="Edit the draft"></textarea>
+            <div class="mwp-panel__foot" style="margin-top:12px">
+              <button class="mwp-btn mwp-btn--primary" type="button" data-edit-save>Save changes</button>
+              <button class="mwp-btn mwp-btn--secondary" type="button" data-edit-cancel>Cancel</button>
+            </div>
+          </div>
           <div class="mwp-panel__foot" data-approval-actions>
             <button class="mwp-btn mwp-btn--primary" type="button" data-approve>Approve and send</button>
             <button class="mwp-btn mwp-btn--secondary" type="button" data-edit-card>Edit</button>
@@ -3671,6 +3774,7 @@ Sample Co</div>
           </ol>
         </article>
       </div>
+      <p class="queue-empty" data-queue-empty hidden>Nothing is waiting. WorkPal will bring the next one here.</p>
       <div class="mwp-trust" aria-label="How approval works">
         <p><span class="step">1</span>WorkPal drafts it</p>
         <p><span class="step">2</span>You approve it</p>
@@ -3795,22 +3899,16 @@ Sample Co</div>
 </div>
 
 <script>
-  // Today's date in the greeting eyebrow: FRIDAY, NOVEMBER 28
-  // Greeting word follows the viewer's local hour; the static HTML
-  // text ("Good morning") stays as the no-script fallback.
+  // The preview tells one story: a Monday morning, with the brief
+  // ready and the next briefing on Monday at 8:00 AM. The greeting
+  // matches the story, not the viewer's clock, so a first visit is
+  // never met by "Good night" sitting next to a Monday brief. The
+  // static HTML text ("Good morning") is the no-script fallback.
   (function(){
     var el = document.getElementById('today-line');
-    var d = new Date();
-    var wd = d.toLocaleDateString(undefined, { weekday: 'long' });
-    var md = d.toLocaleDateString(undefined, { month: 'long', day: 'numeric' });
-    el.textContent = wd + ', ' + md;
-    var h = d.getHours();
-    var g = (h >= 5 && h < 12) ? 'Good morning'
-          : (h >= 12 && h < 17) ? 'Good afternoon'
-          : (h >= 17 && h < 22) ? 'Good evening'
-          : 'Good night';
+    if (el) el.textContent = 'Monday';
     var gw = document.getElementById('greeting-word');
-    if (gw) gw.textContent = g;
+    if (gw) gw.textContent = 'Good morning';
   })();
 
   // Mobile view switching (bottom tab bar)
@@ -3845,9 +3943,13 @@ Sample Co</div>
   // Approval queue: one queue with one name, "Needs your approval".
   // The same item is rendered as the package ApprovalCard in three
   // places (home, the right rail and Jobs), and a decision anywhere
-  // settles it everywhere. The send sequence follows the component
-  // rules: approval starts a ten second undo hold, then Sending, then
-  // Sent. In this preview the provider step is simulated and labelled,
+  // settles it everywhere. The flow follows the rule the card itself
+  // states: WorkPal reads the draft back first, line by line, and
+  // only the owner's "Yes, send it" after the read-back starts the
+  // send sequence (a ten second undo hold, then Sending, then
+  // Sent). When the send completes, the queue empties everywhere:
+  // the counts settle to zero and each queue shows its empty state.
+  // In this preview the provider step is simulated and labelled,
   // so nothing actually sends.
   (function(){
     var cards = Array.prototype.slice.call(document.querySelectorAll('[data-approval-card]'));
@@ -3855,12 +3957,22 @@ Sample Co</div>
     var toast = document.getElementById('send-toast');
     var toastTimer = document.getElementById('send-toast-timer');
     var undoBtn = document.getElementById('send-undo');
+    var lede = document.querySelector('[data-waiting-lede]');
+    var needsLine = document.querySelector('[data-waiting-line]');
+    var emptyEls = Array.prototype.slice.call(document.querySelectorAll('[data-queue-empty]'));
     var state = 'needs-review';
     var noteText = '';
     var trail = [{ t: '7:12 AM', text: 'drafted by WorkPal from the Quote follow-ups job' }];
     var timers = [];
+    var draftText = '';
+    var firstDraft = cards[0].querySelector('.mwp-draft');
+    if (firstDraft) draftText = firstDraft.textContent.replace(/^\s+|\s+$/g, '');
+    var readLines = [];
+    var readShown = 0;
+    var editingCard = null;
     var CHIP = {
       'needs-review': ['mwp-status mwp-status--attention', 'Needs review'],
+      'readback': ['mwp-status mwp-status--progress', 'Reading back'],
       'approved': ['mwp-status', 'Approved'],
       'sending': ['mwp-status mwp-status--progress', 'Sending'],
       'sent': ['mwp-status mwp-status--positive', 'Sent'],
@@ -3876,11 +3988,13 @@ Sample Co</div>
     }
     function render(){
       var chip = CHIP[state];
+      var sent = (state === 'sent');
       cards.forEach(function(card){
         var c = card.querySelector('[data-queue-status]');
         if (c){ c.className = chip[0]; c.textContent = chip[1]; }
+        card.style.display = sent ? 'none' : '';
         var actions = card.querySelector('[data-approval-actions]');
-        if (actions) actions.style.display = (state === 'needs-review') ? '' : 'none';
+        if (actions) actions.style.display = (state === 'needs-review' || state === 'held') ? '' : 'none';
         var note = card.querySelector('[data-decision-note]');
         if (note){
           note.textContent = noteText;
@@ -3892,20 +4006,92 @@ Sample Co</div>
             return '<li>' + h.t + ', ' + h.text + '</li>';
           }).join('');
         }
+        var draft = card.querySelector('.mwp-draft');
+        if (draft && card !== editingCard) draft.textContent = draftText;
+        var rb = card.querySelector('[data-readback]');
+        if (rb){
+          rb.hidden = (state !== 'readback');
+          if (state === 'readback'){
+            var box = rb.querySelector('[data-readback-lines]');
+            if (box){
+              box.innerHTML = '';
+              readLines.forEach(function(line, i){
+                var s = document.createElement('span');
+                s.className = 'mwp-readback__line' + (i < readShown ? ' is-read' : '');
+                s.textContent = line;
+                box.appendChild(s);
+              });
+            }
+            var foot = rb.querySelector('[data-readback-foot]');
+            if (foot) foot.hidden = !(readShown >= readLines.length);
+          }
+        }
       });
-      var waiting = (state === 'needs-review');
+      var waiting = (state === 'needs-review' || state === 'readback');
       document.querySelectorAll('[data-approval-count]').forEach(function(el){
+        el.textContent = waiting ? '1' : '0';
+        el.setAttribute('aria-label', waiting ? '1 waiting' : '0 waiting');
         el.style.display = waiting ? '' : 'none';
       });
       var badge = document.getElementById('tab-badge');
-      if (badge) badge.classList.toggle('off', !waiting);
+      if (badge){
+        badge.textContent = waiting ? '1' : '0';
+        badge.classList.toggle('off', !waiting);
+      }
       if (toast) toast.hidden = (state !== 'approved');
+      emptyEls.forEach(function(el){ el.hidden = !sent; });
+      if (lede) lede.textContent = sent
+        ? 'Your brief is ready. Nothing is waiting on you.'
+        : 'Your brief is ready, and one draft is waiting for your yes.';
+      if (needsLine) needsLine.textContent = sent
+        ? 'Nothing needs you right now.'
+        : 'Just one thing needs you, and one draft is waiting for your yes.';
     }
-    function approve(){
+    function buildReadLines(){
+      var lines = [];
+      var dd = cards[0].querySelectorAll('.mwp-envelope dd');
+      if (dd.length > 2){
+        lines.push('To: ' + dd[0].textContent.replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, ''));
+        lines.push('Subject: ' + dd[2].textContent.replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, ''));
+      }
+      draftText.split('\n').forEach(function(line){
+        var t = line.replace(/^\s+|\s+$/g, '');
+        if (t) lines.push(t);
+      });
+      return lines;
+    }
+    function startReadback(){
       if (state !== 'needs-review' && state !== 'held') return;
       clearTimers();
+      closeEditor();
+      readLines = buildReadLines();
+      readShown = 0;
+      state = 'readback';
+      noteText = 'WorkPal is reading the draft back to you. Nothing sends until you say yes.';
+      render();
+      var iv = setInterval(function(){
+        readShown++;
+        if (readShown >= readLines.length){
+          clearInterval(iv);
+          trail.push({ t: now(), text: 'read back to you by WorkPal' });
+        }
+        render();
+      }, 650);
+      timers.push(iv);
+    }
+    function cancelReadback(){
+      if (state !== 'readback') return;
+      clearTimers();
+      state = 'needs-review';
+      trail.push({ t: now(), text: 'read-back stopped by you, nothing sent' });
+      noteText = 'Not sent. The draft is back in your queue, waiting for your yes.';
+      render();
+    }
+    function confirmSend(){
+      if (state !== 'readback' || readShown < readLines.length) return;
+      clearTimers();
       state = 'approved';
-      trail.push({ t: now(), text: 'approved by you' });
+      trail.push({ t: now(), text: 'approved by you after the read-back' });
       noteText = 'Approved. Sending in 10 seconds. Tap Undo in the bar at the bottom to stop it.';
       document.dispatchEvent(new CustomEvent('mwp:draft-approved'));
       render();
@@ -3947,43 +4133,165 @@ Sample Co</div>
       noteText = 'On hold. The draft stays in your queue, and nothing sends.';
       render();
     }
+    // Editing: the draft opens in a text box on the card. Saving
+    // puts the owner's words into every rendering of the card and
+    // returns it to Needs review, per the component rules.
+    function closeEditor(){
+      if (!editingCard) return;
+      var area = editingCard.querySelector('[data-edit-area]');
+      var draft = editingCard.querySelector('.mwp-draft');
+      if (area) area.hidden = true;
+      if (draft) draft.style.display = '';
+      editingCard = null;
+    }
+    function openEditor(card){
+      if (state !== 'needs-review' && state !== 'held') return;
+      closeEditor();
+      editingCard = card;
+      var area = card.querySelector('[data-edit-area]');
+      var ta = card.querySelector('[data-edit-text]');
+      var draft = card.querySelector('.mwp-draft');
+      if (ta) ta.value = draftText;
+      if (area) area.hidden = false;
+      if (draft) draft.style.display = 'none';
+      var actions = card.querySelector('[data-approval-actions]');
+      if (actions) actions.style.display = 'none';
+      if (ta) ta.focus();
+    }
+    function saveEditor(){
+      if (!editingCard) return;
+      var ta = editingCard.querySelector('[data-edit-text]');
+      var value = ta ? ta.value.replace(/^\s+|\s+$/g, '') : '';
+      if (value) draftText = value;
+      closeEditor();
+      state = 'needs-review';
+      trail.push({ t: now(), text: 'edited by you' });
+      noteText = 'Saved. Your words are in the draft, and it is back to Needs review.';
+      render();
+    }
     cards.forEach(function(card){
       var a = card.querySelector('[data-approve]');
       var h = card.querySelector('[data-hold]');
       var e = card.querySelector('[data-edit-card]');
-      if (a) a.addEventListener('click', approve);
+      var yes = card.querySelector('[data-readback-yes]');
+      var no = card.querySelector('[data-readback-no]');
+      var save = card.querySelector('[data-edit-save]');
+      var cancel = card.querySelector('[data-edit-cancel]');
+      if (a) a.addEventListener('click', startReadback);
       if (h) h.addEventListener('click', hold);
-      if (e) e.addEventListener('click', function(){
-        var note = card.querySelector('[data-decision-note]');
-        if (note){
-          note.textContent = 'This preview keeps drafts read-only. In the live product, editing returns the draft to Needs review.';
-          note.classList.add('on');
-        }
-      });
+      if (e) e.addEventListener('click', function(){ openEditor(card); });
+      if (yes) yes.addEventListener('click', confirmSend);
+      if (no) no.addEventListener('click', cancelReadback);
+      if (save) save.addEventListener('click', saveEditor);
+      if (cancel) cancel.addEventListener('click', function(){ closeEditor(); render(); });
     });
     if (undoBtn) undoBtn.addEventListener('click', undo);
     render();
   })();
 
-  // Suggested jobs, per the JobCard spec: Add job swaps for an "Added"
-  // badge for three seconds, then the card leaves the suggestions.
+  // Suggested jobs, per the JobCard spec: Add job confirms on the
+  // card, says where the job went, and the job itself lands in the
+  // Jobs list in the Jobs view, where the owner can open it.
+  function wireJobRow(row){
+    var head = row.querySelector('[data-job-toggle]');
+    if (head) head.addEventListener('click', function(){
+      var detail = row.querySelector('.job-detail');
+      var open = head.getAttribute('aria-expanded') === 'true';
+      head.setAttribute('aria-expanded', open ? 'false' : 'true');
+      if (detail) detail.hidden = open;
+    });
+    var btn = row.querySelector('[data-pause-job]');
+    if (btn) btn.addEventListener('click', function(){
+      var status = row.querySelector('[data-job-status]');
+      var statusText = status ? status.querySelector('[data-job-status-text]') : null;
+      var note = row.querySelector('.job-pause-note');
+      if (!status || !statusText) return;
+      if (btn.dataset.paused === 'true'){
+        btn.dataset.paused = 'false';
+        btn.textContent = 'Pause this job';
+        status.className = 'job-status ' + btn.dataset.statusClass;
+        statusText.textContent = btn.dataset.statusText;
+        if (note) note.textContent = '';
+      } else {
+        btn.dataset.paused = 'true';
+        btn.dataset.statusClass = status.className.replace('job-status ', '');
+        btn.dataset.statusText = statusText.textContent;
+        btn.textContent = 'Resume job';
+        status.className = 'job-status job-status--paused';
+        statusText.textContent = 'Paused';
+        if (note) note.textContent = 'Paused. WorkPal will not run this job until you resume it. (Demo screen only.)';
+      }
+    });
+  }
+  function addJobToList(name){
+    var list = document.querySelector('.jobsview .job-list');
+    if (!list) return false;
+    var exists = false;
+    list.querySelectorAll('.job-row__name').forEach(function(n){
+      if (n.textContent.replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '') === name) exists = true;
+    });
+    if (exists) return true;
+    var row = document.createElement('article');
+    row.className = 'job-row';
+    row.setAttribute('data-job-row', '');
+    row.innerHTML =
+      '<button class="job-row__head" type="button" data-job-toggle aria-expanded="false">' +
+        '<span class="job-row__main">' +
+          '<span class="job-row__name"></span>' +
+          '<span class="job-row__roi">Added from Suggested for you. WorkPal starts it with tomorrow&rsquo;s brief.</span>' +
+        '</span>' +
+        '<span class="job-status job-status--done" data-job-status><span class="job-status__dot"></span><span data-job-status-text>Set up</span></span>' +
+        '<svg class="mwp-icon job-row__chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>' +
+      '</button>' +
+      '<div class="job-detail" hidden><div class="job-detail__inner">' +
+        '<p class="job-detail__row"><span class="job-detail__label">Last run</span><span>Not run yet. You added it just now. <span class="mwp-badge">In the works</span></span></p>' +
+        '<p class="job-detail__row"><span class="job-detail__label">Next</span><span>WorkPal starts with tomorrow&rsquo;s brief, and anything it drafts waits for your yes.</span></p>' +
+        '<div class="job-detail__foot"><button class="mwp-btn mwp-btn--secondary mwp-btn--sm" type="button" data-pause-job>Pause this job</button><span class="job-pause-note" role="status"></span></div>' +
+      '</div></div>';
+    row.querySelector('.job-row__name').textContent = name;
+    list.appendChild(row);
+    wireJobRow(row);
+    return false;
+  }
   document.querySelectorAll('[data-add]').forEach(function(btn){
     btn.addEventListener('click', function(){
       var card = btn.closest('[data-job-card]');
+      var nameEl = card ? card.querySelector('.mwp-card__title') : null;
+      var name = nameEl ? nameEl.textContent.replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '') : 'New job';
       var badge = document.createElement('span');
       badge.className = 'mwp-badge added-badge';
       badge.textContent = 'Added';
       btn.replaceWith(badge);
-      setTimeout(function(){ if (card) card.remove(); }, 3000);
+      var already = addJobToList(name);
+      if (card){
+        var line = document.createElement('p');
+        line.className = 'added-where';
+        line.setAttribute('role', 'status');
+        var msg = document.createElement('span');
+        msg.textContent = already ? 'Already in your Jobs list.' : 'Added to your Jobs list.';
+        var go = document.createElement('button');
+        go.className = 'mwp-btn mwp-btn--ghost mwp-btn--sm';
+        go.setAttribute('type', 'button');
+        go.textContent = 'See it in Jobs';
+        go.addEventListener('click', function(){
+          document.body.dataset.view = 'jobs';
+          try { history.replaceState(null, '', '#jobs'); } catch (e) {}
+          window.scrollTo(0, 0);
+        });
+        line.appendChild(msg);
+        line.appendChild(go);
+        card.appendChild(line);
+      }
     });
   });
 
-  // Quick-action chips fill the composer
+  // Quick-action chips: tapping one asks WorkPal the question on
+  // the chip, and WorkPal answers in the thread (see the composer).
   var ask = document.getElementById('ask');
   document.querySelectorAll('[data-fill]').forEach(function(chip){
     chip.addEventListener('click', function(){
       ask.value = chip.dataset.fill;
-      ask.focus();
+      document.getElementById('composer').requestSubmit();
     });
   });
 
@@ -3995,7 +4303,23 @@ Sample Co</div>
     if (on) ask.focus();
   });
 
-  // Composer: demo send — echoes the message and a WorkPal reply, sends nothing anywhere
+  // Composer: the owner sends a message, and WorkPal answers in
+  // the thread with a short reply drawn from the pilot story: what
+  // it heard, what it will do, and where the owner's yes fits.
+  // Sample replies on a sample screen; nothing is sent anywhere.
+  function replyFor(text){
+    var t = text.toLowerCase();
+    if (/\bplan\b/.test(t) || t.indexOf('my day') >= 0 || t.indexOf('today') >= 0){
+      return 'Here is your day. The Acme Corp sync is at 10:00 with John Tan, and Beta scoping is at 1:30. The Gamma Inc kickoff is tomorrow at 9:00, and its brief is ready. One thing needs you: the follow-up draft to John Tan, waiting in your approval queue.';
+    }
+    if (t.indexOf('follow-up') >= 0 || t.indexOf('follow up') >= 0 || t.indexOf('draft') >= 0 || t.indexOf('john') >= 0){
+      return 'Done. The follow-up to John Tan at Acme Corp, about the proposal and the NDA, is drafted and sitting in your approval queue. WorkPal will read it back to you there, and nothing goes out until you say yes.';
+    }
+    if (t.indexOf('inbox') >= 0 || t.indexOf('mail') >= 0 || t.indexOf('urgent') >= 0){
+      return 'I looked through your inbox. Nothing urgent is hiding there. Two people are waiting on a reply, Marta at Brightline Studio and Tom at Fieldstone, and I can draft both replies for your yes.';
+    }
+    return 'On it. WorkPal will take care of that, and anything that needs your yes will land in your approval queue first. Nothing leaves your business without it. (Sample reply: this preview is not wired to the live system yet.)';
+  }
   document.getElementById('composer').addEventListener('submit', function(e){
     e.preventDefault();
     var text = ask.value.trim();
@@ -4014,13 +4338,12 @@ Sample Co</div>
       from.className = 'from';
       from.textContent = 'WorkPal';
       pal.appendChild(from);
-      pal.appendChild(document.createTextNode(
-        'On it. WorkPal will draft that and put it in your approval queue — nothing goes out without your yes. (Demo reply: this screen is not wired to the live system yet.)'
-      ));
+      pal.appendChild(document.createTextNode(replyFor(text)));
       thread.appendChild(pal);
       pal.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }, 550);
   });
+
   ask.addEventListener('keydown', function(e){
     if (e.key === 'Enter' && !e.shiftKey){
       e.preventDefault();
@@ -4955,5 +5278,45 @@ Sample Co</div>
     });
   })();
 </script>
+<script>
+  // Settings: the owner's own choices in the Assistant section.
+  // Each control saves as it changes, to this browser only
+  // (localStorage, the same pattern as the first-run panel), and
+  // the Saved line confirms it. In the live product these are the
+  // values WorkPal acts on: the name it answers to, the voice it
+  // speaks in, when the morning call lands, and how many urgent
+  // calls a day it may make.
+  (function(){
+    var KEY = 'mwp-settings-v1';
+    var saved = {};
+    try { saved = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch (e) { saved = {}; }
+    var note = document.getElementById('settings-saved');
+    document.querySelectorAll('[data-setting]').forEach(function(f){
+      var key = f.getAttribute('data-setting');
+      if (saved[key] !== undefined && saved[key] !== null) f.value = saved[key];
+      function store(){
+        saved[key] = f.value;
+        try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch (e) {}
+        if (note) note.textContent = 'Saved.';
+      }
+      f.addEventListener('input', store);
+      f.addEventListener('change', store);
+    });
+  })();
+</script>
+<script>
+  // The phone top bar's menu button opens the same menu view as
+  // the tab bar's Menu tab; keep the tab highlight in step.
+  (function(){
+    var btn = document.querySelector('.topbar-menu');
+    if (!btn) return;
+    btn.addEventListener('click', function(){
+      document.querySelectorAll('.tab[data-set-view]').forEach(function(t){
+        t.classList.toggle('active', t.dataset.setView === 'menu');
+      });
+    });
+  })();
+</script>
 </body>
+
 </html>
