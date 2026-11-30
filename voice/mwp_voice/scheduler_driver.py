@@ -1,0 +1,473 @@
+#!/usr/bin/env python3
+"""The scheduler driver: the planner decides, this module dials (WP21).
+
+scheduler.py's OutboundPlanner has always returned decisions — place,
+hold, stop — and never dialled; dial.py's trigger was a person at a
+shell. This driver is the missing consumer: on a tick it asks the
+planner what is due, turns each "place" into one call through
+livekit_worker's async dial path, and records the outcome back through
+the planner, so retries, follow-ups, caps and the call log stay the
+planner's business, exactly as WP20 designed them.
+
+What a tick covers, in order:
+
+* The morning brief. Whether an attempt is due is derived from the
+  call log and the owner's settings each tick (first attempt at the
+  set time; retries at the planner's 10/30-minute delays, read back
+  from the last recorded outcome), so a driver restart picks the day
+  up where the log says it stands. The planner still makes the call:
+  plan_morning_call may hold (quiet hours), and a hold ends the
+  morning for today.
+* Due follow-ups (WP20). Item ids come from the call log; an item is
+  dialled only when its scheduled follow-up time has arrived, and the
+  item's Review Queue state is re-read at that moment
+  (``bridge.action_state(item_id) == "requested"``) and handed to
+  plan_followup — an item the owner handled in the app is cancelled
+  there and never rings.
+* First calls about waiting Review Queue items. Each pending item
+  with no call activity today is offered to plan_item_call once;
+  holds are remembered in memory so a held item is not re-planned
+  every tick (a restart may re-plan once, which costs one log line).
+* Urgent calls are event-driven, not tick-driven: :meth:`request_urgent`
+  is the entry point a trigger calls. It asks the planner and dials
+  immediately on a "place"; the outcome is written to the call log
+  under the same kind the planner counts.
+
+Outcomes at this layer are the SIP layer's truth: the dial path waits
+until the callee answers, so a dial that returns means the call was
+answered and one that raises means it was not. A raise is also
+written to the log as a ``driver`` / ``dial_failed`` entry with the
+error, alongside the planner outcome it produced — a broken trunk
+reads as "no answer" to the retry rules (their caps bound the cost)
+but is never hidden. The ``voicemail`` outcome stays where WP20 put
+it: recorded by the conversation layer, which owns the "connected
+but nobody spoke" signal; the driver cannot see it and does not
+fake it.
+
+Safety, in the order it is checked:
+
+* The driver dials only when outbound is provisioned
+  (voice_config.resolve_outbound_config) and an owner phone is set.
+  Otherwise every tick is a quiet no-op: no planner calls, no log
+  entries, no error loop. Unprovisioned is a normal state (inbound-
+  only deployments), not a failure.
+* The driver never overrides a hold. Quiet hours, the per-item cap
+  and the daily attention limit are the planner's; a hold places
+  nothing, full stop.
+* Nothing here can take down a live call. The run loop catches every
+  tick error, logs it, and continues; the worker starts the driver on
+  its own thread with its own event loop, and a failure to start is
+  logged while the worker carries on inbound-only.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import sys
+import threading
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Mapping
+
+# scheduler.py imports the foundation's cron_store; make that importable
+# the same way foundation_bridge does, so this module stands alone.
+_SCRIPTS = Path(__file__).resolve().parent.parents[1] / "shared" / "scripts"
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+
+from .scheduler import (
+    MAX_ATTEMPTS,
+    RETRY_DELAYS,
+    CallLog,
+    CallSettings,
+    Decision,
+    OutboundPlanner,
+    in_quiet_hours,
+    next_outside_quiet_hours,
+)
+from .voice_config import (
+    OutboundConfig,
+    resolve_driver_settings,
+    resolve_outbound_config,
+)
+
+logger = logging.getLogger("mwp_voice.scheduler_driver")
+
+# The dial seam: an async callable that rings one number and returns
+# when the callee answers (or raises when they do not). Tests inject a
+# fake; production uses livekit_worker's place_outbound_call_async.
+DialCallable = Callable[..., Awaitable[dict[str, str]]]
+
+
+class SchedulerDriver:
+    """Consumes OutboundPlanner decisions and dials the "place" ones."""
+
+    def __init__(
+        self,
+        planner: OutboundPlanner,
+        *,
+        owner_phone: str,
+        bridge: Any = None,
+        item_pending_fn: Callable[[str], bool | None] | None = None,
+        dial: DialCallable | None = None,
+        outbound_config: OutboundConfig | None = None,
+        tick_seconds: float = 60.0,
+    ) -> None:
+        self.planner = planner
+        self.owner_phone = owner_phone
+        self.bridge = bridge
+        self.tick_seconds = tick_seconds
+        self._item_pending_fn = item_pending_fn
+        self._outbound_config = (
+            resolve_outbound_config() if outbound_config is None else outbound_config
+        )
+        self._dial = dial
+        # Items whose last plan was a hold, and when they may be
+        # re-planned. In memory on purpose: the planner's log stays the
+        # record of decisions, this only stops the driver re-asking
+        # (and re-logging the same hold) on every tick.
+        self._held_until: dict[str, datetime] = {}
+
+    # -- seams -------------------------------------------------------------
+
+    @property
+    def settings(self) -> CallSettings:
+        return self.planner.settings
+
+    def _now(self) -> datetime:
+        return datetime.now(self.settings.tz)
+
+    def _provisioned(self) -> bool:
+        return self._outbound_config.provisioned
+
+    def _active(self) -> bool:
+        """Dialling is possible at all: provisioned, with a number to ring."""
+        return self._provisioned() and bool(self.owner_phone)
+
+    async def _dial_number(self, reason: str) -> dict[str, str]:
+        if self._dial is not None:
+            return await self._dial(self.owner_phone, reason=reason)
+        # Lazy import: livekit_worker imports this module from main(),
+        # and this module must stay importable without livekit present.
+        from .livekit_worker import place_outbound_call_async
+
+        return await place_outbound_call_async(
+            self.owner_phone, reason=reason, config=self._outbound_config
+        )
+
+    def _item_pending(self, item_id: str) -> bool | None:
+        """The item's queue state, read now; None when it cannot be read.
+
+        WP20's contract: a follow-up is planned only against a fresh
+        read. With no bridge and no reader there is no fresh read, so
+        the answer is None and the driver leaves the item alone.
+        """
+        if self._item_pending_fn is not None:
+            return self._item_pending_fn(item_id)
+        if self.bridge is None:
+            return None
+        return self.bridge.action_state(item_id) == "requested"
+
+    # -- dialling one decision ----------------------------------------------
+
+    async def _place(self, now: datetime, *, kind: str, reason: str, item_id: str | None = None) -> bool:
+        """Dial once. True: answered at the SIP layer. False: not answered.
+
+        A dial that raises is both: recorded here as a ``dial_failed``
+        log entry with the error, and reported as not answered so the
+        planner's retry and follow-up rules apply to it.
+        """
+        try:
+            await self._dial_number(reason)
+            return True
+        except Exception as exc:  # a failed dial must never crash the tick
+            extra = {"item_id": item_id} if item_id else {}
+            self.planner.log.append(
+                "driver", "dial_failed", f"{kind} call failed to dial: {exc}", now, **extra
+            )
+            logger.warning("scheduler driver: %s call to the owner failed to dial: %s", kind, exc)
+            return False
+
+    # -- the morning brief ----------------------------------------------------
+
+    def _morning_due_attempt(self, now: datetime) -> int | None:
+        """The morning attempt number due now, derived from the call log.
+
+        Answered today, a hold today, the final attempt already made,
+        or a plan already logged for the next attempt (a tick that
+        died mid-call) all mean: not due. A restart therefore resumes
+        the day from the log instead of ringing twice.
+        """
+        settings = self.settings
+        local = now.astimezone(settings.tz)
+        entries = [
+            e
+            for e in self.planner.log.entries()
+            if e.get("kind") == "morning_brief"
+            and str(e.get("ts", "")).startswith(local.date().isoformat())
+        ]
+        outcomes = [
+            (i, e) for i, e in enumerate(entries) if e.get("action") in ("answered", "no_answer")
+        ]
+        if any(e.get("action") == "answered" for _, e in outcomes):
+            return None
+        if outcomes:
+            last_index, last = outcomes[-1]
+            attempt_done = int(last.get("attempt", 0))
+            if attempt_done >= MAX_ATTEMPTS - 1:
+                return None
+            next_attempt = attempt_done + 1
+            last_at = datetime.fromisoformat(str(last["ts"]))
+            if now < last_at + RETRY_DELAYS[attempt_done]:
+                return None
+            # A plan (or hold) already logged for this attempt means a
+            # previous tick started it; do not ring a second time.
+            if any(
+                int(e.get("attempt", -1)) == next_attempt
+                for e in entries[last_index + 1 :]
+            ):
+                return None
+            return next_attempt
+        if any(e.get("action") == "hold" for e in entries):
+            return None  # held and logged by the planner: done for today
+        if entries:
+            return None  # a plan was logged but no outcome: mid-call crash guard
+        morning_at = datetime.combine(
+            local.date(), settings.morning_call_time, tzinfo=settings.tz
+        )
+        return 0 if local >= morning_at else None
+
+    async def _tick_morning(self, now: datetime, summary: dict[str, Any]) -> None:
+        attempt = self._morning_due_attempt(now)
+        if attempt is None:
+            return
+        decision = self.planner.plan_morning_call(now, attempt=attempt)
+        if decision.action != "place":
+            summary["morning"] = decision.action
+            return
+        answered = await self._place(now, kind="morning_brief", reason=decision.reason)
+        self.planner.record_morning_outcome(now, answered=answered, attempt=attempt)
+        summary["morning"] = "answered" if answered else "no_answer"
+        summary["placed"] += 1
+
+    # -- per-item calls and follow-ups -----------------------------------------
+
+    def _known_item_ids(self) -> list[str]:
+        ids = {
+            str(e["item_id"])
+            for e in self.planner.log.entries()
+            if e.get("item_id")
+        }
+        return sorted(ids)
+
+    async def _tick_followups(self, now: datetime, summary: dict[str, Any]) -> None:
+        for item_id in self._known_item_ids():
+            due = self.planner.pending_followup(item_id)
+            if due is None or now < due:
+                continue
+            held_until = self._held_until.get(f"followup:{item_id}")
+            if held_until is not None and now < held_until:
+                continue
+            try:
+                pending = self._item_pending(item_id)
+            except Exception:
+                logger.exception("scheduler driver: queue read failed for %s", item_id)
+                continue
+            if pending is None:
+                continue  # no fresh read available: WP20 says do not call
+            decision = self.planner.plan_followup(now, item_id, item_pending=pending)
+            if decision.action == "hold" and decision.next_attempt_at is not None:
+                self._held_until[f"followup:{item_id}"] = decision.next_attempt_at
+                continue
+            if decision.action != "place":
+                summary["followups_cancelled_or_stopped"] += 1
+                continue
+            answered = await self._place(
+                now, kind="followup", reason=decision.reason, item_id=item_id
+            )
+            self.planner.record_item_call_outcome(
+                now, item_id, outcome="answered" if answered else "no_answer"
+            )
+            summary["followups"] += 1
+            summary["placed"] += 1
+
+    async def _tick_first_calls(self, now: datetime, summary: dict[str, Any]) -> None:
+        if self.bridge is None:
+            return
+        try:
+            items = self.bridge.queue_items()
+        except Exception:
+            logger.exception("scheduler driver: queue read failed")
+            return
+        for item in items:
+            item_id = str(item.action_id)
+            if self.planner.log.count_item_attempts(item_id, now) > 0:
+                continue  # already called about today; its follow-up path owns it
+            if self.planner.pending_followup(item_id) is not None:
+                continue
+            placed_today = any(
+                e.get("kind") == "item_call"
+                and e.get("item_id") == item_id
+                and e.get("action") == "place"
+                and str(e.get("ts", "")).startswith(now.date().isoformat())
+                for e in self.planner.log.entries()
+            )
+            if placed_today:
+                continue  # placed by an earlier tick; outcome is that call's business
+            held_until = self._held_until.get(f"item:{item_id}")
+            if held_until is not None and now < held_until:
+                continue
+            decision = self.planner.plan_item_call(
+                now, item_id, reason=f"item waiting for the owner: {item.summary}"
+            )
+            if decision.action == "hold":
+                if in_quiet_hours(now, self.settings):
+                    self._held_until[f"item:{item_id}"] = next_outside_quiet_hours(
+                        now, self.settings
+                    )
+                else:
+                    self._held_until[f"item:{item_id}"] = now + timedelta(hours=1)
+                continue
+            if decision.action != "place":
+                continue
+            answered = await self._place(
+                now, kind="item_call", reason=decision.reason, item_id=item_id
+            )
+            self.planner.record_item_call_outcome(
+                now, item_id, outcome="answered" if answered else "no_answer"
+            )
+            summary["first_calls"] += 1
+            summary["placed"] += 1
+
+    # -- urgent calls (event-driven) --------------------------------------------
+
+    async def request_urgent(self, reason: str, *, now: datetime | None = None) -> Decision:
+        """An urgent-attention trigger: ask the planner, dial on "place".
+
+        The planner's decision is consumed only when dialling is
+        possible; an unprovisioned driver holds without asking, so the
+        log never records a "place" that did not ring (the daily limit
+        counts those).
+        """
+        now = self._now() if now is None else now
+        if not self._active():
+            return Decision("hold", "outbound not provisioned; urgent call not placed")
+        decision = self.planner.request_urgent_call(now, reason)
+        if decision.action == "place":
+            answered = await self._place(now, kind="urgent", reason=reason)
+            self.planner.log.append(
+                "urgent", "answered" if answered else "no_answer", reason, now
+            )
+        return decision
+
+    # -- the tick and the loop ----------------------------------------------------
+
+    async def tick(self, now: datetime | None = None) -> dict[str, Any]:
+        """One pass over everything due. Never raises for a dial failure."""
+        now = self._now() if now is None else now
+        summary: dict[str, Any] = {
+            "status": "idle",
+            "placed": 0,
+            "first_calls": 0,
+            "followups": 0,
+            "followups_cancelled_or_stopped": 0,
+        }
+        if not self._provisioned():
+            summary["reason"] = "outbound not provisioned"
+            return summary
+        if not self.owner_phone:
+            summary["reason"] = "no owner phone configured (MWP_OWNER_PHONE)"
+            return summary
+        summary["status"] = "ran"
+        await self._tick_morning(now, summary)
+        await self._tick_followups(now, summary)
+        await self._tick_first_calls(now, summary)
+        return summary
+
+    async def run(self, stop: asyncio.Event | None = None) -> None:
+        """Tick on the interval until stopped. A failed tick never ends it."""
+        while stop is None or not stop.is_set():
+            try:
+                await self.tick()
+            except Exception:
+                logger.exception("scheduler driver: tick failed; continuing")
+            if stop is None:
+                await asyncio.sleep(self.tick_seconds)
+            else:
+                try:
+                    await asyncio.wait_for(stop.wait(), timeout=self.tick_seconds)
+                except asyncio.TimeoutError:
+                    pass
+
+
+# -- worker glue -----------------------------------------------------------------
+
+
+def build_driver_from_env(
+    *, bridge: Any = None, env: Mapping[str, str] | None = None
+) -> SchedulerDriver | None:
+    """Build the driver from the environment, or None when it should not run.
+
+    None is the quiet answer for a disabled driver, an unprovisioned
+    outbound configuration, or no owner phone — all normal states in
+    which the worker simply has no scheduler to run.
+    """
+    env = os.environ if env is None else env
+    driver_settings = resolve_driver_settings(env)
+    if not driver_settings.enabled or not driver_settings.owner_phone:
+        return None
+    outbound = resolve_outbound_config(env)
+    if not outbound.provisioned:
+        return None
+    settings = CallSettings(
+        owner_name=(env.get("MWP_OWNER_NAME") or "").strip() or "the owner",
+        business_name=(env.get("MWP_BUSINESS_NAME") or "").strip() or "Sample Co",
+        assistant_name=(env.get("MWP_ASSISTANT_NAME") or "").strip() or "Pal",
+        timezone=(env.get("MWP_TIMEZONE") or "").strip() or "America/New_York",
+    )
+    log_path = (env.get("MWP_CALL_LOG_PATH") or "").strip()
+    call_log = CallLog(
+        Path(log_path) if log_path else Path.home() / ".myworkpal" / "call-log.jsonl"
+    )
+    planner = OutboundPlanner(settings, call_log)
+    return SchedulerDriver(
+        planner,
+        owner_phone=driver_settings.owner_phone,
+        bridge=bridge,
+        outbound_config=outbound,
+        tick_seconds=driver_settings.tick_seconds,
+    )
+
+
+def start_driver_in_background(
+    *, bridge_factory: Callable[[], Any] | None = None, env: Mapping[str, str] | None = None
+) -> threading.Thread | None:
+    """Start the driver on its own daemon thread; None when it is not running.
+
+    The worker's live calls own the main loop; the driver gets a
+    thread and an event loop of its own so nothing it does — a slow
+    dial, a foundation hiccup, an outright bug — can reach a call in
+    progress. Any failure here is logged and swallowed for the same
+    reason: the worker carries on, inbound-only.
+    """
+    try:
+        bridge = bridge_factory() if bridge_factory is not None else None
+        driver = build_driver_from_env(bridge=bridge, env=env)
+        if driver is None:
+            return None
+
+        def _run() -> None:
+            try:
+                asyncio.run(driver.run())
+            except Exception:
+                logger.exception("scheduler driver stopped unexpectedly")
+
+        thread = threading.Thread(
+            target=_run, name="mwp-scheduler-driver", daemon=True
+        )
+        thread.start()
+        return thread
+    except Exception:
+        logger.exception("scheduler driver failed to start; worker continues without it")
+        return None

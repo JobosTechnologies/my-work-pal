@@ -47,6 +47,13 @@ creates the trunk at start. With neither set, dialling raises a precise
 without livekit-agents installed, or without LIVEKIT_URL /
 LIVEKIT_API_KEY / LIVEKIT_API_SECRET in the environment, stops with a
 precise message instead of a stack trace.
+
+The scheduler driver (WP21, scheduler_driver.py) is started from
+main() on its own thread when outbound is provisioned and an owner
+phone is configured: it consumes the planner's place decisions
+(morning brief, urgent triggers, per-item calls and their follow-ups)
+and dials them through this module's async dial path, recording every
+outcome back through the planner. It never touches a live call.
 """
 from __future__ import annotations
 
@@ -556,6 +563,18 @@ def main(argv: list[str] | None = None) -> int:
         print("Outbound calling: using the configured MWP_OUTBOUND_TRUNK_ID trunk.")
     elif argv is None or "download-files" not in argv:
         print("Outbound calling: not provisioned (inbound only).")
+    if argv is None or "download-files" not in argv:
+        # The scheduler driver (WP21, scheduler_driver.py): the consumer
+        # the planner's decisions always needed. It runs on its own
+        # thread and event loop, started here and never touched by a
+        # live call; it starts only when the driver is enabled, outbound
+        # is provisioned, and an owner phone is set (MWP_OWNER_PHONE),
+        # and a failure to start is logged inside the starter while the
+        # worker carries on. Live-call behaviour is unchanged either way.
+        from .scheduler_driver import start_driver_in_background
+
+        if start_driver_in_background(bridge_factory=_build_bridge) is not None:
+            print("Scheduler driver: running (planner decisions will be dialled).")
     agents.cli.run_app(
         agents.WorkerOptions(entrypoint_fnc=_entrypoint, agent_name=AGENT_NAME)
     )
