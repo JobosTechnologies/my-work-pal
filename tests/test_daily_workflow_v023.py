@@ -107,7 +107,9 @@ class TestActionRisk:
         actions = [
             {"action_type": "gmail.send", "state": "requested"},
             {"action_type": "gmail.label", "state": "approved"},
-            {"action_type": "calendar.create", "state": "requested"},
+            # contacts.create is the medium example (calendar.create
+            # rated medium until WP22; it notifies attendees, now high).
+            {"action_type": "contacts.create", "state": "requested"},
         ]
         grouped = group_actions_by_risk(actions)
         assert len(grouped["high"]) == 1
@@ -381,7 +383,7 @@ class TestBriefingRun:
         create_pending_action(config=config, action_type="gmail.label", provider="google_api",
             target="msg-1", payload={"message_id": "m1", "label_id": "L1"},
             summary="Low risk")
-        create_pending_action(config=config, action_type="calendar.create", provider="google_api",
+        create_pending_action(config=config, action_type="contacts.create", provider="google_api",
             target="cal", payload={"summary": "Meeting", "start": "2026-07-15T10:00", "end": "2026-07-15T11:00"},
             summary="Medium risk")
 
