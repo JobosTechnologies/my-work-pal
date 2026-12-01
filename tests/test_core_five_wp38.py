@@ -24,7 +24,7 @@ reconnection:
 from __future__ import annotations
 
 import sys
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -399,7 +399,16 @@ def test_brief_renders_eight_sections_in_order(tmp_path, hermes_home):
 
 def test_enriched_payload_renders_template_order(tmp_path, hermes_home):
     root, config = make_workspace(tmp_path)
-    seed_pipeline(config, [STALE_DEAL])
+    # The pipeline panel computes inactivity from the real date (it
+    # takes no injected "today"), so the fixture date is relative to
+    # the real today — 36 days back, the shape other suite fixtures
+    # use — keeping the rendered day count stable as the calendar
+    # moves instead of hard-coding a calendar date.
+    stale = dict(
+        STALE_DEAL,
+        last_activity=(date.today() - timedelta(days=36)).isoformat(),
+    )
+    seed_pipeline(config, [stale])
     (root / "invoices.yaml").write_text(INVOICES_YAML)
     core_five.run_knowledge_maintenance(
         config,
