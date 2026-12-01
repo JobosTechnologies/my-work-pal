@@ -19,6 +19,7 @@ handful of routes before the file server sees them:
     POST /api/queue/<id>/approve, /api/queue/<id>/reject
     GET  /api/settings                               the worker's settings (WP31)
     PUT  /api/settings                               save settings (WP31)
+    PUT  /api/settings/pin                           set/change the call PIN (WP45)
     GET  /api/billing                                plan + billing state (WP32)
     POST /api/billing/start-trial                    begin a 14-day trial (WP32)
     POST /api/billing/portal                         Stripe billing portal (WP32)
@@ -321,6 +322,29 @@ class Handler(SimpleHTTPRequestHandler):
             return
         self._send_json(status, result)
 
+    # -- WP45 routes ------------------------------------------------------
+
+    def _api_settings_pin_put(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        payload, error = self._read_json_body("the PIN update")
+        if error is not None:
+            self._send_json(error[0], error[1])
+            return
+        # The body carries the owner's new PIN once: it is hashed in
+        # web_auth and never logged here; only the hash moves on.
+        try:
+            status, result = self._auth.update_pin_for(owner_id, payload)
+        except SettingsError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, result)
+
     # -- WP32 routes ------------------------------------------------------
 
     def _api_billing_get(self) -> None:
@@ -471,6 +495,9 @@ class Handler(SimpleHTTPRequestHandler):
         parts = urllib.parse.urlsplit(self.path)
         if parts.path == "/api/wizard":
             self._api_wizard_put()
+            return
+        if parts.path == "/api/settings/pin":
+            self._api_settings_pin_put()
             return
         if parts.path == "/api/settings":
             self._api_settings_put()

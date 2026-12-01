@@ -40,6 +40,12 @@ docs/wiring-audit-2026-11-30.md. It adds:
   business record. For an unmapped owner the record is the only
   store and the answer carries ``wired: false``. A mapped owner
   whose worker does not answer gets a 502 and nothing is mirrored.
+* ``PUT /api/settings/pin`` (WP45) — Settings' Call PIN card. The
+  PIN is validated (digits, 6–12, typed twice), hashed on arrival
+  with the wizard's scheme (:func:`hash_pin`), and only the hash
+  moves on — to the worker's ``POST /internal/pin`` for a mapped
+  owner, onto the business record for an unmapped one. The PIN
+  itself is never stored, logged, or answered back.
 * ``GET /api/billing``, ``POST /api/billing/start-trial``,
   ``POST /api/billing/portal`` and ``POST /api/billing/webhook``
   (WP32) — Stripe billing, in web_billing.py. A paid plan starts
@@ -425,6 +431,14 @@ class WorkerApiClient:
 
     def update_settings(self, fields: dict) -> tuple[int, dict]:
         return self._call("POST", "/internal/settings", fields)
+
+    def set_pin_hash(self, pin_hash: str) -> tuple[int, dict]:
+        """WP45: deliver a new call-PIN hash to the worker.
+
+        Only the hash rides this call — the PIN was hashed by the
+        caller and never leaves the web service.
+        """
+        return self._call("POST", "/internal/pin", {"pin_hash": pin_hash})
 
 
 def normalize_profile(provider_name: str, raw: dict) -> dict:
@@ -1293,6 +1307,46 @@ class AuthService:
             "settings": result.get("settings", {}),
         }
 
+    # -- the call PIN (WP45) ---------------------------------------------
+    #
+    # Settings' Call PIN card. The PIN arrives here once, over the
+    # owner's own session; it is validated, hashed with the wizard's
+    # scheme (hash_pin above — the worker's pin_gate format), and
+    # only the hash moves on: to the worker's POST /internal/pin for
+    # a mapped owner, or onto the business record for an unmapped
+    # one (the record provisioning reads when the workspace is
+    # created). The PIN itself is never stored, logged, or answered
+    # back.
+
+    def update_pin_for(self, owner_id: str, payload: object) -> tuple[int, dict]:
+        """(status, payload) for PUT /api/settings/pin.
+
+        Raises SettingsError on an unusable PIN (the handler answers
+        400 with the plain message); nothing is stored or forwarded
+        in that case. A mapped owner whose worker does not answer
+        gets a 502 and the record keeps the old hash.
+        """
+        business = self._business_or_raise(owner_id)
+        pin = _validate_pin_payload(payload)
+        pin_hash = hash_pin(pin)
+        client = self._worker_for(business)
+        if client is None:
+            business["pin_hash"] = pin_hash
+            self.store.save_business(owner_id, business)
+            return 200, {"wired": False, "pin_configured": True}
+        try:
+            status, _result = client.set_pin_hash(pin_hash)
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
+        if status != 200:
+            return self._unreachable("workspace_api_error")
+        # The record keeps the same hash, so a later provisioning
+        # writes the PIN the owner just set, not the wizard's older
+        # one.
+        business["pin_hash"] = pin_hash
+        self.store.save_business(owner_id, business)
+        return 200, {"wired": True, "reachable": True, "pin_configured": True}
+
     # -- billing (WP32) ---------------------------------------------
     #
     # Stripe billing lives in web_billing.py's BillingService over
@@ -1629,6 +1683,27 @@ def _validate_settings_payload(payload: object) -> dict:
     return cleaned
 
 
+def _validate_pin_payload(payload: object) -> str:
+    """The PIN a settings PIN update carries, or SettingsError (WP45).
+
+    ASCII digits only, 6 to 12 of them (pin_gate's floor is six),
+    typed twice and matching. The messages are the owner's words —
+    the app shows them as they are.
+    """
+    if not isinstance(payload, dict):
+        raise SettingsError("Enter your new PIN twice.")
+    pin = payload.get("pin")
+    if not isinstance(pin, str) or not pin:
+        raise SettingsError("Enter a new PIN.")
+    if any(char not in "0123456789" for char in pin):
+        raise SettingsError("Your PIN can only be digits.")
+    if not 6 <= len(pin) <= 12:
+        raise SettingsError("Your PIN needs 6 to 12 digits.")
+    if pin != payload.get("confirm"):
+        raise SettingsError("The two PINs do not match. Type the same PIN twice.")
+    return pin
+
+
 def _record_settings(business: dict) -> dict:
     """The settings an unmapped owner's record holds, in API shape.
 
@@ -1646,6 +1721,9 @@ def _record_settings(business: dict) -> dict:
         "followup_cap": business.get("followup_cap"),
         "assistant_name": business.get("assistant_name") or "Pal",
         "voice": wizard.get("voice"),
+        # WP45: the record's own hash (the wizard's, or a Settings
+        # change) is this owner's PIN truth until a worker exists.
+        "pin_configured": bool(business.get("pin_hash")),
     }
 
 

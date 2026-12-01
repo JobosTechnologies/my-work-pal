@@ -1,0 +1,278 @@
+"""WP45: the call PIN write road — the web side of the bridge.
+
+Runs against the real HTTP server (serve_web) with WP28's faked
+provider seams and a faked worker-API seam. Proven here: the route
+refuses anonymous callers; a mapped owner's PUT validates the PIN,
+hashes it with the wizard's scheme, and forwards ONLY the hash to
+the worker's POST /internal/pin (the hash verifies against the PIN
+with web_auth.verify_pin_hash; the raw PIN appears nowhere in what
+the worker receives); the accepted hash is mirrored onto the
+business record; mismatched, short, long and non-digit PINs are
+400s that never reach the worker or the record; an unreachable
+worker is a 502 with nothing mirrored; an unmapped owner stores
+the hash on the record only and reads ``wired: false``; and the
+app document carries the Call PIN card and its wiring.
+"""
+from __future__ import annotations
+
+import http.client
+import json
+import sys
+import threading
+import urllib.parse
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import serve_web  # noqa: E402
+import web_auth  # noqa: E402
+from web_auth import AuthService, WebAuthConfig, WorkerApiUnreachable  # noqa: E402
+
+GOOGLE_PROFILE = {"sub": "google-sub-1", "email": "ada@example.com", "name": "Ada Lovelace"}
+MS_PROFILE = {"id": "ms-id-1", "mail": "grace@example.com", "displayName": "Grace Hopper"}
+
+PIN = "135790"
+
+
+def fake_post_form(url: str, form: dict) -> dict:
+    return {"access_token": "tok-abc", "token_type": "Bearer"}
+
+
+def fake_get_json(url: str, access_token: str) -> dict:
+    if "openidconnect.googleapis.com" in url:
+        return dict(GOOGLE_PROFILE)
+    if "graph.microsoft.com" in url:
+        return dict(MS_PROFILE)
+    raise AssertionError(f"unexpected profile URL: {url}")
+
+
+class WorkerFake:
+    """The worker-API seam: canned answers, recorded calls."""
+
+    def __init__(self):
+        self.calls: list[tuple] = []
+        self.pin_result: tuple[int, dict] = (200, {"pin_configured": True})
+        self.unreachable = False
+
+    def __call__(self, method, url, token, body, timeout):
+        self.calls.append((method, url, token, body))
+        if self.unreachable:
+            raise WorkerApiUnreachable("no answer")
+        if url.endswith("/internal/pin"):
+            return self.pin_result
+        raise AssertionError(f"unexpected worker URL: {url}")
+
+    def pin_calls(self) -> list[tuple]:
+        return [c for c in self.calls if c[1].endswith("/internal/pin")]
+
+
+def make_config(tmp_path: Path, **overrides) -> WebAuthConfig:
+    values = dict(
+        public_base_url="https://example.test",
+        google_client_id=web_auth.GOOGLE_CLIENT_ID,
+        google_client_secret="google-secret",
+        ms_client_id=web_auth.MS_CLIENT_ID,
+        ms_client_secret="ms-secret",
+        ms_tenant=web_auth.MS_TENANT,
+        session_secret="session-secret",
+        accounts_db=tmp_path / "accounts.db",
+        workspaces_dir=tmp_path / "workspaces",
+        company_template=ROOT / "examples" / "company.yaml",
+        worker_api_base="http://my-work-pal.railway.internal:8765",
+        worker_api_token="shared-secret",
+        pilot_business_name="",
+    )
+    values.update(overrides)
+    return WebAuthConfig(**values)
+
+
+class RunningServer:
+    def __init__(self, tmp_path: Path, **config_overrides):
+        self.config = make_config(tmp_path, **config_overrides)
+        self.worker = WorkerFake()
+        self.service = AuthService(
+            self.config,
+            http_post=fake_post_form,
+            http_get=fake_get_json,
+            worker_http=self.worker,
+        )
+        self.httpd = serve_web.make_server(0, self.service)
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    def request(self, method: str, path: str, cookie: str | None = None,
+                body: bytes | None = None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        headers = {}
+        if cookie:
+            headers["Cookie"] = cookie
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        conn.request(method, path, body=body, headers=headers)
+        resp = conn.getresponse()
+        text = resp.read().decode("utf-8")
+        result = (resp.status, dict(resp.getheaders()), text)
+        conn.close()
+        return result
+
+    def login(self, provider: str) -> str:
+        status, headers, _ = self.request("GET", f"/auth/{provider}/start")
+        assert status == 302
+        state = urllib.parse.parse_qs(
+            urllib.parse.urlsplit(headers["Location"]).query
+        )["state"][0]
+        status, headers, _ = self.request(
+            "GET", f"/auth/{provider}/callback?code=code-1&state={state}"
+        )
+        assert status == 302
+        return headers["Set-Cookie"].split(";", 1)[0]
+
+    def put_json(self, path: str, cookie: str, payload=None) -> tuple[int, dict]:
+        raw = json.dumps(payload).encode() if payload is not None else b""
+        status, _, body = self.request("PUT", path, cookie, body=raw)
+        return status, json.loads(body)
+
+    def business(self, cookie: str) -> dict:
+        """The signed-in owner's stored business record."""
+        owner_id = web_auth.read_session_value(
+            cookie.split("=", 1)[1], self.config.session_secret
+        )
+        assert owner_id is not None
+        business = self.service.store.get_business(owner_id)
+        assert business is not None
+        return business
+
+
+@pytest.fixture()
+def server(tmp_path):
+    running = RunningServer(tmp_path)
+    yield running
+    running.stop()
+
+
+# ---------------------------------------------------------------------------
+# Sign-in is required
+
+
+def test_pin_route_requires_signin(server):
+    status, _, _ = server.request("PUT", "/api/settings/pin", body=b"{}")
+    assert status == 401
+
+
+# ---------------------------------------------------------------------------
+# Mapped: hash-only forwarding
+
+
+def test_mapped_put_forwards_only_the_hash(server):
+    cookie = server.login("google")
+    status, payload = server.put_json(
+        "/api/settings/pin", cookie, {"pin": PIN, "confirm": PIN}
+    )
+    assert status == 200
+    assert payload["pin_configured"] is True
+    assert payload["wired"] is True
+    # The worker received exactly one call, carrying a hash and
+    # nothing else: the hash verifies against the PIN, and the raw
+    # PIN is no part of what crossed.
+    calls = server.worker.pin_calls()
+    assert len(calls) == 1
+    method, url, token, body = calls[0]
+    assert (method, token) == ("POST", "shared-secret")
+    assert set(body) == {"pin_hash"}
+    assert body["pin_hash"] != PIN
+    assert body["pin_hash"].startswith("pbkdf2_sha256$")
+    assert web_auth.verify_pin_hash(body["pin_hash"], PIN)
+    # The accepted hash is mirrored onto the record, so a later
+    # provisioning writes this PIN, not an older one.
+    assert server.business(cookie)["pin_hash"] == body["pin_hash"]
+    # The answer never carries the PIN or the hash.
+    assert PIN not in json.dumps(payload)
+    assert body["pin_hash"] not in json.dumps(payload)
+
+
+@pytest.mark.parametrize(
+    "payload, message",
+    [
+        ({"pin": PIN, "confirm": "999999"}, "do not match"),
+        ({"pin": "12345", "confirm": "12345"}, "6 to 12 digits"),
+        ({"pin": "1234567890123", "confirm": "1234567890123"}, "6 to 12 digits"),
+        ({"pin": "12a456", "confirm": "12a456"}, "only be digits"),
+        ({"pin": "", "confirm": ""}, "Enter a new PIN"),
+        ({"confirm": PIN}, "Enter a new PIN"),
+        ({"pin": PIN}, "do not match"),
+    ],
+)
+def test_mapped_put_refuses_an_unusable_pin(server, payload, message):
+    cookie = server.login("google")
+    status, body = server.put_json("/api/settings/pin", cookie, payload)
+    assert status == 400
+    assert message in body["error"]
+    # Nothing reached the worker and nothing was stored.
+    assert server.worker.calls == []
+    assert not server.business(cookie).get("pin_hash")
+
+
+def test_mapped_put_with_an_unreachable_worker_mirrors_nothing(server):
+    cookie = server.login("google")
+    server.worker.unreachable = True
+    status, payload = server.put_json(
+        "/api/settings/pin", cookie, {"pin": PIN, "confirm": PIN}
+    )
+    assert status == 502
+    assert payload["reachable"] is False
+    assert not server.business(cookie).get("pin_hash")
+
+
+# ---------------------------------------------------------------------------
+# Unmapped: the record is the only store
+
+
+def test_unmapped_stores_the_hash_on_the_record_only(tmp_path):
+    running = RunningServer(tmp_path, worker_api_base="", worker_api_token="")
+    try:
+        cookie = running.login("google")
+        status, payload = running.put_json(
+            "/api/settings/pin", cookie, {"pin": PIN, "confirm": PIN}
+        )
+        assert status == 200
+        assert payload == {"wired": False, "pin_configured": True}
+        stored = running.business(cookie)["pin_hash"]
+        assert stored.startswith("pbkdf2_sha256$")
+        assert web_auth.verify_pin_hash(stored, PIN)
+        # And the settings read now reports the PIN as configured.
+        owner_id = web_auth.read_session_value(
+            cookie.split("=", 1)[1], running.config.session_secret
+        )
+        status, settings = running.service.settings_for(owner_id)
+        assert status == 200
+        assert settings["settings"]["pin_configured"] is True
+    finally:
+        running.stop()
+
+
+# ---------------------------------------------------------------------------
+# The app document carries the card
+
+
+def test_app_document_has_the_call_pin_card():
+    html = (ROOT / "ui" / "app" / "index.html").read_text(encoding="utf-8")
+    assert 'id="pin-section"' in html
+    assert "Call PIN" in html
+    assert 'id="pin-status"' in html
+    assert 'id="pin-new"' in html
+    assert 'id="pin-confirm"' in html
+    assert 'id="pin-save"' in html
+    # The card's wiring: the settings read for the current state and
+    # the PIN write road, keypad copy included.
+    assert "pin_configured" in html
+    assert "'/api/settings/pin'" in html
+    assert "keypad" in html

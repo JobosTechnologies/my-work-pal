@@ -85,6 +85,21 @@ Endpoints (all require ``Authorization: Bearer <token>``):
   comment and unknown field preserved) and mirrored into the
   bridge's live config, so the scheduler driver's next planning
   cycle and the next call see it without a worker restart.
+* ``POST /internal/pin`` (WP45) — the app Settings' Call PIN write
+  road. The body carries ``{"pin_hash": ...}``: a hash, never a
+  PIN (the web tier hashes with the wizard's scheme; plaintext
+  never reaches this API). A value that is not a pin_gate-format
+  hash is a 400 and nothing is written. A good hash lands in
+  company.yaml's ``owner.pin_hash`` atomically (the settings
+  writer's third section; every other line preserved), is mirrored
+  into the bridge's live config, and the service re-resolves the
+  effective hash (voice_config.resolve_effective_pin_hash), so
+  both approval doors — this API's approve and the phone gate,
+  which resolves from the same live config per call — judge
+  against the new PIN at once. The answer is
+  ``{"pin_configured": true}``; the hash is never echoed. The
+  settings GET reports ``pin_configured`` from the same live
+  resolution.
 
 Failure containment is the house rule: the server runs on its own
 daemon thread, every handler error becomes a JSON 500 rather than a
@@ -128,6 +143,21 @@ _MAX_BODY_BYTES = 64 * 1024
 _APPROVER = "owner via app"
 _REJECT_REASON = "rejected by owner in the app"
 _ACTION_ROUTE = re.compile(r"^/internal/queue/([^/]+)/(approve|reject)$")
+
+# The stored-PIN shape (WP45): the only value POST /internal/pin
+# accepts. pin_gate.hash_pin produces it and pin_gate.verify_pin_hash
+# parses it — the scheme, a positive iteration count, a 16-byte salt
+# and a 32-byte digest, both hex. This check is the same parse,
+# strict, so a plaintext PIN (or anything else) is refused before
+# anything is written.
+_PIN_HASH_RE = re.compile(
+    r"^pbkdf2_sha256\$[1-9][0-9]*\$[0-9a-fA-F]{32}\$[0-9a-fA-F]{64}$"
+)
+
+
+def is_pin_hash(value: Any) -> bool:
+    """True when ``value`` is a stored PIN hash in pin_gate's format."""
+    return isinstance(value, str) and _PIN_HASH_RE.match(value) is not None
 
 # The settings vocabulary (WP31): the call-rule fields, in
 # company.yaml's ``call_rules`` section shape — the same keys the
@@ -260,9 +290,11 @@ def _run_date(run_id: str, started_at: Any) -> str | None:
 # service's company.yaml sync (WP29) is: the file is the owner's,
 # full of comments and sections this API does not own, so only the
 # lines under ``call_rules`` and ``assistant`` may change and
-# everything else is preserved byte for byte. A section that does
-# not exist yet is appended whole; the template's commented-out
-# call_rules example is comments, not a section, and is left alone.
+# everything else is preserved byte for byte. WP45 adds a third:
+# the ``pin_hash`` line under ``owner``, written by the PIN route
+# alone. A section that does not exist yet is appended whole; the
+# template's commented-out call_rules example is comments, not a
+# section, and is left alone.
 
 _TOP_LEVEL_KEY = re.compile(r"^([A-Za-z_][\w-]*):")
 _SECTION_KEY = re.compile(r"^(\s+)([A-Za-z_][\w-]*)\s*:")
@@ -336,6 +368,7 @@ def apply_settings_to_company_yaml(
     *,
     call_rules: Mapping[str, Any] | None = None,
     assistant: Mapping[str, Any] | None = None,
+    owner: Mapping[str, Any] | None = None,
 ) -> str:
     """The company.yaml text with the settings sections applied."""
     lines = text.split("\n")
@@ -343,6 +376,8 @@ def apply_settings_to_company_yaml(
         lines = _set_section_keys(lines, "call_rules", call_rules)
     if assistant:
         lines = _set_section_keys(lines, "assistant", assistant)
+    if owner:
+        lines = _set_section_keys(lines, "owner", owner)
     result = "\n".join(lines)
     return result if result.endswith("\n") else result + "\n"
 
@@ -492,6 +527,12 @@ class WorkspaceApiService:
             ),
             "assistant_name": resolve_assistant_name(self._env, config),
             "voice": resolve_voice_choice(self._env, config),
+            # WP45: resolved live, the same way the doors resolve
+            # it, so a PIN write shows here at once — and an env
+            # override still reads as configured.
+            "pin_configured": (
+                resolve_effective_pin_hash(self._env, config) is not None
+            ),
         }
 
     def update_settings(
@@ -586,6 +627,54 @@ class WorkspaceApiService:
             merged = dict(section) if isinstance(section, Mapping) else {}
             merged.update(assistant_updates)
             config["assistant"] = merged
+
+    # -- the call PIN (WP45) ---------------------------------------------
+
+    def update_pin(self, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """Store a new call-PIN hash for this workspace.
+
+        The body carries a hash, never a PIN — the web tier hashes
+        and this API never sees plaintext. A value that is not a
+        pin_gate-format hash is a 400 and nothing is written. A good
+        hash is written to company.yaml's ``owner.pin_hash``
+        atomically, mirrored into the bridge's live config, and the
+        service's judged hash is re-resolved, so this door and the
+        phone gate (which resolves from the same live config on its
+        next call) judge against the new PIN at once. The answer
+        names no hash.
+        """
+        with self._mutation_lock:
+            return self._update_pin(body)
+
+    def _update_pin(self, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        pin_hash = body.get("pin_hash")
+        if not is_pin_hash(pin_hash):
+            return 400, {"error": "invalid_pin_hash"}
+        path = self._bridge.root / "company.yaml"
+        try:
+            text = path.read_text(encoding="utf-8")
+            new_text = apply_settings_to_company_yaml(
+                text, owner={"pin_hash": pin_hash}
+            )
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(new_text, encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError:
+            logger.exception("workspace api: PIN write to %s failed", path)
+            return 500, {"error": "config_write_failed"}
+        config = self._bridge.config
+        if isinstance(config, dict):
+            section = config.get("owner")
+            merged = dict(section) if isinstance(section, Mapping) else {}
+            merged["pin_hash"] = pin_hash
+            config["owner"] = merged
+        # The doors judge the effective hash: re-resolving keeps an
+        # env override winning and lets the workspace hash otherwise
+        # take effect immediately, here and in the settings report.
+        self._pin_hash = resolve_effective_pin_hash(self._env, self._bridge.config)
+        self._pin_configured = self._pin_hash is not None
+        logger.info("workspace api: call PIN updated")
+        return 200, {"pin_configured": True}
 
     # -- mutations -------------------------------------------------------
 
@@ -774,6 +863,11 @@ def make_handler(service: WorkspaceApiService, token: str) -> type[BaseHTTPReque
                         status, payload = 400, {"error": "bad_json"}
                     else:
                         status, payload = service.update_settings(body)
+                elif method == "POST" and path == "/internal/pin":
+                    if body is None:
+                        status, payload = 400, {"error": "bad_json"}
+                    else:
+                        status, payload = service.update_pin(body)
                 elif method == "POST" and path == "/internal/provision":
                     if body is None:
                         status, payload = 400, {"error": "bad_json"}

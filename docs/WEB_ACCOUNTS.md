@@ -544,6 +544,62 @@ by the `X-Import-Key` header compared in constant time against
 the web service. The operating pattern is deliberate: set
 `MWP_IMPORT_KEY` for the one delivery, then remove it.
 
+## Changing the call PIN in Settings (WP45)
+
+WP45 gives the owner the PIN's own write road: the app's Settings
+carry a Call PIN card (beside the Account section, revealed only
+once `/api/me` confirms a session) that sets or changes the PIN
+the approval doors judge against. Before WP45 the only ways in
+were the wizard (WP29) and the pilot's env override; neither let
+an owner change a PIN after setup.
+
+**Hash-only flow.** The card PUTs the two typed copies to
+`PUT /api/settings/pin` (session-gated; anonymous answers 401).
+`AuthService.update_pin_for` validates first — ASCII digits only,
+6 to 12 of them, the two copies matching — and a refusal is a 400
+with the plain message the card shows; nothing is stored or
+forwarded. A usable PIN is hashed on arrival with the wizard's
+scheme (`hash_pin`: PBKDF2-HMAC-SHA256, 200,000 iterations, the
+pin_gate format), and only the hash moves on:
+
+* Mapped owner: the hash is forwarded to the worker's
+  `POST /internal/pin` (Bearer, the WP30 token). The worker
+  validates the hash's shape strictly (a plaintext PIN, or
+  anything not in the stored format, is a 400
+  `invalid_pin_hash`), writes it into the served workspace's
+  `company.yaml` `owner.pin_hash` through the WP31 settings
+  writer (atomic; every other line preserved), mirrors it into
+  the bridge's live config, and re-resolves the effective hash
+  (`resolve_effective_pin_hash`), so both doors judge against the
+  new PIN at once — the phone gate resolves from the same live
+  config on its next call. Its answer is
+  `{"pin_configured": true}`; the hash is never echoed. The web
+  service then mirrors the same hash onto the business record, so
+  a later provisioning writes the PIN the owner just set, not the
+  wizard's older one. An unreachable worker is a 502 and the
+  record keeps the old hash.
+* Unmapped owner: the hash lands on the business record only
+  (the store provisioning reads when the workspace is created),
+  and the answer carries `wired: false`.
+
+The PIN itself is never stored, logged, or included in any
+response, on either service. `GET /api/settings` reports
+`pin_configured` alongside the other settings: from the worker's
+live resolution for a mapped owner, from the record's hash for an
+unmapped one. That flag is what the card opens on ("Set" / "Not
+set").
+
+**Pilot note.** The pilot workspace is hand-placed and its web
+account is name-pinned to it (`MWP_PILOT_BUSINESS_NAME`), so once
+Ibrahim's account maps to the pilot workspace he sets his pilot
+PIN through this card like any owner: it lands in the pilot
+workspace's `owner.pin_hash` and both doors pick it up. The env
+override `MWP_OWNER_PIN_HASH` is not set on the pilot deployment,
+so nothing outranks it; if it ever were set, it would keep
+winning (the WP44 resolution order) and a Settings change would
+land in the file without changing the judged PIN until the
+override is removed.
+
 ## Sessions
 
 Stateless: the `mwp_session` cookie carries the owner id and an expiry

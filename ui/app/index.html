@@ -2107,6 +2107,18 @@ Sample Co</div>
           <p class="settings-saved" id="billing-saved" role="status"></p>
         </section>
 
+        <section class="settings-section" aria-label="Call PIN" id="pin-section" hidden>
+          <h2 class="settings-h2">Call PIN</h2>
+          <p class="settings-note">Your PIN is how you approve sensitive actions by phone, typed on the keypad during a call. WorkPal asks for it before anything important goes out.</p>
+          <div class="settings-row"><span class="settings-row__label">Call PIN</span><span class="settings-row__value" id="pin-status">Not set</span></div>
+          <div class="settings-row"><label class="settings-row__label" for="pin-new">New PIN</label><input class="settings-control" id="pin-new" type="password" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="6 to 12 digits"></div>
+          <div class="settings-row"><label class="settings-row__label" for="pin-confirm">New PIN again</label><input class="settings-control" id="pin-confirm" type="password" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="Same PIN again"></div>
+          <div class="account-actions">
+            <button class="mwp-btn mwp-btn--secondary" type="button" id="pin-save">Set PIN</button>
+          </div>
+          <p class="settings-saved" id="pin-saved" role="status"></p>
+        </section>
+
         <section class="settings-section" aria-label="Account" id="account-section" hidden>
           <h2 class="settings-h2">Account</h2>
           <div class="settings-row"><span class="settings-row__label">Signed in as</span><span class="settings-row__value" id="account-email"></span></div>
@@ -5699,6 +5711,71 @@ Sample Co</div>
         });
       });
     }).catch(function(){});
+  })();
+</script>
+<script>
+  // WP45: the Call PIN card in Settings. It sits beside the Account
+  // section and, like it, appears only once /api/me confirms a real
+  // session — the logged-out preview never shows it. Whether a PIN
+  // is already set comes from /api/settings (the worker's truth for
+  // a wired owner, the record otherwise). Saving PUTs the two typed
+  // copies to /api/settings/pin; the web backend hashes the PIN and
+  // only the hash reaches the worker, so the PIN itself rides this
+  // one request and is kept nowhere. Success clears both fields;
+  // any refusal shows the server's plain words.
+  (function(){
+    var section = document.getElementById('pin-section');
+    if (!section) return;
+    var statusEl = document.getElementById('pin-status');
+    var newEl = document.getElementById('pin-new');
+    var confirmEl = document.getElementById('pin-confirm');
+    var button = document.getElementById('pin-save');
+    var msg = document.getElementById('pin-saved');
+    function say(text){ if (msg) msg.textContent = text; }
+    function showConfigured(configured){
+      if (statusEl) statusEl.textContent = configured ? 'Set' : 'Not set';
+      if (button) button.textContent = configured ? 'Change PIN' : 'Set PIN';
+    }
+    fetch('/api/me', { credentials: 'same-origin' }).then(function(r){
+      return r.ok ? r.json() : null;
+    }).then(function(me){
+      if (!me || !me.email) return; // signed out: no card
+      section.hidden = false;
+      return fetch('/api/settings', { credentials: 'same-origin' }).then(function(r){
+        return r.ok ? r.json() : null;
+      }).then(function(payload){
+        if (payload && payload.settings) showConfigured(!!payload.settings.pin_configured);
+      }).catch(function(){});
+    }).catch(function(){});
+    if (!button) return;
+    button.addEventListener('click', function(){
+      var pin = newEl ? newEl.value : '';
+      var confirm = confirmEl ? confirmEl.value : '';
+      if (!/^[0-9]+$/.test(pin)) { say('Your PIN can only be digits.'); return; }
+      if (pin.length < 6 || pin.length > 12) { say('Your PIN needs 6 to 12 digits.'); return; }
+      if (pin !== confirm) { say('The two PINs do not match. Type the same PIN twice.'); return; }
+      button.disabled = true;
+      say('');
+      fetch('/api/settings/pin', {
+        method: 'PUT', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: pin, confirm: confirm })
+      }).then(function(r){
+        return r.json().catch(function(){ return {}; }).then(function(j){
+          if (!r.ok) throw new Error(j.error || '');
+          return j;
+        });
+      }).then(function(){
+        button.disabled = false;
+        if (newEl) newEl.value = '';
+        if (confirmEl) confirmEl.value = '';
+        showConfigured(true);
+        say('Your PIN is set. WorkPal will ask for it on the keypad when something important needs your yes.');
+      }).catch(function(err){
+        button.disabled = false;
+        say(err && err.message ? err.message : 'Could not save your PIN just now. Try again in a moment.');
+      });
+    });
   })();
 </script>
 <script>
