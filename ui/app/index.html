@@ -1627,6 +1627,17 @@ body[data-view="customize"] .customview { display: block; }
 /* App glue for the ported components. */
 .greeting .mwp-display { font-family: var(--font-serif); font-weight: 400; }
 .queue-section { margin-top: var(--space-6); }
+/* WP46: the top of the home view — the standing Needs you section
+   and the finish-setup checklist. Both ship hidden; the queue
+   takeover script reveals the first only when the real queue
+   loads, and the WP46 checklist script reveals the second only
+   for a signed-in owner with a step genuinely unfinished. The
+   logged-out preview never sees either. */
+.needs-you-section { margin-bottom: var(--space-6); }
+.needs-you-section[hidden] { display: none; }
+.needs-you-line { margin: 0; color: var(--ink-muted); font: var(--text-body-sm); }
+.finish-setup-card { margin-top: 0; margin-bottom: var(--space-6); }
+.finish-setup-card[hidden] { display: none; }
 .right .ds { margin-bottom: var(--space-3); }
 .ds-toast-wrap { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 90; width: min(480px, calc(100vw - 32px)); }
 .ds-toast-wrap[hidden] { display: none; }
@@ -1693,6 +1704,32 @@ body[data-view="customize"] .customview { display: block; }
   <main class="main">
     <div class="homeview">
       <div class="center-wrap">
+        <!-- WP46: Needs you. A standing section at the top of the
+             home view, fed by the same real queue as the approval
+             sections below: the queue takeover fills
+             #needs-you-list with the first three waiting items,
+             through the same cards and the same approve and reject
+             endpoints. It ships hidden and stays hidden when the
+             queue cannot load; an empty queue shows one calm line. -->
+        <section class="home-section needs-you-section" id="needs-you-section" aria-label="Needs you" hidden>
+          <h2 class="mwp-section-title mwp-section-title--tight">
+            <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+            Needs you <span class="mwp-badge mwp-badge--count" id="needs-you-count" aria-label="0 waiting">0</span>
+          </h2>
+          <p class="needs-you-line" id="needs-you-empty" hidden>Nothing needs you right now.</p>
+          <div class="mwp ds" id="needs-you-list"></div>
+        </section>
+
+        <!-- WP46: the finish-setup checklist. Ships hidden and
+             empty; the WP46 script fills it with only the steps a
+             signed-in owner has genuinely not finished, from state
+             the web app already has, and leaves it hidden when
+             every determinable step is done. -->
+        <section class="mwp-card setup-card finish-setup-card" id="finish-setup-card" aria-label="Finish setup checklist" hidden>
+          <h2 class="mwp-card__title">Finish setup</h2>
+          <div class="setup-list" id="finish-setup-list"></div>
+        </section>
+
         <div class="greeting">
           <p class="mwp-eyebrow" id="today-line">Monday</p>
           <h1 class="mwp-display"><span id="greeting-word">Good morning</span>. Point <em>WorkPal</em> at the busywork.</h1>
@@ -5779,6 +5816,115 @@ Sample Co</div>
   })();
 </script>
 <script>
+  // WP46: the finish-setup checklist at the top of the home view.
+  // It appears only for a signed-in owner, and only with steps
+  // that are genuinely unfinished, judged from state the web app
+  // already has: the /api/settings payload (the worker's truth for
+  // a wired owner, the business record otherwise) and the
+  // /api/scan payload. When every determinable step is done, or a
+  // step's state cannot be determined at all, the card stays
+  // hidden rather than guessing. The logged-out preview never
+  // sees it.
+  //
+  // The email step is the careful one. A connected email is a
+  // fact about the workspace's provider tokens, and neither
+  // payload the web layer receives today carries an explicit
+  // connection signal: the settings payload has no connection
+  // field, the scan record names only the run, and the wizard's
+  // email choice on the business record is a preference the owner
+  // picked in setup, not a connection (WP44). So the step is
+  // shown only if a payload ever states the connection outright;
+  // today it cannot be determined, and the step stays unshown.
+  (function(){
+    var card = document.getElementById('finish-setup-card');
+    var list = document.getElementById('finish-setup-list');
+    if (!card || !list) return;
+
+    function make(tag, cls, text){
+      var node = document.createElement(tag);
+      if (cls) node.className = cls;
+      if (text != null) node.textContent = text;
+      return node;
+    }
+    function row(name, desc, actionLabel, onAction){
+      var r = make('div', 'setup-row');
+      var main = make('div', 'setup-row__main');
+      main.appendChild(make('span', 'setup-row__name', name));
+      main.appendChild(make('span', 'setup-row__desc', desc));
+      r.appendChild(main);
+      var btn = make('button', 'mwp-btn mwp-btn--secondary mwp-btn--pill mwp-btn--sm', actionLabel);
+      btn.type = 'button';
+      btn.addEventListener('click', onAction);
+      r.appendChild(btn);
+      return r;
+    }
+    function openSettingsPin(){
+      // The same view switch the Settings entries use, then the
+      // Call PIN card itself.
+      document.body.dataset.view = 'settings';
+      window.scrollTo(0, 0);
+      var pin = document.getElementById('pin-section');
+      if (pin && pin.scrollIntoView) pin.scrollIntoView();
+    }
+    function openApps(){
+      // The same view switch the Connected apps entries use.
+      document.body.dataset.view = 'apps';
+      try { history.replaceState(null, '', '#apps'); } catch (e) {}
+      window.scrollTo(0, 0);
+    }
+    // 'connected', 'missing', or 'unknown'. Only an explicit
+    // boolean in a payload the web layer already receives counts;
+    // anything else is unknown, and unknown shows nothing.
+    function emailState(settings, scan){
+      var sources = [settings, scan];
+      for (var i = 0; i < sources.length; i++){
+        var s = sources[i];
+        if (!s) continue;
+        if (typeof s.email_connected === 'boolean') return s.email_connected ? 'connected' : 'missing';
+        if (s.connections && typeof s.connections.email === 'boolean') return s.connections.email ? 'connected' : 'missing';
+      }
+      return 'unknown';
+    }
+
+    fetch('/api/me', { credentials: 'same-origin' }).then(function(r){
+      return r.ok ? r.json() : null;
+    }).then(function(me){
+      if (!me || !me.email) return; // signed out: no checklist
+      return fetch('/api/settings', { credentials: 'same-origin' }).then(function(r){
+        return r.ok ? r.json() : null;
+      }).catch(function(){ return null; }).then(function(payload){
+        if (!payload || !payload.settings) return; // state would not load: no guesses
+        var settings = payload.settings;
+        var rows = [];
+        if (settings.pin_configured === false){
+          rows.push(row(
+            'Set your call PIN',
+            'When a call reaches something important, WorkPal asks for this PIN on the keypad before anything can send.',
+            'Set PIN',
+            openSettingsPin
+          ));
+        }
+        return fetch('/api/scan', { credentials: 'same-origin' }).then(function(r){
+          return r.ok ? r.json() : null;
+        }).catch(function(){ return null; }).then(function(scanPayload){
+          var scan = scanPayload && scanPayload.scan ? scanPayload.scan : null;
+          if (emailState(settings, scan) === 'missing'){
+            rows.push(row(
+              'Connect your email',
+              'WorkPal reads your inbox to write your brief and draft your replies. Nothing sends without your yes.',
+              'Connect',
+              openApps
+            ));
+          }
+          if (!rows.length) return; // every determinable step is done
+          rows.forEach(function(r){ list.appendChild(r); });
+          card.hidden = false;
+        });
+      });
+    }).catch(function(){});
+  })();
+</script>
+<script>
   // WP30: when the signed-in owner's business is wired to a real
   // workspace (the pilot), the approval queue stops being the sample
   // story and becomes the real Review Queue. /api/queue is answered
@@ -5802,6 +5948,16 @@ Sample Co</div>
     var containers = [];
     var sections = [];
     var scanLine = null;
+    // WP46: the standing Needs you section at the top of the home
+    // view is one more surface of this same queue. It is rendered
+    // from the same data, through the same buildCard, so an
+    // approval there is the same approval as anywhere else. It is
+    // revealed only by render() below — that is, only when the
+    // real queue has actually loaded for a signed-in owner.
+    var needsSection = document.getElementById('needs-you-section');
+    var needsList = document.getElementById('needs-you-list');
+    var needsCount = document.getElementById('needs-you-count');
+    var needsEmpty = document.getElementById('needs-you-empty');
 
     function make(tag, cls, text){
       var node = document.createElement(tag);
@@ -6061,9 +6217,30 @@ Sample Co</div>
       return card;
     }
 
+    // WP46: the Needs you surface of the queue — the waiting count
+    // and the first three items, or the one calm line when nothing
+    // is waiting. Called only from render(), so it appears only
+    // once real queue data is in hand.
+    function renderNeedsYou(items, waiting){
+      if (!needsSection) return;
+      needsSection.hidden = false;
+      if (needsCount){
+        needsCount.textContent = waiting;
+        needsCount.setAttribute('aria-label', waiting + ' waiting');
+        needsCount.style.display = waiting ? '' : 'none';
+      }
+      if (needsEmpty) needsEmpty.hidden = waiting > 0;
+      if (needsList){
+        needsList.innerHTML = '';
+        items.slice(0, 3).forEach(function(item){ needsList.appendChild(buildCard(item)); });
+        needsList.style.display = waiting ? '' : 'none';
+      }
+    }
+
     function render(data){
       var items = data.items || [];
       var waiting = data.counts && typeof data.counts.waiting === 'number' ? data.counts.waiting : items.length;
+      renderNeedsYou(items, waiting);
       document.querySelectorAll('[data-approval-count]').forEach(function(elm){
         elm.textContent = waiting;
         elm.setAttribute('aria-label', waiting + ' waiting');
@@ -6101,6 +6278,9 @@ Sample Co</div>
     }
 
     function renderUnreachable(){
+      // WP46: a queue that cannot load hides Needs you silently —
+      // never sample or stale items standing in for the real queue.
+      if (needsSection) needsSection.hidden = true;
       document.querySelectorAll('[data-approval-count]').forEach(function(elm){
         elm.textContent = '0';
         elm.style.display = 'none';

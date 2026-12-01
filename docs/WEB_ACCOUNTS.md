@@ -600,6 +600,61 @@ winning (the WP44 resolution order) and a Settings change would
 land in the file without changing the judged PIN until the
 override is removed.
 
+## The home top: Needs you and the finish-setup checklist (WP46)
+
+WP46 gives the app home a top block, above the greeting, with two
+sections. Both are client-side only — no new routes, no worker
+changes — and both ship hidden in the document, so the logged-out
+preview is byte-for-byte the page it always was.
+
+**Needs you** (`#needs-you-section`) is a standing surface of the
+WP30 real queue, not a second queue. The WP30 takeover's render
+path fills it from the same `/api/queue` payload, through the
+same `buildCard` the approval sections use, so its Approve and
+Reject buttons run the same read-back, PIN, and gateway flow
+against the same endpoints (`POST /api/queue/<id>/approve`,
+`/reject`); a decision there refreshes every queue surface at
+once. It shows the waiting count and the first three waiting
+items. It is revealed only by a successful render — that is, only
+when a signed-in owner's queue actually loaded (`wired` and
+`reachable`). An empty queue shows the count settled away and one
+calm line, "Nothing needs you right now." A queue that cannot
+load hides the section silently; sample or stale items are never
+shown in its place.
+
+**The finish-setup checklist** (`#finish-setup-card`) is a card
+of rows, one per step a signed-in owner has genuinely not
+finished, judged only from payloads the web layer already
+receives. Each row is a plain label, one short line of why, and
+one action:
+
+* *Set your call PIN* — shown when the `GET /api/settings`
+  payload's `settings.pin_configured` is exactly `false` (the
+  worker's live resolution for a wired owner, the business
+  record's hash for an unmapped one; WP45). The action switches
+  to the Settings view and lands on the Call PIN card
+  (`#pin-section`).
+* *Connect your email* — shown only when a payload states the
+  connection outright, as an explicit boolean (`email_connected`,
+  or `connections.email`, in the settings or scan payload). The
+  action opens Connected Apps.
+
+The email step's state **cannot be determined today**, and the
+card is honest about that by omission. The settings payload
+carries no connection field, the scan record names only the run
+(`run_id`, `date`, `outcome`, times), and the wizard's
+`email_provider` / `email_address` on the business record are the
+owner's setup preference, not a connection (WP44: the choice is
+recorded; connecting happens later, in Connected Apps). So with
+the payloads as they stand the email row never renders; it starts
+rendering only if the worker one day reports the connection in
+one of those payloads. A state that cannot be determined shows
+nothing, never a guess.
+
+When every determinable step is complete the checklist card
+stays hidden entirely. A settings payload that will not load
+(anonymous, or the worker unreachable) likewise leaves it hidden.
+
 ## Sessions
 
 Stateless: the `mwp_session` cookie carries the owner id and an expiry
