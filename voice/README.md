@@ -164,15 +164,15 @@ item by item. The gap and the cap are `CallSettings` fields
 (`followup_gap`, `followup_daily_cap`), beside the quiet hours and the
 urgent limit they interact with.
 
-**The voicemail limit, stated plainly.** The current LiveKit/Telnyx
-path has no answering-machine detection: nothing in the SIP layer
-says "that was a mailbox". The `voicemail` outcome is recorded when a
-call connects but no human conversation happens (the SIP participant
-joined and the owner never spoke), which is the honest signal the
-stack has today. Where even that signal is absent, a mailbox pickup
-looks exactly like a human answer, and the item simply stays in the
-queue for the next regular call. Real detection, if a carrier ever
-offers it on this path, plugs into the same outcome slot.
+**The voicemail limit, stated plainly (updated by WP39).** When
+this section was written, the LiveKit/Telnyx path had no
+answering-machine detection: the `voicemail` outcome was recorded
+when a call connected but no human conversation happened, and a
+mailbox pickup could look exactly like a human answer. WP39 closes
+that gap — the installed LiveKit Agents SDK (1.9.0) ships real AMD,
+and the worker now screens every outbound call with it; see "The
+call brain (WP39)" below. The no-conversation signal above remains
+as the honest fallback for calls the screen cannot judge.
 
 ## The scheduler driver (WP21)
 
@@ -912,6 +912,145 @@ the loop's urgency tally, the knowledge change log and its silence
 in the brief, the 8-section order on both renders and in the API
 payload, and the one-thing ordering (determinism, deadline over
 routine queue item, high-risk queue over money).
+
+## The call brain (WP39)
+
+Step 4 of the Nov 30 build order: the scheduler stops ringing once
+per waiting item and starts deciding like a person would — is this
+worth a call, can it ride with other items, did we just call? The
+brain is `mwp_voice/call_brain.py` (the scorer) plus the batch
+planner in `scheduler.py`; the driver consumes both. Everything is
+deterministic: same inputs, same score, same decision, and every
+decision is written down.
+
+**The score (0–100, `call_brain.score_candidate`).** Five parts,
+each capped, summed and clamped:
+
+| Part | Points | Rule |
+| --- | --- | --- |
+| Deadline proximity | 0–40 | overdue: 34 + 1 per day overdue (cap 40); due today 30; ≤3 days 22; ≤7 days 12; ≤30 days 5; no date 0 |
+| Action risk | 0 / 4 / 12 / 25 | the queue item's risk level: none / low / medium / high |
+| Who is waiting | 0 / 8 / 15 | nobody named / a named person / a person in the workspace's `people` (or `contacts`) records |
+| Age | 0–10 | 1 point per 6 hours the item has been waiting (from its creation time); undated items earn 0 |
+| Owner rules | −10 / 0 / +10 | the action type is in `call_rules.muted_types` / neither list / `call_rules.urgent_types` |
+
+An LLM may one day adjust the score by at most ±10: the seam is
+`score_candidate(..., llm_nudge=...)`, clamped, recorded as its own
+part — and passed by no caller. WP39 makes no LLM call.
+
+**Thresholds and spacing (call_rules, WP27/WP31 surface).** Three
+new fields resolve through `resolve_call_rules` with the same
+validation as the rest, and the WP31 settings API carries them:
+
+- `urgent_threshold` (default 40): an item at or above it may ring
+  on its own, and the daily loop fires it as an urgent trigger.
+- `batch_threshold` (default 20): an item at or above it joins a
+  batched call.
+- `min_gap_minutes` (default 20): the minimum spacing between
+  attention calls, read back from the persisted call log, so a
+  restarted driver still respects it.
+
+**Batching.** The driver's attention tick scores the whole queue
+and asks `plan_attention_batch` for ONE decision. A call is
+warranted when at least one item is urgent-scored, or at least two
+are batch-eligible; a lone item between the thresholds waits for
+the morning call, and items below the batch threshold always wait.
+A placed batch covers every eligible item, ordered by score (ties:
+oldest first); the call presents the top 3 in detail and the rest
+as a count ("and N more in the app" — `BatchDecision.detail_items`
+/ `more_count`). Dedup runs first: candidates sharing a thread key,
+a deadline name, or an action type are ONE call reason — the
+highest score speaks, the rest are logged as deduped. Items already
+called about today, items with a follow-up pending, and items at
+their daily attempt cap are skipped. Quiet hours, the daily
+attention limit, and the spacing gap hold the whole batch. An
+unchanged queue is not re-planned every tick (the driver keeps a
+fingerprint of the last plan until its hold expires), so the log
+gains each decision once, not once a minute.
+
+**The decision log.** Every scored item in every batch plan earns
+a `call_decision` entry in the workspace's call log
+(`call-log.jsonl` — the same store as WP20's): action `call` or
+`no_call`, the score, the full `score_parts`, the dedup key, and
+the reason in words ("called in the batch", "below the batch
+threshold; waits for the morning call", "spacing: minimum gap
+between attention calls (20 minutes) not yet met", "quiet hours:
+held for the morning call", "dedup: …"). Urgent triggers that carry
+a score log the same entry. That is the record a future "why did
+you call / not call" view reads. The morning brief is unchanged:
+call decisions are log content, not brief content.
+
+**Urgent triggers, wired.** The daily loop (WP26/WP38) now ends
+each run with an urgent step: it scores the review queue's waiting
+items plus the deadlines detail's overdue entries, and passes every
+candidate at or above `urgent_threshold` to `request_urgent`
+through the scheduler driver's thread-safe registry
+(`scheduler_driver.fire_urgent`; the single-business driver
+registers itself at start, and `main()` starts the drivers before
+the loop so the first run can reach it). With the trigger wired,
+the run's `urgent` count is the number of items actually passed;
+without one (a hand-composed run), the WP38 tally stands. The
+planner then applies the usual judgement — daily limit, quiet
+hours, spacing — and logs the decision with the score and parts.
+
+**Voicemail: real detection, a fixed message, one follow-up.** The
+installed LiveKit Agents SDK is 1.9.0, and it ships answering-
+machine detection (`livekit.agents.AMD`) — verified in the pinned
+version, not assumed. `mwp_voice/amd.py` isolates it behind a
+detector seam (tests fake the seam): after `session.start`, an
+outbound job runs AMD for the SIP participant before the
+conversation proceeds. The detector is constructed with every
+instruction slot `None`, so on a machine prediction the SDK
+composes NOTHING — our own code speaks the planner's
+`voicemail_message()`, which since WP39 is a fixed generic text
+("Hello {owner}, this is {assistant} from {business}. WorkPal has
+something for you; please open the app or call back when you can.
+I will try you again later if it is still waiting.") with NO task
+details: no item, no amount, no sender — a mailbox is not a
+private channel. The worker then records the attempt as
+`voicemail` through the planner, under the same room `call_ref`
+the driver recorded its SIP-layer outcome with, so the pair counts
+as ONE attempt (`CallLog.count_item_attempts` counts distinct
+refs) and the WP20 rule schedules exactly one follow-up. For the
+morning call the voicemail outcome supersedes the driver's
+"answered" in the retry derivation (the driver reads the LAST
+morning outcome in the log). If the SDK is ever unavailable, the
+seam's detector reports `available=False`, detection answers
+"unknown", and the call behaves exactly as it did before WP39 —
+nothing fakes a verdict, and a detection error is an "unknown",
+never a broken call.
+
+**Failed dials clean up after themselves.** The dial path
+(`place_outbound_call_async`) dispatches the agent first and dials
+second; a decline, busy signal, or carrier error used to leave
+that dispatch waiting for a participant who would never join. The
+failed dial now deletes its dispatch (best-effort — the dial's own
+error always propagates) before reporting failure, and the call
+context (`call_kind`, item ids, morning attempt) rides in the
+dispatch metadata, stamped by the driver, so the answering worker
+records outcomes against the right planner entries. The job side
+gained the matching bound: `_await_callee` waits at most
+`OUTBOUND_WAIT_TIMEOUT_SECONDS` (90s) for the callee to join and
+ends the job on timeout instead of speaking into an empty room.
+
+**Readiness honesty.** WP39 is proven by unit tests against fakes
+— the same standard as WP34–WP38. Live proof (a real mailbox
+answering a real call, a real batch ringing once) waits on the
+same gates as everything else: the go-live sitting (the Google
+secret) and the parked Telnyx upgrade. Nothing here claims a live
+call has happened.
+
+Tests: `tests/test_call_brain_wp39.py` (22 tests) — scoring parts
+and sums, the nudge seam, config defaults/validation, five copies
+of one email deduping to one call reason, two urgent items in one
+batched call, the top-3-plus-count split, the lone sub-urgent item
+waiting, the 22:30 quiet-hours hold becoming the morning's first
+item, spacing held and logged across a restart, the generic
+voicemail text and the one-attempt/one-follow-up accounting, the
+handled-in-app cancellation on the batch path, urgent triggers
+carrying their score into the log, the daily loop passing only
+threshold-crossers (and counting honestly), and a failed dial
+deleting its dispatch.
 
 ## Run the proof
 

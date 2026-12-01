@@ -22,13 +22,31 @@ that):
   included), a follow-up that would land in quiet hours waits until
   quiet hours end, and every step is in the call log.
 * "Voicemail" is an outcome the driver records, not a detection this
-  layer performs. The current LiveKit/Telnyx path has no
-  answering-machine detection, so a call is recorded as voicemail when
-  it connects but no human conversation happens (the SIP participant
-  joined and the owner never spoke). Where even that signal is absent,
-  a mailbox pickup is indistinguishable from a human answer at the SIP
-  layer; the outcome slot exists so the behaviour is ready for real
-  detection rather than faking it.
+  layer performs. A call is recorded as voicemail when it connects
+  but no human conversation happens (the SIP participant joined and
+  the owner never spoke). WP39 adds real detection on top of that
+  slot: the worker runs LiveKit's answering-machine detection at the
+  start of an outbound call (amd.py), and on a machine verdict the
+  agent leaves the fixed generic message (voicemail_message — no
+  task details, ever) and the attempt is recorded here as
+  ``voicemail``, so the one follow-up fires exactly as it does for
+  no-answer. Where detection is unavailable the outcome slot keeps
+  the WP20 behaviour rather than faking a verdict.
+* The call brain (WP39, call_brain.py) scores every waiting item
+  0-100 in code. Attention calls are batched: plan_attention_batch
+  assembles ONE call covering the items at or above the batch
+  threshold when a call is warranted (an item at or above the urgent
+  threshold, or at least two batch-eligible items), ordered by
+  score; a lone item below the urgent threshold waits for the
+  morning call instead of ringing alone. A minimum gap
+  (``min_call_gap``, default 20 minutes) separates attention calls,
+  read back from this log so a restart respects it, and items that
+  share a dedup key (one email thread, one action type) are one
+  call reason, never two. Every batch decision — called and
+  not-called alike — is appended to the call log as a
+  ``call_decision`` entry with the item, its score and parts, and
+  the reason, so "why did it call / not call" is answerable from
+  the log alone.
 * Every outbound call, answered or not, is logged with its reason and its
   outcome. A "bad time" answer is noted, the call ends quickly, and one
   later time can be recorded with it.
@@ -71,6 +89,9 @@ class CallSettings:
     urgent_daily_limit: int = 3
     followup_gap: timedelta = timedelta(hours=2)  # WP20: the one follow-up, this long after a missed item call
     followup_daily_cap: int = 2  # WP20: call attempts per item per day, first call included
+    min_call_gap: timedelta = timedelta(minutes=20)  # WP39: minimum gap between attention calls
+    batch_threshold: int = 20  # WP39: score at/above which an item joins a batched call
+    urgent_threshold: int = 40  # WP39: score at/above which an item warrants a call alone
 
     @property
     def tz(self) -> ZoneInfo:
@@ -83,6 +104,31 @@ class Decision:
     reason: str
     next_attempt_at: datetime | None = None
     note: str = ""  # a thread note, when the plan calls for one
+
+
+@dataclass
+class BatchDecision:
+    """The planner's answer for one batch of scored items (WP39).
+
+    ``items`` are the scored candidate dicts the one call covers,
+    ordered by score (highest first, ties on the oldest item, then
+    id — total, so the order is stable). The call presents
+    ``detail_items`` — the top three — in detail and the rest as
+    ``more_count`` ("and N more in the app").
+    """
+
+    action: str  # "place" | "hold" | "stop"
+    reason: str
+    items: list[dict[str, Any]] = field(default_factory=list)
+    next_attempt_at: datetime | None = None
+
+    @property
+    def detail_items(self) -> list[dict[str, Any]]:
+        return self.items[:3]
+
+    @property
+    def more_count(self) -> int:
+        return max(0, len(self.items) - 3)
 
 
 class CallLog:
@@ -128,16 +174,31 @@ class CallLog:
 
         An attempt is a call that ended with an outcome — answered,
         no_answer, or voicemail — recorded under kind ``item_call``.
+        WP39: entries that carry a ``call_ref`` (the call's room)
+        count once per ref, not once per entry: one physical call
+        can earn two outcome entries — the driver's SIP-layer
+        "answered" when the phone is picked up, then the worker's
+        "voicemail" when answering-machine detection rules it a
+        mailbox — and it is still ONE attempt, so the one follow-up
+        fires exactly once. Entries without a ref (everything
+        written before WP39) each count as their own attempt.
         """
         day_str = day.date().isoformat()
-        return sum(
-            1
-            for e in self.entries()
-            if e.get("kind") == "item_call"
-            and e.get("item_id") == item_id
-            and e.get("action") in ITEM_CALL_OUTCOMES
-            and str(e.get("ts", "")).startswith(day_str)
-        )
+        refs: set[str] = set()
+        unreffed = 0
+        for e in self.entries():
+            if (
+                e.get("kind") == "item_call"
+                and e.get("item_id") == item_id
+                and e.get("action") in ITEM_CALL_OUTCOMES
+                and str(e.get("ts", "")).startswith(day_str)
+            ):
+                ref = e.get("call_ref")
+                if ref:
+                    refs.add(str(ref))
+                else:
+                    unreffed += 1
+        return len(refs) + unreffed
 
 
 def in_quiet_hours(now: datetime, settings: CallSettings) -> bool:
@@ -246,17 +307,314 @@ class OutboundPlanner:
 
     # -- urgent-attention calls ---------------------------------------------
 
-    def request_urgent_call(self, now: datetime, reason: str) -> Decision:
-        """An urgent-attention trigger: limited per day, quiet in quiet hours."""
+    def request_urgent_call(
+        self,
+        now: datetime,
+        reason: str,
+        *,
+        item_id: str | None = None,
+        score: int | None = None,
+        parts: dict[str, int] | None = None,
+    ) -> Decision:
+        """An urgent-attention trigger: limited per day, quiet in quiet hours.
+
+        WP39: the minimum gap between attention calls applies here
+        too (checked after the limit and quiet hours, so their
+        reasons win). When the trigger carries a brain score (the
+        daily loop's urgent step does), the decision is also logged
+        as a ``call_decision`` entry with the score and its parts.
+        """
         placed_today = self.log.count_on("urgent", now, action="place")
         if placed_today >= self.settings.urgent_daily_limit:
             decision = Decision("hold", f"daily urgent-call limit ({self.settings.urgent_daily_limit}) reached")
         elif in_quiet_hours(now, self.settings):
             decision = Decision("hold", "quiet hours: urgent call held and logged")
+        elif (spacing := self._spacing_hold(now)) is not None:
+            decision = spacing
         else:
             decision = Decision("place", f"urgent: {reason}")
         self.log.append("urgent", decision.action, reason, now)
+        if score is not None:
+            self._log_call_decision(
+                now,
+                item_id=item_id or "",
+                score=score,
+                parts=parts or {},
+                called=decision.action == "place",
+                reason=decision.reason,
+                kind_hint="urgent",
+            )
         return decision
+
+    # -- the call brain's planner side (WP39) --------------------------------
+
+    def last_attention_call_at(self) -> datetime | None:
+        """When the last attention call was placed, from the log.
+
+        Attention kinds are urgent, item_call, followup and
+        attention_batch; the morning brief is a scheduled call, not
+        attention, and never starts the gap. Reading the log (not
+        memory) is what makes the gap survive a driver restart.
+        """
+        last: datetime | None = None
+        for entry in self.log.entries():
+            if entry.get("kind") not in (
+                "urgent",
+                "item_call",
+                "followup",
+                "attention_batch",
+            ):
+                continue
+            if entry.get("action") != "place":
+                continue
+            try:
+                at = datetime.fromisoformat(str(entry.get("ts", "")))
+            except ValueError:
+                continue
+            if last is None or at > last:
+                last = at
+        return last
+
+    def _spacing_hold(self, now: datetime) -> Decision | None:
+        """A hold when the last attention call is inside the minimum gap."""
+        last = self.last_attention_call_at()
+        if last is None:
+            return None
+        earliest = last + self.settings.min_call_gap
+        if now >= earliest:
+            return None
+        return Decision(
+            "hold",
+            "spacing: minimum gap between attention calls "
+            f"({int(self.settings.min_call_gap.total_seconds() // 60)} minutes) "
+            "not yet met",
+            next_attempt_at=earliest,
+        )
+
+    def _log_call_decision(
+        self,
+        now: datetime,
+        *,
+        item_id: str,
+        score: int,
+        parts: dict[str, int],
+        called: bool,
+        reason: str,
+        kind_hint: str = "queue",
+        dedup_key: str = "",
+    ) -> None:
+        """One ``call_decision`` record: the "why I called / didn't" log."""
+        self.log.append(
+            "call_decision",
+            "call" if called else "no_call",
+            reason,
+            now,
+            item_id=item_id,
+            score=score,
+            score_parts=dict(parts),
+            item_kind=kind_hint,
+            dedup_key=dedup_key,
+        )
+
+    def _covered_today(self, now: datetime) -> tuple[set[str], set[str]]:
+        """Item ids and dedup keys that already have a call reason today.
+
+        A placed item call, a placed batch, or a placed follow-up
+        covers its items (a follow-up still pending is checked
+        separately, via pending_followup): the batch planner never
+        opens a second call reason for a covered item.
+        """
+        day = now.date().isoformat()
+        item_ids: set[str] = set()
+        dedup_keys: set[str] = set()
+        for entry in self.log.entries():
+            if not str(entry.get("ts", "")).startswith(day):
+                continue
+            kind = entry.get("kind")
+            if kind == "attention_batch" and entry.get("action") == "place":
+                item_ids.update(str(i) for i in entry.get("item_ids") or [])
+                dedup_keys.update(str(k) for k in entry.get("dedup_keys") or [])
+            elif kind in ("item_call", "followup") and entry.get("action") == "place":
+                if entry.get("item_id"):
+                    item_ids.add(str(entry["item_id"]))
+                if entry.get("dedup_key"):
+                    dedup_keys.add(str(entry["dedup_key"]))
+        return item_ids, dedup_keys
+
+    def plan_attention_batch(
+        self, now: datetime, scored_items: list[dict[str, Any]]
+    ) -> BatchDecision:
+        """Decide ONE batched attention call over scored items (WP39).
+
+        ``scored_items`` are call_brain.ScoredCandidate dicts (see
+        ``ScoredCandidate.as_dict``). The rules, in the order they
+        are judged:
+
+        * Dedup first: items sharing a dedup key are one call
+          reason; the highest-scored speaks for the group, the rest
+          are logged as deduped.
+        * Covered items (already called about today, or a follow-up
+          pending) and items at their daily attempt cap are skipped.
+        * Quiet hours hold everything.
+        * A call is warranted when at least one remaining item is at
+          or above the urgent threshold, or at least two are at or
+          above the batch threshold. A lone item between the
+          thresholds waits for the morning call; items below the
+          batch threshold always wait.
+        * The daily attention limit and the minimum gap hold the
+          batch like any attention call.
+        * A placed batch covers every remaining item at or above the
+          batch threshold, ordered by score.
+
+        Every input item earns a ``call_decision`` entry — called,
+        or skipped with its reason — so the log answers for each.
+        """
+        settings = self.settings
+
+        def _skip(item: dict[str, Any], reason: str) -> None:
+            self._log_call_decision(
+                now,
+                item_id=str(item.get("item_id") or ""),
+                score=int(item.get("score") or 0),
+                parts=dict(item.get("parts") or {}),
+                called=False,
+                reason=reason,
+                kind_hint=str(item.get("kind") or "queue"),
+                dedup_key=str(item.get("dedup_key") or ""),
+            )
+
+        # Dedup: one call reason per key, highest score speaks.
+        by_key: dict[str, dict[str, Any]] = {}
+        deduped: list[dict[str, Any]] = []
+        for item in scored_items:
+            key = str(item.get("dedup_key") or item.get("item_id") or "")
+            current = by_key.get(key)
+            if current is None:
+                by_key[key] = item
+            elif int(item.get("score") or 0) > int(current.get("score") or 0):
+                deduped.append(current)
+                by_key[key] = item
+            else:
+                deduped.append(item)
+        for item in deduped:
+            _skip(item, "dedup: same call reason as a higher-scored item")
+        candidates = list(by_key.values())
+
+        covered_ids, covered_keys = self._covered_today(now)
+        remaining: list[dict[str, Any]] = []
+        for item in candidates:
+            item_id = str(item.get("item_id") or "")
+            key = str(item.get("dedup_key") or "")
+            if item_id in covered_ids or (key and key in covered_keys):
+                _skip(item, "already called about today; no second call reason")
+            elif self.pending_followup(item_id) is not None:
+                _skip(item, "a follow-up is already scheduled for this item")
+            elif (
+                self.log.count_item_attempts(item_id, now)
+                >= settings.followup_daily_cap
+            ):
+                _skip(item, "daily attempt cap reached for this item")
+            else:
+                remaining.append(item)
+
+        if not remaining:
+            return BatchDecision("stop", "nothing new to call about")
+        if in_quiet_hours(now, settings):
+            for item in remaining:
+                _skip(item, "quiet hours: held for the morning call")
+            decision = BatchDecision(
+                "hold",
+                "quiet hours: batch held and logged",
+                next_attempt_at=next_outside_quiet_hours(now, settings),
+            )
+            self.log.append(
+                "attention_batch", "hold", decision.reason, now,
+                item_ids=[str(i.get("item_id") or "") for i in remaining],
+            )
+            return decision
+
+        eligible = [
+            i for i in remaining if int(i.get("score") or 0) >= settings.batch_threshold
+        ]
+        urgent = [
+            i for i in remaining if int(i.get("score") or 0) >= settings.urgent_threshold
+        ]
+        for item in remaining:
+            if item not in eligible:
+                _skip(item, "below the batch threshold; waits for the morning call")
+        if not eligible:
+            return BatchDecision(
+                "stop", "no item at or above the batch threshold"
+            )
+        if not urgent and len(eligible) < 2:
+            for item in eligible:
+                _skip(
+                    item,
+                    "single item below the urgent threshold; "
+                    "waits for the morning call",
+                )
+            return BatchDecision(
+                "stop",
+                "a single item below the urgent threshold waits "
+                "for the morning call",
+            )
+        if self._attention_calls_today(now) >= settings.urgent_daily_limit:
+            for item in eligible:
+                _skip(item, "daily urgent-call limit reached")
+            decision = BatchDecision(
+                "hold",
+                f"daily urgent-call limit ({settings.urgent_daily_limit}) reached",
+            )
+            self.log.append(
+                "attention_batch", "hold", decision.reason, now,
+                item_ids=[str(i.get("item_id") or "") for i in eligible],
+            )
+            return decision
+        if (spacing := self._spacing_hold(now)) is not None:
+            for item in eligible:
+                _skip(item, spacing.reason)
+            decision = BatchDecision(
+                "hold", spacing.reason, next_attempt_at=spacing.next_attempt_at
+            )
+            self.log.append(
+                "attention_batch", "hold", decision.reason, now,
+                item_ids=[str(i.get("item_id") or "") for i in eligible],
+            )
+            return decision
+
+        ordered = sorted(
+            eligible,
+            key=lambda i: (
+                -int(i.get("score") or 0),
+                str(i.get("created_at") or ""),
+                str(i.get("item_id") or ""),
+            ),
+        )
+        reason = (
+            f"batch: {len(ordered)} item(s) waiting, "
+            f"top score {int(ordered[0].get('score') or 0)}"
+        )
+        self.log.append(
+            "attention_batch",
+            "place",
+            reason,
+            now,
+            item_ids=[str(i.get("item_id") or "") for i in ordered],
+            dedup_keys=[str(i.get("dedup_key") or "") for i in ordered],
+            scores=[int(i.get("score") or 0) for i in ordered],
+        )
+        for item in ordered:
+            self._log_call_decision(
+                now,
+                item_id=str(item.get("item_id") or ""),
+                score=int(item.get("score") or 0),
+                parts=dict(item.get("parts") or {}),
+                called=True,
+                reason="called in the batch",
+                kind_hint=str(item.get("kind") or "queue"),
+                dedup_key=str(item.get("dedup_key") or ""),
+            )
+        return BatchDecision("place", reason, items=ordered)
 
     # -- per-item calls and the one follow-up (WP20) -------------------------
 
@@ -271,6 +629,7 @@ class OutboundPlanner:
             self.log.count_on("urgent", day, action="place")
             + self.log.count_on("item_call", day, action="place")
             + self.log.count_on("followup", day, action="place")
+            + self.log.count_on("attention_batch", day, action="place")
         )
 
     def plan_item_call(self, now: datetime, item_id: str, *, reason: str = "") -> Decision:
@@ -290,13 +649,15 @@ class OutboundPlanner:
             decision = Decision(
                 "hold", f"daily urgent-call limit ({self.settings.urgent_daily_limit}) reached"
             )
+        elif (spacing := self._spacing_hold(now)) is not None:
+            decision = spacing
         else:
             decision = Decision("place", reason or "item waiting for the owner")
         self.log.append("item_call", decision.action, decision.reason, now, item_id=item_id)
         return decision
 
     def record_item_call_outcome(
-        self, now: datetime, item_id: str, *, outcome: str
+        self, now: datetime, item_id: str, *, outcome: str, call_ref: str | None = None
     ) -> Decision:
         """Record how one item call ended; schedule the one follow-up.
 
@@ -307,11 +668,20 @@ class OutboundPlanner:
         scheduled ``followup_gap`` later, deferred out of quiet hours.
         After the follow-up, or once the daily cap is met, the item
         gets no more calls today.
+
+        ``call_ref`` (WP39) names the physical call (its room) when
+        the caller knows it: the driver's SIP-layer outcome and the
+        worker's answering-machine verdict for the SAME call share a
+        ref, so the pair counts as one attempt (see
+        CallLog.count_item_attempts) and the follow-up still fires
+        exactly once.
         """
         if outcome not in ITEM_CALL_OUTCOMES:
             raise ValueError(f"unknown call outcome: {outcome!r}")
+        extra = {"call_ref": call_ref} if call_ref else {}
         self.log.append(
-            "item_call", outcome, f"item call outcome: {outcome}", now, item_id=item_id
+            "item_call", outcome, f"item call outcome: {outcome}", now,
+            item_id=item_id, **extra,
         )
         if outcome == "answered":
             return Decision("stop", "answered")
@@ -414,21 +784,46 @@ class OutboundPlanner:
             )
             self.log.append("followup", "hold", decision.reason, now, item_id=item_id)
             return decision
+        if (spacing := self._spacing_hold(now)) is not None:
+            # A follow-up is due, but another attention call just
+            # rang: wait out the rest of the minimum gap rather than
+            # ring back to back. The follow-up stays scheduled — the
+            # hold entry does not close it (see pending_followup).
+            deferred = spacing.next_attempt_at or (
+                now + self.settings.min_call_gap
+            )
+            decision = Decision(
+                "hold",
+                "spacing: follow-up waits out the minimum gap "
+                "between attention calls",
+                next_attempt_at=deferred,
+            )
+            self.log.append(
+                "followup", "hold", decision.reason, now, item_id=item_id,
+                next_attempt_at=deferred.isoformat(),
+            )
+            return decision
         decision = Decision("place", "follow-up: item still waiting for the owner")
         self.log.append("followup", "place", decision.reason, now, item_id=item_id)
         return decision
 
-    def voicemail_message(self, item_summary: str) -> str:
+    def voicemail_message(self) -> str:
         """The short message the agent leaves when a mailbox answers.
 
-        Delivered by the conversation layer on a call whose outcome is
-        recorded as ``voicemail``; the call ends right after it.
+        WP39: the text is FIXED and generic — names only, never any
+        task details. A mailbox is not a private channel: anything
+        left on it can be heard by whoever has the phone, so the
+        message says only that something is waiting and where to
+        find it. (Before WP39 the item's summary was read into the
+        message; that is exactly what this rule exists to stop.)
+        Delivered by the conversation layer on a call whose outcome
+        is recorded as ``voicemail``; the call ends right after it.
         """
         s = self.settings
         return (
             f"Hello {s.owner_name}, this is {s.assistant_name} from {s.business_name}. "
-            f"{item_summary} It is waiting for your okay in the app. "
-            "I will try you again later if it is still waiting."
+            "WorkPal has something for you; please open the app or call back "
+            "when you can. I will try you again later if it is still waiting."
         )
 
     # -- the owner says it is a bad time -------------------------------------

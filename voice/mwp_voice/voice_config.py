@@ -770,7 +770,11 @@ def resolve_business_registry(env: Mapping[str, str] | None = None) -> str | Non
 # Section keys: ``morning_time``, ``quiet_start``, ``quiet_end``
 # ("HH:MM" 24-hour strings), ``urgent_limit``, ``followup_cap``
 # (non-negative counts) and ``followup_gap_hours`` (a non-negative
-# number of hours). Every field is optional; an absent field keeps the
+# number of hours). WP39 adds the call brain's keys: ``min_gap_minutes``
+# (a non-negative number of minutes), ``batch_threshold`` and
+# ``urgent_threshold`` (scores in 0..100), and ``urgent_types`` /
+# ``muted_types`` (lists of action-type names the scorer boosts or
+# quiets). Every field is optional; an absent field keeps the
 # default, and an unusable one falls back to the default with a logged
 # warning naming the field — a typo in a config file must never
 # silently change when a live phone rings, and must never crash the
@@ -782,6 +786,14 @@ DEFAULT_QUIET_END = time(7, 0)
 DEFAULT_URGENT_DAILY_LIMIT = 3
 DEFAULT_FOLLOWUP_GAP = timedelta(hours=2)
 DEFAULT_FOLLOWUP_DAILY_CAP = 2
+# WP39: the call brain's rules. The minimum gap keeps two attention
+# calls from ringing back to back; the thresholds are scores on the
+# brain's 0-100 scale (call_brain.py): at or above batch_threshold an
+# item joins a batched call, at or above urgent_threshold it warrants
+# one on its own.
+DEFAULT_MIN_CALL_GAP = timedelta(minutes=20)
+DEFAULT_BATCH_THRESHOLD = 20
+DEFAULT_URGENT_THRESHOLD = 40
 
 
 @dataclass(frozen=True)
@@ -799,6 +811,15 @@ class CallRules:
     urgent_daily_limit: int = DEFAULT_URGENT_DAILY_LIMIT
     followup_gap: timedelta = DEFAULT_FOLLOWUP_GAP
     followup_daily_cap: int = DEFAULT_FOLLOWUP_DAILY_CAP
+    min_call_gap: timedelta = DEFAULT_MIN_CALL_GAP
+    batch_threshold: int = DEFAULT_BATCH_THRESHOLD
+    urgent_threshold: int = DEFAULT_URGENT_THRESHOLD
+    # WP39 scoring adjustments: action types the owner marked as
+    # always worth a ring, and types that should stay quiet. Read by
+    # call_brain's scorer, not by the planner, so they are not part
+    # of settings_kwargs.
+    urgent_types: tuple[str, ...] = ()
+    muted_types: tuple[str, ...] = ()
 
     def settings_kwargs(self) -> dict[str, Any]:
         """The CallSettings keyword arguments these rules stand for."""
@@ -809,6 +830,9 @@ class CallRules:
             "urgent_daily_limit": self.urgent_daily_limit,
             "followup_gap": self.followup_gap,
             "followup_daily_cap": self.followup_daily_cap,
+            "min_call_gap": self.min_call_gap,
+            "batch_threshold": self.batch_threshold,
+            "urgent_threshold": self.urgent_threshold,
         }
 
 
@@ -915,6 +939,99 @@ def _gap_setting(value: Any, field: str, default: timedelta) -> timedelta:
     return default
 
 
+def _parse_minutes_value(value: Any) -> timedelta | None:
+    """A non-negative number of minutes as a timedelta; None when unusable."""
+    minutes: float | None = None
+    if isinstance(value, bool):
+        minutes = None
+    elif isinstance(value, (int, float)):
+        minutes = float(value)
+    elif isinstance(value, str):
+        try:
+            minutes = float(value.strip())
+        except ValueError:
+            minutes = None
+    return timedelta(minutes=minutes) if minutes is not None and minutes >= 0 else None
+
+
+def _minutes_setting(value: Any, field: str, default: timedelta) -> timedelta:
+    """A non-negative number of minutes as a timedelta, else the default."""
+    if value is None:
+        return default
+    parsed = _parse_minutes_value(value)
+    if parsed is not None:
+        return parsed
+    logger.warning(
+        "call rules: %s value %r is not a usable non-negative number of "
+        "minutes; using the default %s",
+        field,
+        value,
+        default,
+    )
+    return default
+
+
+def _parse_threshold_value(value: Any) -> int | None:
+    """A score threshold in 0..100; None when unusable.
+
+    A count outside the brain's 0-100 scale is a config typo, not a
+    choice: 500 would silence every call, so it is unusable here.
+    """
+    parsed = _parse_count_value(value)
+    return parsed if parsed is not None and parsed <= 100 else None
+
+
+def _threshold_setting(value: Any, field: str, default: int) -> int:
+    """A score threshold in 0..100, else the default (same warning rule)."""
+    if value is None:
+        return default
+    parsed = _parse_threshold_value(value)
+    if parsed is not None:
+        return parsed
+    logger.warning(
+        "call rules: %s value %r is not a usable score threshold "
+        "(0-100); using the default %d",
+        field,
+        value,
+        default,
+    )
+    return default
+
+
+def _parse_type_list_value(value: Any) -> tuple[str, ...] | None:
+    """A list of action-type names; None when the value is not a list.
+
+    Entries that are not usable strings are dropped, not fatal: one
+    typo'd entry must not silence the whole list. A bare string is a
+    common config slip and counts as a one-entry list.
+    """
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, (list, tuple)):
+        return None
+    return tuple(
+        str(entry).strip()
+        for entry in value
+        if isinstance(entry, str) and entry.strip()
+    )
+
+
+def _type_list_setting(value: Any, field: str) -> tuple[str, ...]:
+    """An action-type list, else empty (same warning rule)."""
+    if value is None:
+        return ()
+    parsed = _parse_type_list_value(value)
+    if parsed is not None:
+        return parsed
+    logger.warning(
+        "call rules: %s value %r is not a usable list of action types; "
+        "using an empty list",
+        field,
+        value,
+    )
+    return ()
+
+
 # The call-rules section keys, with the parser and the plain-language
 # problem each unusable value earns. Shared by resolve_call_rules
 # (which falls back per field) and call_rules_errors (which refuses
@@ -930,6 +1047,20 @@ _CALL_RULE_PARSERS = {
         "not a usable non-negative number of hours",
     ),
     "followup_cap": (_parse_count_value, "not a usable non-negative count"),
+    "min_gap_minutes": (
+        _parse_minutes_value,
+        "not a usable non-negative number of minutes",
+    ),
+    "batch_threshold": (
+        _parse_threshold_value,
+        "not a usable score threshold (0-100)",
+    ),
+    "urgent_threshold": (
+        _parse_threshold_value,
+        "not a usable score threshold (0-100)",
+    ),
+    "urgent_types": (_parse_type_list_value, "not a usable list of action types"),
+    "muted_types": (_parse_type_list_value, "not a usable list of action types"),
 }
 
 
@@ -1001,5 +1132,26 @@ def resolve_call_rules(
             fields.get("followup_cap"),
             "call_rules.followup_cap",
             DEFAULT_FOLLOWUP_DAILY_CAP,
+        ),
+        min_call_gap=_minutes_setting(
+            fields.get("min_gap_minutes"),
+            "call_rules.min_gap_minutes",
+            DEFAULT_MIN_CALL_GAP,
+        ),
+        batch_threshold=_threshold_setting(
+            fields.get("batch_threshold"),
+            "call_rules.batch_threshold",
+            DEFAULT_BATCH_THRESHOLD,
+        ),
+        urgent_threshold=_threshold_setting(
+            fields.get("urgent_threshold"),
+            "call_rules.urgent_threshold",
+            DEFAULT_URGENT_THRESHOLD,
+        ),
+        urgent_types=_type_list_setting(
+            fields.get("urgent_types"), "call_rules.urgent_types"
+        ),
+        muted_types=_type_list_setting(
+            fields.get("muted_types"), "call_rules.muted_types"
         ),
     )

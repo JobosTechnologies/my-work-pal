@@ -112,9 +112,12 @@ _APPROVER = "owner via app"
 _REJECT_REASON = "rejected by owner in the app"
 _ACTION_ROUTE = re.compile(r"^/internal/queue/([^/]+)/(approve|reject)$")
 
-# The settings vocabulary (WP31): the six call-rule fields, in
+# The settings vocabulary (WP31): the call-rule fields, in
 # company.yaml's ``call_rules`` section shape — the same keys the
-# POST body carries and the GET answer reports.
+# POST body carries and the GET answer reports. WP39 adds the call
+# brain's three fields (min gap between attention calls, the batch
+# and urgent thresholds) — the mapping is mechanical: the same
+# resolve_call_rules validation, the same normalized shapes.
 _RULE_KEYS = (
     "morning_time",
     "quiet_start",
@@ -122,6 +125,9 @@ _RULE_KEYS = (
     "urgent_limit",
     "followup_gap_hours",
     "followup_cap",
+    "min_gap_minutes",
+    "batch_threshold",
+    "urgent_threshold",
 )
 
 
@@ -129,9 +135,11 @@ def _normalized_rule_values(updates: Mapping[str, Any]) -> dict[str, Any]:
     """Validated rule updates in their canonical section shape.
 
     Times become "HH:MM" strings, counts ints, the follow-up gap a
-    number of hours (an int when whole) — the shapes
-    resolve_call_rules reads and the file keeps. Callers validate
-    first (call_rules_errors), so every parse here succeeds.
+    number of hours (an int when whole), the brain's min gap a
+    number of minutes (an int when whole), the thresholds ints —
+    the shapes resolve_call_rules reads and the file keeps. Callers
+    validate first (call_rules_errors), so every parse here
+    succeeds.
     """
     rules = resolve_call_rules(updates)
     by_key = {
@@ -140,10 +148,16 @@ def _normalized_rule_values(updates: Mapping[str, Any]) -> dict[str, Any]:
         "quiet_end": rules.quiet_end.strftime("%H:%M"),
         "urgent_limit": rules.urgent_daily_limit,
         "followup_cap": rules.followup_daily_cap,
+        "batch_threshold": rules.batch_threshold,
+        "urgent_threshold": rules.urgent_threshold,
     }
     gap_hours = rules.followup_gap.total_seconds() / 3600
     by_key["followup_gap_hours"] = (
         int(gap_hours) if float(gap_hours).is_integer() else gap_hours
+    )
+    gap_minutes = rules.min_call_gap.total_seconds() / 60
+    by_key["min_gap_minutes"] = (
+        int(gap_minutes) if float(gap_minutes).is_integer() else gap_minutes
     )
     return {key: by_key[key] for key in updates if key in by_key}
 
@@ -400,6 +414,7 @@ class WorkspaceApiService:
             briefing_time=briefing,
         )
         gap_hours = rules.followup_gap.total_seconds() / 3600
+        gap_minutes = rules.min_call_gap.total_seconds() / 60
         return {
             "morning_time": rules.morning_call_time.strftime("%H:%M"),
             "quiet_start": rules.quiet_start.strftime("%H:%M"),
@@ -409,6 +424,11 @@ class WorkspaceApiService:
                 int(gap_hours) if float(gap_hours).is_integer() else gap_hours
             ),
             "followup_cap": rules.followup_daily_cap,
+            "min_gap_minutes": (
+                int(gap_minutes) if float(gap_minutes).is_integer() else gap_minutes
+            ),
+            "batch_threshold": rules.batch_threshold,
+            "urgent_threshold": rules.urgent_threshold,
             "assistant_name": resolve_assistant_name(self._env, config),
             "voice": resolve_voice_choice(self._env, config),
         }

@@ -59,10 +59,13 @@ class FakeDial:
 class FakeBridge:
     """The driver's slice of the bridge: queue reads and item states."""
 
-    def __init__(self, items=(), states=None) -> None:
-        self._items = [
-            SimpleNamespace(action_id=i, summary=f"Item {i}") for i in items
-        ]
+    def __init__(self, items=(), states=None, objects=None) -> None:
+        if objects is not None:
+            self._items = list(objects)
+        else:
+            self._items = [
+                SimpleNamespace(action_id=i, summary=f"Item {i}") for i in items
+            ]
         self._states = dict(states or {})
 
     def queue_items(self):
@@ -128,15 +131,24 @@ def test_resolved_item_is_skipped_at_fire_time(tmp_path):
 
 
 def test_quiet_hours_hold_places_nothing(tmp_path):
+    # WP39: the item is urgent-scored (43, as in the first-call test),
+    # so a call IS warranted — quiet hours are what holds it.
     dial = FakeDial()
-    bridge = FakeBridge(items=[ITEM])
+    item = SimpleNamespace(
+        action_id=ITEM,
+        summary="Item action-123",
+        risk_level="high",
+        to="client@example.com",
+        created_at="2026-11-28T10:00:00-05:00",
+    )
+    bridge = FakeBridge(objects=[item])
     driver, planner = _driver(tmp_path, dial=dial, bridge=bridge)
     summary = asyncio.run(driver.tick(_at(22, 30)))  # inside 21:00-07:00
     assert dial.calls == []
     assert summary["placed"] == 0
     # The planner's hold is the only trace: logged, never dialled.
     kinds = [(e["kind"], e["action"]) for e in planner.log.entries()]
-    assert ("item_call", "hold") in kinds
+    assert ("attention_batch", "hold") in kinds
     # And the driver does not re-plan (re-log) the same hold next tick.
     entries_after_first = len(planner.log.entries())
     asyncio.run(driver.tick(_at(22, 31)))
@@ -213,14 +225,27 @@ def test_morning_retry_is_derived_from_the_log_across_a_restart(tmp_path):
 
 
 def test_first_call_for_a_waiting_item_fires_once(tmp_path):
+    # WP39: attention calls are batched and scored. A lone item dials
+    # on its own only when it is urgent-scored — this one is: high
+    # risk (25) + waiting three days (10) + a named person waiting
+    # (8) = 43, at/above the urgent threshold of 40. A routine item
+    # would wait for the morning call instead (see the WP39 tests).
     dial = FakeDial()
-    bridge = FakeBridge(items=[ITEM])
+    item = SimpleNamespace(
+        action_id=ITEM,
+        summary="Item action-123",
+        risk_level="high",
+        to="client@example.com",
+        created_at="2026-11-28T10:00:00-05:00",
+    )
+    bridge = FakeBridge(objects=[item])
     driver, planner = _driver(tmp_path, dial=dial, bridge=bridge, morning_call_time=time(18, 0))
     summary = asyncio.run(driver.tick(_at(10, 0)))
     assert len(dial.calls) == 1
     assert summary["first_calls"] == 1
+    assert summary["batch_items"] == 1
     kinds = [(e["kind"], e["action"]) for e in planner.log.entries()]
-    assert ("item_call", "place") in kinds
+    assert ("attention_batch", "place") in kinds
     assert ("item_call", "answered") in kinds
     # The same item is not called about twice in a day.
     asyncio.run(driver.tick(_at(11, 0)))

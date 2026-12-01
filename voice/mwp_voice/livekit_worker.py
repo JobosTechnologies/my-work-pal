@@ -107,6 +107,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import sys
 import tempfile
@@ -114,6 +115,8 @@ import uuid
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger("mwp_voice.livekit_worker")
 
 from .business_registry import (
     BusinessRecord,
@@ -698,7 +701,17 @@ def caller_is_verified(
     return phone_numbers_match(caller_number, owner_phone)
 
 
-async def _await_callee(ctx: Any) -> None:
+# How long an outbound job waits for the callee to join before the
+# job gives up (WP39). The dial path waits until answered before the
+# participant is created, so a healthy call joins in seconds; the
+# timeout exists for the calls that will never join — a dispatch
+# whose dial failed after the job started, a carrier that dropped
+# the leg — where waiting forever would strand the agent in an
+# empty room until the job framework reaped it.
+OUTBOUND_WAIT_TIMEOUT_SECONDS = 90.0
+
+
+async def _await_callee(ctx: Any) -> bool:
     """On an outbound job, wait until the person called has joined.
 
     The dial path dispatches the agent first and dials second, so without
@@ -708,10 +721,242 @@ async def _await_callee(ctx: Any) -> None:
     participant joins the room when the call is answered, so waiting for
     it is waiting for the answer. Inbound jobs return at once: the caller
     is already in the room when the agent is dispatched to them.
+
+    Returns False when the wait times out (WP39): the callee is
+    never joining, and the caller ends the job instead of speaking
+    into an empty room.
     """
     identity = outbound_wait_target(getattr(ctx.job, "metadata", None))
-    if identity is not None:
-        await ctx.wait_for_participant(identity=identity)
+    if identity is None:
+        return True
+    try:
+        await asyncio.wait_for(
+            ctx.wait_for_participant(identity=identity),
+            timeout=OUTBOUND_WAIT_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        logger.warning(
+            "outbound job: callee %s did not join within %.0fs; ending the job",
+            identity,
+            OUTBOUND_WAIT_TIMEOUT_SECONDS,
+        )
+        return False
+    return True
+
+
+def call_context(metadata: str | None) -> dict[str, str]:
+    """The dispatch metadata as a flat string dict (WP39).
+
+    The scheduler driver stamps each outbound dispatch with its call
+    context — ``call_kind`` (morning_brief / item_call /
+    attention_batch / urgent), the item id(s) the call covers, and
+    the morning attempt — so the worker that answers can record the
+    call's outcome against the right planner entries. Anything
+    malformed is an empty context: the call still works, only the
+    outcome recording falls back to a plain log line.
+    """
+    if not metadata:
+        return {}
+    try:
+        meta = json.loads(metadata)
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(meta, dict):
+        return {}
+    return {str(k): str(v) for k, v in meta.items()}
+
+
+def _outcome_planner(
+    bridge: Any,
+    business: BusinessRecord | None,
+    *,
+    owner_name: str,
+    business_name: str,
+    assistant_name: str,
+) -> Any:
+    """A planner over the same call log the scheduler driver uses.
+
+    The worker records a voicemail outcome through the planner so
+    the follow-up rule — the planner's own logic — schedules the
+    one follow-up; that only works if both sides write to the same
+    log with the same rules. The log path and rules therefore mirror
+    scheduler_driver's builders exactly: the business's workspace
+    log in registry mode, MWP_CALL_LOG_PATH or the default home
+    path in single-business mode, and the workspace's call rules.
+    """
+    from .scheduler import CallLog, CallSettings, OutboundPlanner
+    from .voice_config import resolve_call_rules
+
+    if business is not None:
+        log_path = Path(business.workspace_root) / "call-log.jsonl"
+        timezone = business.timezone or "America/New_York"
+        rules_kwargs = resolve_call_rules(
+            business.call_rules_section()
+        ).settings_kwargs()
+    else:
+        raw = (os.environ.get("MWP_CALL_LOG_PATH") or "").strip()
+        log_path = (
+            Path(raw) if raw else Path.home() / ".myworkpal" / "call-log.jsonl"
+        )
+        timezone = (os.environ.get("MWP_TIMEZONE") or "").strip() or "America/New_York"
+        from .scheduler_driver import _workspace_call_rules
+
+        rules_kwargs = _workspace_call_rules(bridge).settings_kwargs()
+    settings = CallSettings(
+        owner_name=owner_name,
+        business_name=business_name,
+        assistant_name=assistant_name,
+        timezone=timezone,
+        **rules_kwargs,
+    )
+    return OutboundPlanner(settings, CallLog(log_path))
+
+
+def _record_voicemail_outcome(
+    ctx: Any,
+    *,
+    bridge: Any,
+    business: BusinessRecord | None,
+    owner_name: str,
+    business_name: str,
+    assistant_name: str,
+) -> None:
+    """Record this call's attempt as voicemail, through the planner.
+
+    The outcome entries carry the room as ``call_ref`` — the same
+    ref the driver recorded its SIP-layer outcome under — so the
+    pair counts as ONE attempt (CallLog.count_item_attempts) and
+    the planner schedules exactly one follow-up. For the morning
+    brief the no-answer outcome feeds the retry rule, whose
+    derivation in the driver reads the last outcome in the log.
+    Never raises: a recording failure is logged and the call still
+    ends cleanly.
+    """
+    try:
+        planner = _outcome_planner(
+            bridge,
+            business,
+            owner_name=owner_name,
+            business_name=business_name,
+            assistant_name=assistant_name,
+        )
+        from datetime import datetime
+
+        now = datetime.now(planner.settings.tz)
+        context = call_context(getattr(ctx.job, "metadata", None))
+        room = str(getattr(getattr(ctx, "room", None), "name", "") or "") or None
+        kind = context.get("call_kind")
+        if kind == "morning_brief":
+            try:
+                attempt = int(context.get("attempt") or 0)
+            except ValueError:
+                attempt = 0
+            planner.record_morning_outcome(now, answered=False, attempt=attempt)
+        elif kind == "attention_batch":
+            item_ids = [
+                i for i in (context.get("item_ids") or "").split(",") if i
+            ]
+            for item_id in item_ids:
+                planner.record_item_call_outcome(
+                    now, item_id, outcome="voicemail", call_ref=room
+                )
+            if not item_ids:
+                planner.log.append(
+                    "call", "voicemail", "answering machine detected", now
+                )
+        elif kind == "item_call" or context.get("item_id"):
+            planner.record_item_call_outcome(
+                now,
+                context.get("item_id", ""),
+                outcome="voicemail",
+                call_ref=room,
+            )
+        elif kind == "urgent":
+            extra = (
+                {"item_id": context["item_id"]} if context.get("item_id") else {}
+            )
+            planner.log.append(
+                "urgent", "voicemail", "answering machine detected", now, **extra
+            )
+        else:
+            planner.log.append(
+                "call", "voicemail", "answering machine detected", now
+            )
+    except Exception:
+        logger.exception("voicemail outcome could not be recorded; the call still ends")
+
+
+async def _hang_up(ctx: Any) -> None:
+    """End the call: delete the room (which drops every leg), then shut down."""
+    try:
+        from livekit import api
+
+        await ctx.api.room.delete_room(
+            api.DeleteRoomRequest(room=str(ctx.room.name))
+        )
+    except Exception:
+        pass  # the shutdown below still ends the job; the room reaps itself
+    try:
+        ctx.shutdown()
+    except Exception:
+        pass
+
+
+async def _screen_outbound(
+    ctx: Any,
+    session: Any,
+    *,
+    bridge: Any,
+    business: BusinessRecord | None,
+    owner_name: str,
+    business_name: str,
+    assistant_name: str,
+) -> None:
+    """WP39: run answering-machine detection on an outbound call.
+
+    On a machine verdict: the planner's fixed generic voicemail is
+    spoken, the attempt is recorded as voicemail, and the call ends.
+    Anything else returns silently and the conversation proceeds.
+    A failure anywhere in the screen is contained: the call is
+    worth more than the detection.
+    """
+    try:
+        from .amd import screen_outbound_call
+
+        planner = _outcome_planner(
+            bridge,
+            business,
+            owner_name=owner_name,
+            business_name=business_name,
+            assistant_name=assistant_name,
+        )
+
+        async def _say(line: str) -> None:
+            await session.say(line, allow_interruptions=False)
+
+        def _record() -> None:
+            _record_voicemail_outcome(
+                ctx,
+                bridge=bridge,
+                business=business,
+                owner_name=owner_name,
+                business_name=business_name,
+                assistant_name=assistant_name,
+            )
+
+        outcome = await screen_outbound_call(
+            session,
+            participant_identity=outbound_wait_target(
+                getattr(ctx.job, "metadata", None)
+            ),
+            voicemail_text=planner.voicemail_message(),
+            say=_say,
+            record_voicemail=_record,
+        )
+        if outcome == "voicemail":
+            await _hang_up(ctx)
+    except Exception:
+        logger.exception("amd screen failed; the call proceeds without it")
 
 
 async def _entrypoint(ctx: Any) -> None:
@@ -749,7 +994,8 @@ async def _entrypoint(ctx: Any) -> None:
         pass  # VAD is an enhancement; the session still runs without it.
     session = AgentSession(**session_kwargs)
     await ctx.connect()
-    await _await_callee(ctx)
+    if not await _await_callee(ctx):
+        return  # the callee never joined; nobody to talk to
     job_metadata = getattr(ctx.job, "metadata", None)
     is_outbound = outbound_wait_target(job_metadata) is not None
     # The morning brief call follows the target script
@@ -935,6 +1181,22 @@ async def _entrypoint(ctx: Any) -> None:
 
     ctx.room.on("sip_dtmf_received", _on_dtmf)
     await session.start(agent, room=ctx.room)
+    if is_outbound:
+        # WP39: answering-machine detection, before the conversation
+        # gets going. On a machine verdict the generic voicemail is
+        # left, the attempt is recorded as voicemail through the
+        # planner (the one follow-up follows from that), and the
+        # call ends. On a human or unknown verdict this returns
+        # without touching anything and the call proceeds.
+        await _screen_outbound(
+            ctx,
+            session,
+            bridge=bridge,
+            business=business,
+            owner_name=owner_name,
+            business_name=business_name,
+            assistant_name=assistant_name,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -999,6 +1261,7 @@ async def place_outbound_call_async(
     lk: Any = None,
     caller_id: str | None = None,
     business_id: str | None = None,
+    metadata: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """Place one outbound call and put the agent in its room.
 
@@ -1016,6 +1279,17 @@ async def place_outbound_call_async(
     the trunk to send from the business's number. ``business_id``
     rides in the dispatch metadata so the worker that answers opens
     the same business's workspace.
+
+    WP39: ``metadata`` carries the scheduler's call context —
+    call_kind, the item id(s) the call covers, the morning attempt —
+    into the dispatch metadata, where the answering worker reads it
+    to record the call's outcome (the voicemail path). And a failed
+    dial now deletes the dispatch it created before the error
+    propagates: without the cleanup the agent job starts anyway,
+    waits for a participant that will never join, and hangs in an
+    empty room. The cleanup is best-effort (a dispatch that cannot
+    be deleted is still bounded by the job's participant-wait
+    timeout) and never masks the dial's own error.
     """
     config = resolve_outbound_config() if config is None else config
     if not config.provisioned:
@@ -1037,24 +1311,45 @@ async def place_outbound_call_async(
         }
         if business_id:
             dispatch_metadata["business_id"] = business_id
-        await lk.agent_dispatch.create_dispatch(
+        if metadata:
+            dispatch_metadata.update(
+                {str(k): str(v) for k, v in metadata.items()}
+            )
+        dispatch = await lk.agent_dispatch.create_dispatch(
             api.CreateAgentDispatchRequest(
                 agent_name=AGENT_NAME,
                 room=room_name,
                 metadata=json.dumps(dispatch_metadata),
             )
         )
-        participant = await lk.sip.create_sip_participant(
-            api.CreateSIPParticipantRequest(
-                sip_trunk_id=trunk_id,
-                sip_call_to=to_number,
-                sip_number=config.caller_id,
-                room_name=room_name,
-                participant_identity=f"sip-{to_number}",
-                participant_name="Owner (outbound call)",
-                wait_until_answered=True,
+        try:
+            participant = await lk.sip.create_sip_participant(
+                api.CreateSIPParticipantRequest(
+                    sip_trunk_id=trunk_id,
+                    sip_call_to=to_number,
+                    sip_number=config.caller_id,
+                    room_name=room_name,
+                    participant_identity=f"sip-{to_number}",
+                    participant_name="Owner (outbound call)",
+                    wait_until_answered=True,
+                )
             )
-        )
+        except Exception:
+            dispatch_id = getattr(dispatch, "id", None)
+            delete_dispatch = getattr(
+                getattr(lk, "agent_dispatch", None), "delete_dispatch", None
+            )
+            if dispatch_id and callable(delete_dispatch):
+                try:
+                    await delete_dispatch(dispatch_id, room_name)
+                except Exception:
+                    logger.exception(
+                        "failed dial cleanup: dispatch %s for room %s "
+                        "could not be deleted",
+                        dispatch_id,
+                        room_name,
+                    )
+            raise
         return {
             "room": room_name,
             "trunk_id": trunk_id,
@@ -1075,6 +1370,7 @@ def place_outbound_call(
     lk: Any = None,
     caller_id: str | None = None,
     business_id: str | None = None,
+    metadata: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """Synchronous form of :func:`place_outbound_call_async`.
 
@@ -1093,6 +1389,7 @@ def place_outbound_call(
             lk=lk,
             caller_id=caller_id,
             business_id=business_id,
+            metadata=metadata,
         )
     )
 
@@ -1193,6 +1490,37 @@ def main(argv: list[str] | None = None) -> int:
     elif argv is None or "download-files" not in argv:
         print("Outbound calling: not provisioned (inbound only).")
     if argv is None or "download-files" not in argv:
+        # The scheduler drivers start FIRST (WP39): the consumers the
+        # planner's decisions always needed. They run on their own
+        # threads with their own event loops, started here and never
+        # touched by a live call; a failure to start is logged inside
+        # the starter while the worker carries on. In registry mode
+        # (WP23) there is one driver per business, each over that
+        # business's workspace and ringing that business's owner from
+        # that business's number; otherwise the single WP21 driver
+        # serves the environment's one business. Either way a driver
+        # starts only when it is enabled, outbound is provisioned,
+        # and an owner phone exists. Starting them before the daily
+        # loop matters since WP39: the loop's urgent step fires into
+        # the single-business driver through the urgent registry, and
+        # the driver must be registered before the loop's first run
+        # can reach that step.
+        registry = _business_registry()
+        if registry is not None:
+            from .scheduler_driver import start_drivers_in_background
+
+            threads = start_drivers_in_background(
+                registry=registry, bridge_for=_bridge_for_business
+            )
+            if threads:
+                print(
+                    f"Scheduler drivers: running for {len(threads)} business(es)."
+                )
+        else:
+            from .scheduler_driver import start_driver_in_background
+
+            if start_driver_in_background(bridge_factory=_build_bridge) is not None:
+                print("Scheduler driver: running (planner decisions will be dialled).")
         # The daily loop (WP26): the foundation's daily operating loop
         # on a timer, over the same real workspace the calls use. It
         # needs no phone and no outbound trunk — only the workspace —
@@ -1225,32 +1553,6 @@ def main(argv: list[str] | None = None) -> int:
 
         if start_meeting_bot_in_background() is not None:
             print("Meeting bot driver: running (bots join meetings when auto-join is on).")
-        # The scheduler drivers: the consumers the planner's decisions
-        # always needed. They run on their own threads with their own
-        # event loops, started here and never touched by a live call; a
-        # failure to start is logged inside the starter while the
-        # worker carries on. In registry mode (WP23) there is one
-        # driver per business, each over that business's workspace and
-        # ringing that business's owner from that business's number;
-        # otherwise the single WP21 driver serves the environment's
-        # one business. Either way a driver starts only when it is
-        # enabled, outbound is provisioned, and an owner phone exists.
-        registry = _business_registry()
-        if registry is not None:
-            from .scheduler_driver import start_drivers_in_background
-
-            threads = start_drivers_in_background(
-                registry=registry, bridge_for=_bridge_for_business
-            )
-            if threads:
-                print(
-                    f"Scheduler drivers: running for {len(threads)} business(es)."
-                )
-        else:
-            from .scheduler_driver import start_driver_in_background
-
-            if start_driver_in_background(bridge_factory=_build_bridge) is not None:
-                print("Scheduler driver: running (planner decisions will be dialled).")
     agents.cli.run_app(
         agents.WorkerOptions(entrypoint_fnc=_entrypoint, agent_name=AGENT_NAME)
     )

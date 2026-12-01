@@ -78,6 +78,22 @@ production-only, both contained exactly like the intake:
   whether anything changed — the brief surfaces it as one line,
   "Notes updated", and nothing more.
 
+WP39 adds the last step on the same terms — injectable,
+production-only, contained:
+
+* The urgent step scores the run's candidates with the call brain
+  (``call_brain.score_candidate``): the review queue's waiting items
+  (WP38's ``collect_queue_candidates``) and the deadlines detail's
+  overdue entries. Every candidate at or above the workspace's
+  ``urgent_threshold`` is passed to the urgent trigger — in
+  production the scheduler driver's ``request_urgent``, reached
+  through its thread-safe registry — whose planner then decides
+  place / hold under the usual limits, quiet hours and spacing.
+  With the trigger wired, the result's ``urgent`` count is the
+  number of items actually passed to it (before WP39 the tally was
+  the briefing's own count and nothing was ever passed anywhere);
+  a hand-composed run with no trigger keeps the WP38 tally.
+
 Cadence and coexistence:
 
 * The driver ticks every ``MWP_DAILY_LOOP_TICK_SECONDS`` (default
@@ -150,7 +166,8 @@ class DailyRunResult:
     run_id: str | None = None
     scanned: int | None = None  # messages the inbox source returned
     findings: int | None = None  # suggestions the scan produced
-    urgent: int | None = None  # urgent items in the live briefing
+    urgent: int | None = None  # urgent items in the live briefing; with the
+    # WP39 urgent trigger wired, the items actually passed to request_urgent
     queue_total: int | None = None  # review queue size after the run
     queue_new: int | None = None  # growth over the pre-run snapshot
     failure: str | None = None  # exception class when status is failed
@@ -301,14 +318,139 @@ def _production_intake(root: Path, config: Any) -> Mapping[str, Any]:
 
 
 # A core step (WP38) is the core-five module's surface the loop uses:
-# today just the deadlines detail. Tests inject fakes; production
-# composes the real module.
+# the deadlines detail, and (WP39) the queue candidates the urgent
+# step scores. Tests inject fakes; production composes the real
+# module.
 def _load_core() -> SimpleNamespace:
     from . import core_five
 
     return SimpleNamespace(
         collect_deadlines_detail=core_five.collect_deadlines_detail,
+        collect_queue_candidates=core_five.collect_queue_candidates,
     )
+
+
+# An urgent trigger (WP39) takes one scored candidate dict (the
+# call brain's ScoredCandidate.as_dict shape) and returns True when
+# the item was actually handed to the scheduler's urgent road.
+# Tests inject fakes; production fires into the registered driver.
+UrgentTrigger = Callable[[Mapping[str, Any]], bool]
+
+
+def _production_urgent_trigger(candidate: Mapping[str, Any]) -> bool:
+    """Fire one urgent candidate into the scheduler driver (WP39).
+
+    The driver registers itself when it starts (scheduler_driver's
+    urgent registry); with no driver running — outbound
+    unprovisioned, or the driver off — nothing is passed anywhere
+    and this returns False, which is what the run's urgent count
+    then honestly reports.
+    """
+    from .scheduler_driver import fire_urgent
+
+    summary = str(candidate.get("summary") or candidate.get("item_id") or "")
+    return fire_urgent(
+        f"urgent (score {candidate.get('score')}): {summary}",
+        item_id=str(candidate.get("item_id") or "") or None,
+        score=int(candidate.get("score") or 0),
+        parts=dict(candidate.get("parts") or {}),
+    )
+
+
+def _urgent_candidates(
+    core: SimpleNamespace,
+    config: Any,
+    deadlines_detail: Mapping[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """The urgent step's candidates: queue items + overdue deadlines.
+
+    Queue candidates come from WP38's collector (id, type, risk,
+    summary, created_at). Overdue deadlines become candidates of
+    their own — an overdue date is an urgent trigger even when no
+    queue item exists for it (the task's own example). A collector
+    that fails yields its empty half, never a crashed step.
+    """
+    candidates: list[dict[str, Any]] = []
+    try:
+        for row in core.collect_queue_candidates(config) or []:
+            if isinstance(row, Mapping):
+                candidates.append({**dict(row), "kind": "queue"})
+    except Exception:
+        pass
+    if isinstance(deadlines_detail, Mapping):
+        for entry in deadlines_detail.get("overdue") or []:
+            if not isinstance(entry, Mapping):
+                continue
+            name = str(entry.get("name") or "")
+            candidates.append(
+                {
+                    "id": f"deadline:{name}",
+                    "kind": "deadline",
+                    "name": name,
+                    "summary": (
+                        f"Overdue deadline: {name} "
+                        f"(due {entry.get('due_date')})"
+                    ),
+                    "days_until": entry.get("days_until"),
+                    "due_date": entry.get("due_date"),
+                }
+            )
+    return candidates
+
+
+def _run_urgent_step(
+    core: SimpleNamespace,
+    config: Any,
+    *,
+    deadlines_detail: Mapping[str, Any] | None,
+    now: datetime,
+    trigger: UrgentTrigger,
+) -> int:
+    """Score the candidates; pass the urgent ones to the trigger.
+
+    Returns how many items the trigger actually accepted. Scoring
+    uses the workspace's own call rules (thresholds and type lists
+    from its ``call_rules`` section) and its known people, resolved
+    here from the loaded config; anything unreadable falls back to
+    the default rules rather than failing the run.
+    """
+    from .call_brain import known_people_from_config, score_candidates
+    from .voice_config import resolve_call_rules
+
+    section: Any = None
+    briefing: Any = None
+    try:
+        section = config.get("call_rules")
+        delivery = config.get("delivery")
+        if isinstance(delivery, Mapping):
+            briefing = delivery.get("briefing_time")
+    except Exception:
+        section = None
+    rules = resolve_call_rules(
+        section if isinstance(section, Mapping) else None,
+        briefing_time=briefing,
+    )
+    try:
+        people = known_people_from_config(config)
+    except Exception:
+        people = []
+    scored = score_candidates(
+        _urgent_candidates(core, config, deadlines_detail),
+        now=now,
+        rules=rules,
+        known_people=people,
+    )
+    passed = 0
+    for candidate in scored:
+        if candidate.score < rules.urgent_threshold:
+            continue
+        try:
+            accepted = trigger(candidate.as_dict())
+        except Exception:
+            accepted = False
+        if accepted:
+            passed += 1
+    return passed
 
 
 # A knowledge step (WP38) takes the workspace root, the loaded config
@@ -356,6 +498,7 @@ def run_daily_once(
     intake: Intake | None = None,
     core: SimpleNamespace | None = None,
     knowledge: Knowledge | None = None,
+    urgent: UrgentTrigger | None = None,
 ) -> DailyRunResult:
     """Run the foundation's daily loop once over the workspace at ``root``.
 
@@ -415,10 +558,12 @@ def run_daily_once(
     # payload's counts exactly as they were.
     deadlines_overdue: int | None = None
     deadlines_due_soon: int | None = None
+    deadlines_detail: Mapping[str, Any] | None = None
     if failure is None and core is not None:
         try:
             detail = core.collect_deadlines_detail(config)
             if isinstance(detail, Mapping) and detail.get("available"):
+                deadlines_detail = detail
                 overdue_list = detail.get("overdue") or []
                 soon_list = detail.get("due_soon") or []
                 deadlines_overdue = len(overdue_list)
@@ -463,6 +608,24 @@ def run_daily_once(
                 knowledge_updated = bool(knowledge_result.get("changed"))
         except Exception as exc:
             knowledge_failure = type(exc).__name__
+    # WP39: the urgent step runs last, over the freshest queue (the
+    # intake may have added items). With a trigger wired, the run's
+    # urgent count becomes the number of items actually passed to
+    # request_urgent — the tally the step can stand behind. Without
+    # one, the WP38 tally (the briefing's count plus overdue
+    # deadlines) stands as it was. Contained like the other steps:
+    # a failure leaves the counts exactly as they were.
+    if failure is None and core is not None and urgent is not None:
+        try:
+            counts["urgent"] = _run_urgent_step(
+                core,
+                config,
+                deadlines_detail=deadlines_detail,
+                now=now,
+                trigger=urgent,
+            )
+        except Exception:
+            pass
     return DailyRunResult(
         status=STATUS_FAILED if failure is not None else STATUS_RAN,
         date=date,
@@ -497,6 +660,7 @@ def _production_runner(root: Path, now: datetime) -> DailyRunResult:
         intake=_production_intake,
         core=_load_core(),
         knowledge=_production_knowledge,
+        urgent=_production_urgent_trigger,
     )
 
 

@@ -84,6 +84,19 @@ config on every tick — a settings change the owner makes in the app
 is the rule the next planning cycle uses, with no worker restart.
 Registry-mode drivers keep their build-time rules: their records
 live in the registry, not in a workspace this driver can re-read.
+
+WP39 replaces the per-item first calls with the call brain: waiting
+items are scored (call_brain.py) and offered to the planner's
+plan_attention_batch, which assembles ONE call for everything worth
+ringing about — the top items in detail, the rest as a count — and
+logs a decision for every item it judged. The batch's items ride in
+the dispatch metadata (kind + item ids), so the worker that answers
+knows exactly which items the call covers; that is also how a
+voicemail verdict the worker records (amd.py) finds its items. The
+driver also becomes the daily loop's urgent road: the single-
+business driver registers itself as the process's urgent target,
+and the loop's urgent step fires scored items into request_urgent
+through a thread-safe hop onto this driver's own event loop.
 """
 from __future__ import annotations
 
@@ -102,9 +115,11 @@ _SCRIPTS = Path(__file__).resolve().parent.parents[1] / "shared" / "scripts"
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 
+from .call_brain import known_people_from_config, score_candidates
 from .scheduler import (
     MAX_ATTEMPTS,
     RETRY_DELAYS,
+    BatchDecision,
     CallLog,
     CallSettings,
     Decision,
@@ -146,6 +161,7 @@ class SchedulerDriver:
         caller_id: str | None = None,
         business_id: str | None = None,
         rules_refresher: Callable[[], CallRules] | None = None,
+        brain_rules: Callable[[], CallRules] | None = None,
     ) -> None:
         self.planner = planner
         self.owner_phone = owner_phone
@@ -158,6 +174,16 @@ class SchedulerDriver:
         # driver's whole life (registry mode, and every driver built
         # before WP31).
         self._rules_refresher = rules_refresher
+        # WP39: where the call brain's rules come from each planning
+        # cycle — the same source as the planner's rules when the
+        # builder wires one (the workspace refresher, or a registry
+        # record's rules). Without one, the brain reads the
+        # thresholds off the planner's settings and no type lists.
+        self._brain_rules = brain_rules
+        # The driver's own event loop, captured by run() so other
+        # threads (the daily loop's urgent step) can hand urgent
+        # triggers to request_urgent safely.
+        self._loop: asyncio.AbstractEventLoop | None = None
         # WP23: in registry mode a driver serves ONE business, and its
         # calls present that business's own number as caller ID and
         # carry its business id in the dispatch metadata, so the worker
@@ -176,6 +202,11 @@ class SchedulerDriver:
         # record of decisions, this only stops the driver re-asking
         # (and re-logging the same hold) on every tick.
         self._held_until: dict[str, datetime] = {}
+        # WP39: the last batch plan's fingerprint (item:score:key per
+        # scored item). An unchanged queue is not re-planned until
+        # its hold expires — the planner logs per item, and the same
+        # no-call decisions must not repeat every tick.
+        self._last_batch_fingerprint: str | None = None
 
     # -- seams -------------------------------------------------------------
 
@@ -193,7 +224,9 @@ class SchedulerDriver:
         """Dialling is possible at all: provisioned, with a number to ring."""
         return self._provisioned() and bool(self.owner_phone)
 
-    async def _dial_number(self, reason: str) -> dict[str, str]:
+    async def _dial_number(
+        self, reason: str, *, metadata: Mapping[str, str] | None = None
+    ) -> dict[str, str]:
         if self._dial is not None:
             if self.caller_id or self.business_id:
                 # Registry mode (WP23): a custom dial used here must
@@ -216,6 +249,7 @@ class SchedulerDriver:
             config=self._outbound_config,
             caller_id=self.caller_id,
             business_id=self.business_id,
+            metadata=dict(metadata) if metadata else None,
         )
 
     def _item_pending(self, item_id: str) -> bool | None:
@@ -233,23 +267,34 @@ class SchedulerDriver:
 
     # -- dialling one decision ----------------------------------------------
 
-    async def _place(self, now: datetime, *, kind: str, reason: str, item_id: str | None = None) -> bool:
-        """Dial once. True: answered at the SIP layer. False: not answered.
+    async def _place(
+        self,
+        now: datetime,
+        *,
+        kind: str,
+        reason: str,
+        item_id: str | None = None,
+        metadata: Mapping[str, str] | None = None,
+    ) -> dict[str, str] | None:
+        """Dial once. The dial result on answer; None when not answered.
 
         A dial that raises is both: recorded here as a ``dial_failed``
         log entry with the error, and reported as not answered so the
-        planner's retry and follow-up rules apply to it.
+        planner's retry and follow-up rules apply to it. The result
+        carries the call's room, which callers pass back to the
+        planner as the outcomes' ``call_ref`` (WP39) — the worker's
+        answering-machine verdict for the same room then counts as
+        the same attempt, not a second one.
         """
         try:
-            await self._dial_number(reason)
-            return True
+            return await self._dial_number(reason, metadata=metadata)
         except Exception as exc:  # a failed dial must never crash the tick
             extra = {"item_id": item_id} if item_id else {}
             self.planner.log.append(
                 "driver", "dial_failed", f"{kind} call failed to dial: {exc}", now, **extra
             )
             logger.warning("scheduler driver: %s call to the owner failed to dial: %s", kind, exc)
-            return False
+            return None
 
     # -- the morning brief ----------------------------------------------------
 
@@ -272,7 +317,12 @@ class SchedulerDriver:
         outcomes = [
             (i, e) for i, e in enumerate(entries) if e.get("action") in ("answered", "no_answer")
         ]
-        if any(e.get("action") == "answered" for _, e in outcomes):
+        # The LAST outcome is the truth (WP39): a call the driver
+        # recorded "answered" at the SIP layer can be superseded by
+        # the worker's voicemail verdict for the same call (recorded
+        # as a no-answer outcome by the planner), and then the retry
+        # rule derives from that, not from the earlier entry.
+        if outcomes and outcomes[-1][1].get("action") == "answered":
             return None
         if outcomes:
             last_index, last = outcomes[-1]
@@ -308,7 +358,13 @@ class SchedulerDriver:
         if decision.action != "place":
             summary["morning"] = decision.action
             return
-        answered = await self._place(now, kind="morning_brief", reason=decision.reason)
+        result = await self._place(
+            now,
+            kind="morning_brief",
+            reason=decision.reason,
+            metadata={"call_kind": "morning_brief", "attempt": str(attempt)},
+        )
+        answered = result is not None
         self.planner.record_morning_outcome(now, answered=answered, attempt=attempt)
         summary["morning"] = "answered" if answered else "no_answer"
         summary["placed"] += 1
@@ -345,16 +401,129 @@ class SchedulerDriver:
             if decision.action != "place":
                 summary["followups_cancelled_or_stopped"] += 1
                 continue
-            answered = await self._place(
-                now, kind="followup", reason=decision.reason, item_id=item_id
+            result = await self._place(
+                now,
+                kind="followup",
+                reason=decision.reason,
+                item_id=item_id,
+                metadata={"call_kind": "item_call", "item_id": item_id},
             )
             self.planner.record_item_call_outcome(
-                now, item_id, outcome="answered" if answered else "no_answer"
+                now,
+                item_id,
+                outcome="answered" if result is not None else "no_answer",
+                call_ref=(result or {}).get("room"),
             )
             summary["followups"] += 1
             summary["placed"] += 1
 
-    async def _tick_first_calls(self, now: datetime, summary: dict[str, Any]) -> None:
+    # -- the call brain: batched attention calls (WP39) -------------------------
+
+    def _current_brain_rules(self) -> CallRules:
+        """The brain's rules for this cycle (see __init__'s note)."""
+        if self._brain_rules is not None:
+            try:
+                return self._brain_rules()
+            except Exception:
+                logger.exception(
+                    "scheduler driver: brain rules failed to resolve; "
+                    "using the planner's thresholds"
+                )
+        settings = self.planner.settings
+        return CallRules(
+            morning_call_time=settings.morning_call_time,
+            quiet_start=settings.quiet_start,
+            quiet_end=settings.quiet_end,
+            urgent_daily_limit=settings.urgent_daily_limit,
+            followup_gap=settings.followup_gap,
+            followup_daily_cap=settings.followup_daily_cap,
+            min_call_gap=settings.min_call_gap,
+            batch_threshold=settings.batch_threshold,
+            urgent_threshold=settings.urgent_threshold,
+        )
+
+    def _queue_candidates(self, items: list[Any]) -> list[dict[str, Any]]:
+        """Score-ready candidate dicts for the bridge's queue items.
+
+        The item itself carries the summary, the risk level and the
+        recipient (who is waiting). Type and creation time — which
+        drive the dedup key and the age part — are enriched from the
+        WP38 queue candidates over the bridge's config when the
+        bridge has one; without them the score simply earns 0 for
+        those parts, never a guess.
+        """
+        enrich: dict[str, Mapping[str, Any]] = {}
+        config = getattr(self.bridge, "config", None)
+        if config is not None:
+            try:
+                from . import core_five
+
+                for row in core_five.collect_queue_candidates(config):
+                    enrich[str(row.get("id") or "")] = row
+            except Exception:
+                logger.exception(
+                    "scheduler driver: queue enrichment failed; "
+                    "scoring the bare items"
+                )
+        candidates: list[dict[str, Any]] = []
+        for item in items:
+            item_id = str(item.action_id)
+            extra = enrich.get(item_id, {})
+            risk = getattr(item, "risk_level", None) or extra.get("risk")
+            if not risk and self.bridge is not None:
+                try:
+                    risk = self.bridge.risk_level(item_id)
+                except Exception:
+                    risk = None
+            candidates.append(
+                {
+                    "id": item_id,
+                    "kind": "queue",
+                    "summary": str(getattr(item, "summary", "") or ""),
+                    "type": str(extra.get("type") or ""),
+                    "risk": risk,
+                    "created_at": str(
+                        getattr(item, "created_at", None)
+                        or extra.get("created_at")
+                        or ""
+                    ),
+                    "who": getattr(item, "to", None) or "",
+                }
+            )
+        return candidates
+
+    def _known_people(self) -> list[str]:
+        config = getattr(self.bridge, "config", None)
+        if config is None:
+            return []
+        try:
+            return known_people_from_config(config)
+        except Exception:
+            return []
+
+    @staticmethod
+    def _batch_reason(decision: BatchDecision) -> str:
+        """The dial reason for a batch: the top items, then the count."""
+        tops = "; ".join(
+            str(i.get("summary") or i.get("item_id") or "")
+            for i in decision.detail_items
+        )
+        reason = f"{len(decision.items)} item(s) waiting for the owner: {tops}"
+        if decision.more_count:
+            reason += f"; and {decision.more_count} more in the app"
+        return reason
+
+    async def _tick_attention(self, now: datetime, summary: dict[str, Any]) -> None:
+        """Score the waiting queue and place at most one batched call.
+
+        Planning is throttled by a fingerprint of the scored queue:
+        the planner logs a decision per item, so re-planning an
+        unchanged queue every tick would flood the call log with the
+        same no-call entries. An unchanged fingerprint waits out the
+        hold the last plan set (a stop re-checks in 15 minutes; a
+        place waits out the minimum gap); any change — a new item,
+        a handled item, a moved score — plans again at once.
+        """
         if self.bridge is None:
             return
         try:
@@ -362,66 +531,136 @@ class SchedulerDriver:
         except Exception:
             logger.exception("scheduler driver: queue read failed")
             return
-        for item in items:
-            item_id = str(item.action_id)
-            if self.planner.log.count_item_attempts(item_id, now) > 0:
-                continue  # already called about today; its follow-up path owns it
-            if self.planner.pending_followup(item_id) is not None:
-                continue
-            placed_today = any(
-                e.get("kind") == "item_call"
-                and e.get("item_id") == item_id
-                and e.get("action") == "place"
-                and str(e.get("ts", "")).startswith(now.date().isoformat())
-                for e in self.planner.log.entries()
-            )
-            if placed_today:
-                continue  # placed by an earlier tick; outcome is that call's business
-            held_until = self._held_until.get(f"item:{item_id}")
-            if held_until is not None and now < held_until:
-                continue
-            decision = self.planner.plan_item_call(
-                now, item_id, reason=f"item waiting for the owner: {item.summary}"
-            )
-            if decision.action == "hold":
-                if in_quiet_hours(now, self.settings):
-                    self._held_until[f"item:{item_id}"] = next_outside_quiet_hours(
-                        now, self.settings
-                    )
-                else:
-                    self._held_until[f"item:{item_id}"] = now + timedelta(hours=1)
-                continue
-            if decision.action != "place":
-                continue
-            answered = await self._place(
-                now, kind="item_call", reason=decision.reason, item_id=item_id
-            )
+        if not items:
+            return
+        scored = score_candidates(
+            self._queue_candidates(items),
+            now=now,
+            rules=self._current_brain_rules(),
+            known_people=self._known_people(),
+        )
+        fingerprint = "|".join(
+            f"{s.item_id}:{s.score}:{s.dedup_key}" for s in scored
+        )
+        held_until = self._held_until.get("batch")
+        if (
+            fingerprint == self._last_batch_fingerprint
+            and held_until is not None
+            and now < held_until
+        ):
+            return
+        decision = self.planner.plan_attention_batch(
+            now, [s.as_dict() for s in scored]
+        )
+        self._last_batch_fingerprint = fingerprint
+        if decision.action == "hold":
+            if decision.next_attempt_at is not None:
+                self._held_until["batch"] = decision.next_attempt_at
+            elif in_quiet_hours(now, self.settings):
+                self._held_until["batch"] = next_outside_quiet_hours(
+                    now, self.settings
+                )
+            else:
+                self._held_until["batch"] = now + timedelta(hours=1)
+            return
+        if decision.action != "place":
+            self._held_until["batch"] = now + timedelta(minutes=15)
+            return
+        item_ids = [str(i.get("item_id") or "") for i in decision.items]
+        result = await self._place(
+            now,
+            kind="attention_batch",
+            reason=self._batch_reason(decision),
+            metadata={
+                "call_kind": "attention_batch",
+                "item_ids": ",".join(item_ids),
+            },
+        )
+        answered = result is not None
+        call_ref = (result or {}).get("room")
+        for item_id in item_ids:
             self.planner.record_item_call_outcome(
-                now, item_id, outcome="answered" if answered else "no_answer"
+                now,
+                item_id,
+                outcome="answered" if answered else "no_answer",
+                call_ref=call_ref,
             )
-            summary["first_calls"] += 1
-            summary["placed"] += 1
+        self._held_until["batch"] = now + self.settings.min_call_gap
+        summary["first_calls"] += 1
+        summary["batch_items"] = len(item_ids)
+        summary["placed"] += 1
 
     # -- urgent calls (event-driven) --------------------------------------------
 
-    async def request_urgent(self, reason: str, *, now: datetime | None = None) -> Decision:
+    async def request_urgent(
+        self,
+        reason: str,
+        *,
+        now: datetime | None = None,
+        item_id: str | None = None,
+        score: int | None = None,
+        parts: dict[str, int] | None = None,
+    ) -> Decision:
         """An urgent-attention trigger: ask the planner, dial on "place".
 
         The planner's decision is consumed only when dialling is
         possible; an unprovisioned driver holds without asking, so the
         log never records a "place" that did not ring (the daily limit
-        counts those).
+        counts those). WP39: a trigger that carries a brain score (the
+        daily loop's urgent step) hands it to the planner, which logs
+        the decision with the score and its parts.
         """
         now = self._now() if now is None else now
         if not self._active():
             return Decision("hold", "outbound not provisioned; urgent call not placed")
-        decision = self.planner.request_urgent_call(now, reason)
+        decision = self.planner.request_urgent_call(
+            now, reason, item_id=item_id, score=score, parts=parts
+        )
         if decision.action == "place":
-            answered = await self._place(now, kind="urgent", reason=reason)
+            metadata = {"call_kind": "urgent"}
+            if item_id:
+                metadata["item_id"] = item_id
+            result = await self._place(
+                now, kind="urgent", reason=reason, metadata=metadata
+            )
             self.planner.log.append(
-                "urgent", "answered" if answered else "no_answer", reason, now
+                "urgent",
+                "answered" if result is not None else "no_answer",
+                reason,
+                now,
             )
         return decision
+
+    def request_urgent_threadsafe(
+        self,
+        reason: str,
+        *,
+        item_id: str | None = None,
+        score: int | None = None,
+        parts: dict[str, int] | None = None,
+    ) -> bool:
+        """Hand an urgent trigger to this driver from another thread.
+
+        The daily loop runs on its own thread; the driver owns an
+        event loop (captured by run()). Returns True when the trigger
+        was submitted to that loop — the planner's decision then
+        happens there, in the driver's own context — and False when
+        the driver is not running, so the caller (the loop's urgent
+        step) can count honestly what it actually passed on.
+        """
+        loop = self._loop
+        if loop is None or loop.is_closed() or not loop.is_running():
+            return False
+        try:
+            asyncio.run_coroutine_threadsafe(
+                self.request_urgent(
+                    reason, item_id=item_id, score=score, parts=parts
+                ),
+                loop,
+            )
+        except RuntimeError:
+            return False
+        return True
 
     # -- the tick and the loop ----------------------------------------------------
 
@@ -469,6 +708,7 @@ class SchedulerDriver:
             "status": "idle",
             "placed": 0,
             "first_calls": 0,
+            "batch_items": 0,
             "followups": 0,
             "followups_cancelled_or_stopped": 0,
         }
@@ -482,11 +722,12 @@ class SchedulerDriver:
         self._refresh_rules()
         await self._tick_morning(now, summary)
         await self._tick_followups(now, summary)
-        await self._tick_first_calls(now, summary)
+        await self._tick_attention(now, summary)
         return summary
 
     async def run(self, stop: asyncio.Event | None = None) -> None:
         """Tick on the interval until stopped. A failed tick never ends it."""
+        self._loop = asyncio.get_running_loop()
         while stop is None or not stop.is_set():
             try:
                 await self.tick()
@@ -600,6 +841,10 @@ def build_driver_from_env(
         outbound_config=outbound,
         tick_seconds=driver_settings.tick_seconds,
         rules_refresher=refresher,
+        # WP39: the brain reads its rules from the same source the
+        # planner's rules refresh from, so a settings write moves
+        # both together.
+        brain_rules=refresher,
     )
 
 
@@ -619,6 +864,10 @@ def start_driver_in_background(
         driver = build_driver_from_env(bridge=bridge, env=env)
         if driver is None:
             return None
+        # WP39: the daily loop's urgent step fires into this driver
+        # (the loop serves the same single workspace; registry mode
+        # has no daily loop and never registers here).
+        set_active_urgent_driver(driver)
 
         def _run() -> None:
             try:
@@ -634,6 +883,47 @@ def start_driver_in_background(
     except Exception:
         logger.exception("scheduler driver failed to start; worker continues without it")
         return None
+
+
+# -- the daily loop's urgent road (WP39) -----------------------------------------
+# The daily loop and the scheduler driver share a process but no
+# objects: separate threads, separate cadences, neither waits on the
+# other (daily_loop.py's own contract). The urgent step needs one
+# narrow bridge between them — "this scored item crossed the urgent
+# threshold" — and this registry is it: the single-business driver
+# registers itself at start, the loop's production trigger fires
+# through fire_urgent, and an unregistered process (no driver, or
+# registry mode) answers False, which the loop counts honestly as
+# "not passed on".
+
+_active_urgent_driver: SchedulerDriver | None = None
+
+
+def set_active_urgent_driver(driver: SchedulerDriver | None) -> None:
+    """Register (or clear) the driver urgent triggers fire into."""
+    global _active_urgent_driver
+    _active_urgent_driver = driver
+
+
+def fire_urgent(
+    reason: str,
+    *,
+    item_id: str | None = None,
+    score: int | None = None,
+    parts: dict[str, int] | None = None,
+) -> bool:
+    """Fire one urgent trigger at the registered driver, if any.
+
+    True means the trigger was submitted to the driver's loop (its
+    planner then decides place / hold there); False means no driver
+    is registered or running, and nothing was passed anywhere.
+    """
+    driver = _active_urgent_driver
+    if driver is None:
+        return False
+    return driver.request_urgent_threadsafe(
+        reason, item_id=item_id, score=score, parts=parts
+    )
 
 
 # -- one driver per business (WP23) ----------------------------------------------
@@ -676,12 +966,13 @@ def build_drivers_from_registry(
     for record in registry.all():
         if not record.owner_phone:
             continue  # a business with no owner phone has nobody to ring
+        record_rules = resolve_call_rules(record.call_rules_section())
         settings = CallSettings(
             owner_name=record.owner_name or "the owner",
             business_name=record.business_name,
             assistant_name=record.assistant_name or "Pal",
             timezone=record.timezone or "America/New_York",
-            **resolve_call_rules(record.call_rules_section()).settings_kwargs(),
+            **record_rules.settings_kwargs(),
         )
         # The call log lives in the business's own workspace: one
         # business's calling history is that business's data.
@@ -697,6 +988,7 @@ def build_drivers_from_registry(
                 tick_seconds=driver_settings.tick_seconds,
                 caller_id=record.effective_caller_id or None,
                 business_id=record.business_id,
+                brain_rules=lambda rules=record_rules: rules,
             )
         )
     return drivers

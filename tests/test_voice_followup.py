@@ -74,9 +74,12 @@ def test_voicemail_outcome_schedules_the_followup_and_is_logged(tmp_path):
     assert outcome.next_attempt_at == _at(12, 2)
     kinds = [(e["kind"], e["action"]) for e in planner.log.entries()]
     assert ("item_call", "voicemail") in kinds
-    message = planner.voicemail_message("A quote approval is waiting.")
+    # WP39: the voicemail text is fixed and generic — it never
+    # carries the item's details (a mailbox is not a private channel).
+    message = planner.voicemail_message()
     assert "Demo Owner" in message and "Sample Co" in message
-    assert "A quote approval is waiting." in message
+    assert "A quote approval is waiting." not in message
+    assert "open the app or call back" in message
 
 
 def test_answered_call_schedules_nothing(tmp_path):

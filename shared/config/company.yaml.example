@@ -115,6 +115,30 @@ meetings:
   auto_join: false
   # join_platforms: ["zoom", "google_meet", "teams"]
 
+# Call rules (WP27, extended by the WP39 call brain) — when WorkPal
+# may ring the owner. The whole section is optional; every field
+# falls back to the built-in default shown. The brain scores each
+# waiting item 0-100 (deadline proximity, action risk, who is
+# waiting, how long it has waited, plus the type lists below) and
+# the thresholds decide what earns a call: an item at or above
+# urgent_threshold may ring on its own and fires the daily loop's
+# urgent trigger; items at or above batch_threshold ride together
+# in one batched call (a lone one below urgent waits for the
+# morning call); attention calls are spaced at least
+# min_gap_minutes apart, inside quiet hours nothing rings.
+# call_rules:
+#   morning_time: "08:00"
+#   quiet_start: "21:00"
+#   quiet_end: "07:00"
+#   urgent_limit: 3
+#   followup_gap_hours: 2
+#   followup_cap: 2
+#   min_gap_minutes: 20
+#   batch_threshold: 20
+#   urgent_threshold: 40
+#   urgent_types: ["mail.send"]   # action types scored +10
+#   muted_types: []               # action types scored -10
+
 # CRM pipeline stages used by Pipeline Manager. Keep names stable once data exists.
 sales_stages:
   - Lead
