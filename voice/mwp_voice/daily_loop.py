@@ -105,6 +105,22 @@ logged by class here; the tick's own outcome is the daily run's,
 unchanged. With no jobs store file the step is a no-op that never
 even loads the workspace config.
 
+WP49 puts the owner's switches over the standing work: the
+``daily_jobs`` section of company.yaml (voice_config's
+DailyJobs), written from the app's Settings through the WP31
+settings road. The driver resolves the switches fresh from the
+workspace file on every tick — a write lands on the next tick,
+no restart — and with ``daily_run`` off the tick settles without
+running and reports ``disabled``, which is not a failure: the
+day stays due, and switching the job back on runs it on a later
+tick. The production runner passes the same resolved switches
+into the run, which skips the intake step when ``meeting_notes``
+is off, the knowledge step when ``notes_upkeep`` is off, and the
+urgent step when ``urgent_calls`` is off. Hand-composed runs (no
+switches passed) run every step exactly as before, and the WP47
+starter jobs are never gated: they are work the owner asked for,
+not standing work.
+
 Cadence and coexistence:
 
 * The driver ticks every ``MWP_DAILY_LOOP_TICK_SECONDS`` (default
@@ -132,7 +148,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping
 
-from .voice_config import resolve_daily_loop_settings, resolve_workspace_dir
+from .voice_config import (
+    DailyJobs,
+    resolve_daily_jobs_for_workspace,
+    resolve_daily_loop_settings,
+    resolve_workspace_dir,
+)
 
 logger = logging.getLogger("mwp_voice.daily_loop")
 
@@ -162,6 +183,10 @@ STATUS_RAN = "ran"
 STATUS_FAILED = "failed"
 STATUS_NOT_DUE = "not_due"
 STATUS_BUSY = "busy"
+# WP49: the owner switched the daily run off; the tick settled
+# without running. Distinct from a failure — nothing is wrong,
+# and the day stays due for when the switch comes back on.
+STATUS_DISABLED = "disabled"
 
 
 class ConfigLoadError(RuntimeError):
@@ -510,6 +535,7 @@ def run_daily_once(
     core: SimpleNamespace | None = None,
     knowledge: Knowledge | None = None,
     urgent: UrgentTrigger | None = None,
+    daily_jobs: DailyJobs | None = None,
 ) -> DailyRunResult:
     """Run the foundation's daily loop once over the workspace at ``root``.
 
@@ -522,6 +548,11 @@ def run_daily_once(
     Never raises: any failure comes back as a failed result carrying
     the exception's class, and the run record (when one could be
     opened) is finished as failed so due-ness retries on the next tick.
+
+    ``daily_jobs`` (WP49) carries the owner's everyday-jobs switches
+    for this run: a step whose switch is off is skipped outright.
+    The production runner resolves and passes them; a hand-composed
+    run passes none and every step runs, exactly as before WP49.
     """
     now = now or datetime.now(timezone.utc)
     date = now.strftime("%Y-%m-%d")
@@ -597,10 +628,16 @@ def run_daily_once(
     # is built. Its failure is recorded by class and never turns a good
     # run failed — the day still settles, and the intake's own state
     # file makes tomorrow's retry skip whatever did get processed.
+    # WP49: the owner's meeting_notes switch gates the step — off,
+    # no transcripts are read at all.
     notes_new: int | None = None
     intake_failure: str | None = None
     intake_result: Mapping[str, Any] | None = None
-    if failure is None and intake is not None:
+    if (
+        failure is None
+        and intake is not None
+        and (daily_jobs is None or daily_jobs.meeting_notes)
+    ):
         try:
             intake_result = intake(root, config)
             if isinstance(intake_result, Mapping):
@@ -610,9 +647,14 @@ def run_daily_once(
     # WP38: the silent knowledge run comes last — it folds the
     # intake's new meeting notes into the workspace wiki. Same
     # containment: a failure is recorded by class, the day settles.
+    # WP49: the owner's notes_upkeep switch gates the step.
     knowledge_updated: bool | None = None
     knowledge_failure: str | None = None
-    if failure is None and knowledge is not None:
+    if (
+        failure is None
+        and knowledge is not None
+        and (daily_jobs is None or daily_jobs.notes_upkeep)
+    ):
         try:
             knowledge_result = knowledge(root, config, intake_result)
             if isinstance(knowledge_result, Mapping):
@@ -626,7 +668,15 @@ def run_daily_once(
     # one, the WP38 tally (the briefing's count plus overdue
     # deadlines) stands as it was. Contained like the other steps:
     # a failure leaves the counts exactly as they were.
-    if failure is None and core is not None and urgent is not None:
+    # WP49: the owner's urgent_calls switch gates the step — off,
+    # nothing is scored and nothing is passed to the urgent road;
+    # the WP38 tally stands, as it does with no trigger wired.
+    if (
+        failure is None
+        and core is not None
+        and urgent is not None
+        and (daily_jobs is None or daily_jobs.urgent_calls)
+    ):
         try:
             counts["urgent"] = _run_urgent_step(
                 core,
@@ -664,6 +714,17 @@ def run_daily_once(
 Runner = Callable[[Path, datetime], DailyRunResult]
 
 
+# An everyday-jobs resolver (WP49) takes the workspace root and
+# returns the owner's switches as persisted in its company.yaml.
+# Tests inject fakes; production resolves from the file, fresh on
+# every call, so a settings write is honoured on the next tick.
+JobsResolver = Callable[[Path], DailyJobs]
+
+
+def _production_daily_jobs(root: Path) -> DailyJobs:
+    return resolve_daily_jobs_for_workspace(root)
+
+
 def _production_runner(root: Path, now: datetime) -> DailyRunResult:
     return run_daily_once(
         root,
@@ -672,6 +733,7 @@ def _production_runner(root: Path, now: datetime) -> DailyRunResult:
         core=_load_core(),
         knowledge=_production_knowledge,
         urgent=_production_urgent_trigger,
+        daily_jobs=_production_daily_jobs(root),
     )
 
 
@@ -697,12 +759,16 @@ class DailyLoopDriver:
         tick_seconds: float = 300.0,
         runner: Runner | None = None,
         job_step: JobStep | None = None,
+        jobs_resolver: JobsResolver | None = None,
         now_fn: Callable[[], datetime] | None = None,
     ) -> None:
         self.workspace_root = Path(workspace_root)
         self.tick_seconds = tick_seconds
         self._runner = runner if runner is not None else _production_runner
         self._job_step = job_step if job_step is not None else _production_job_step
+        self._jobs_resolver = (
+            jobs_resolver if jobs_resolver is not None else _production_daily_jobs
+        )
         self._now_fn = now_fn or (lambda: datetime.now(timezone.utc))
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -740,6 +806,27 @@ class DailyLoopDriver:
                     "the worker is unaffected",
                     type(exc).__name__,
                 )
+            # WP49: the owner's daily_run switch, resolved fresh
+            # from the workspace file on this tick. Off, the tick
+            # settles without running and reports disabled — not a
+            # failure, and the day stays due. Contained like the
+            # rest: a resolver failure resolves to the defaults
+            # (all on), never to off.
+            try:
+                toggles = self._jobs_resolver(self.workspace_root)
+            except Exception as exc:
+                logger.warning(
+                    "daily loop: everyday-jobs resolution failed (%s); "
+                    "the defaults (all on) apply",
+                    type(exc).__name__,
+                )
+                toggles = DailyJobs()
+            if not toggles.daily_run:
+                logger.info(
+                    "daily loop: the daily run is switched off for "
+                    "this workspace; the tick settles without running"
+                )
+                return STATUS_DISABLED
             if not self.due(now=now):
                 return STATUS_NOT_DUE
             result = self._runner(self.workspace_root, now)

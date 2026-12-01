@@ -23,6 +23,8 @@ handful of routes before the file server sees them:
     POST /api/jobs                                   start a starter job (WP47)
     GET  /api/jobs                                   the workspace's starter jobs (WP47)
     GET  /api/usage                                  the workspace's usage summary (WP48)
+    GET  /api/everyday-jobs                          the everyday-jobs switches (WP49)
+    PUT  /api/everyday-jobs                          save the everyday-jobs switches (WP49)
     GET  /api/billing                                plan + billing state (WP32)
     POST /api/billing/start-trial                    begin a 14-day trial (WP32)
     POST /api/billing/portal                         Stripe billing portal (WP32)
@@ -376,6 +378,36 @@ class Handler(SimpleHTTPRequestHandler):
             return
         self._send_json(status, payload)
 
+    # -- WP49 routes ------------------------------------------------------
+
+    def _api_everyday_jobs_get(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        try:
+            status, payload = self._auth.everyday_jobs_for(owner_id)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, payload)
+
+    def _api_everyday_jobs_put(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        payload, error = self._read_json_body("the everyday jobs update")
+        if error is not None:
+            self._send_json(error[0], error[1])
+            return
+        try:
+            status, result = self._auth.update_everyday_jobs_for(owner_id, payload)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, result)
+
     def _api_jobs_post(self) -> None:
         owner_id = self._session_owner_id()
         if owner_id is None:
@@ -514,6 +546,9 @@ class Handler(SimpleHTTPRequestHandler):
         if parts.path == "/api/usage":
             self._api_usage()
             return
+        if parts.path == "/api/everyday-jobs":
+            self._api_everyday_jobs_get()
+            return
         if parts.path == "/api/billing":
             self._api_billing_get()
             return
@@ -557,6 +592,9 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if parts.path == "/api/settings":
             self._api_settings_put()
+            return
+        if parts.path == "/api/everyday-jobs":
+            self._api_everyday_jobs_put()
             return
         self._send_json(404, {"error": "not found"})
 

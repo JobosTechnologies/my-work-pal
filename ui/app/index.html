@@ -2192,6 +2192,22 @@ Sample Co</div>
           <div id="usage-body"></div>
         </section>
 
+        <!-- WP49: Everyday jobs. Ships hidden and appears only once
+             /api/me confirms a real session, like Usage, the Call
+             PIN and Account sections; the logged-out preview never
+             shows it. The WP49 script below fills
+             #everyday-jobs-body from /api/everyday-jobs: one row
+             per standing behaviour with a switch beside each, drawn
+             from the worker's own resolved values. Every switch
+             genuinely gates its behaviour in the worker's daily
+             loop. -->
+        <section class="settings-section" aria-label="Everyday jobs" id="everyday-jobs-section" hidden>
+          <h2 class="settings-h2">Everyday jobs</h2>
+          <p class="settings-note">The work WorkPal does on its own, every day. Switch one off and it stops. Switch it back on any time.</p>
+          <div id="everyday-jobs-body"></div>
+          <p class="settings-saved" id="everyday-jobs-saved" role="status"></p>
+        </section>
+
         <section class="settings-section" aria-label="Call PIN" id="pin-section" hidden>
           <h2 class="settings-h2">Call PIN</h2>
           <p class="settings-note">Your PIN is how you approve sensitive actions by phone, typed on the keypad during a call. WorkPal asks for it before anything important goes out.</p>
@@ -5998,6 +6014,125 @@ Sample Co</div>
         body.textContent = '';
         body.appendChild(note('Usage could not be loaded just now. Try again in a moment.'));
       });
+    }).catch(function(){});
+  })();
+</script>
+<script>
+  // WP49: the Everyday jobs section in Settings, beside Usage. It
+  // appears only once /api/me confirms a real session; the
+  // logged-out preview never shows it. The rows are the daily
+  // loop's standing behaviours, and every switch is real: a click
+  // sends the whole set with the one switch flipped to
+  // /api/everyday-jobs, and the switches are then drawn again from
+  // what the worker reports, never from the click. A failed save
+  // says so plainly and re-reads, so the page can never show a
+  // switch state the worker does not hold.
+  (function(){
+    var section = document.getElementById('everyday-jobs-section');
+    var body = document.getElementById('everyday-jobs-body');
+    var saved = document.getElementById('everyday-jobs-saved');
+    if (!section || !body) return;
+
+    var JOBS = [
+      { key: 'daily_run', name: 'Daily scan and brief', desc: 'Scans your email and calendar and builds your morning brief.' },
+      { key: 'meeting_notes', name: 'Meeting notes', desc: 'Turns meeting transcripts into notes and follow ups.' },
+      { key: 'notes_upkeep', name: 'Notes upkeep', desc: 'Keeps your business notes up to date in the background.' },
+      { key: 'urgent_calls', name: 'Urgent calls', desc: 'Calls you right away when something urgent cannot wait for the morning brief.' }
+    ];
+    var current = null;
+    var saving = false;
+
+    function make(tag, cls, text){
+      var node = document.createElement(tag);
+      if (cls) node.className = cls;
+      if (text != null) node.textContent = text;
+      return node;
+    }
+    function note(text){ return make('p', 'settings-note', text); }
+    function say(text){ if (saved) saved.textContent = text; }
+
+    function render(jobs){
+      current = jobs;
+      body.textContent = '';
+      var list = make('div', 'routine-list');
+      JOBS.forEach(function(job){
+        var rowEl = make('div', 'routine-row');
+        var main = make('div', 'routine-row__main');
+        main.appendChild(make('span', 'routine-row__name', job.name));
+        main.appendChild(make('span', 'routine-row__desc', job.desc));
+        rowEl.appendChild(main);
+        var sw = make('button', 'mwp-switch');
+        sw.type = 'button';
+        sw.setAttribute('role', 'switch');
+        sw.setAttribute('aria-checked', jobs[job.key] ? 'true' : 'false');
+        sw.setAttribute('aria-label', job.name);
+        sw.appendChild(make('span', 'mwp-switch__knob'));
+        sw.addEventListener('click', function(){ toggle(job.key); });
+        rowEl.appendChild(sw);
+        list.appendChild(rowEl);
+      });
+      body.appendChild(list);
+    }
+
+    function load(){
+      return fetch('/api/everyday-jobs', { credentials: 'same-origin' }).then(function(r){
+        return r.json().catch(function(){ return {}; }).then(function(j){
+          return { ok: r.ok, status: r.status, payload: j };
+        });
+      }).then(function(result){
+        if (!result.ok || !result.payload || !result.payload.daily_jobs) {
+          body.textContent = '';
+          body.appendChild(note(result.status === 409
+            ? 'Everyday jobs are not set up for your business yet.'
+            : 'Everyday jobs could not be loaded just now. Try again in a moment.'));
+          return;
+        }
+        render(result.payload.daily_jobs);
+      }).catch(function(){
+        body.textContent = '';
+        body.appendChild(note('Everyday jobs could not be loaded just now. Try again in a moment.'));
+      });
+    }
+
+    function toggle(key){
+      if (!current || saving) return;
+      saving = true;
+      say('');
+      var next = {};
+      JOBS.forEach(function(job){
+        next[job.key] = job.key === key ? !current[job.key] : current[job.key];
+      });
+      fetch('/api/everyday-jobs', {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ daily_jobs: next })
+      }).then(function(r){
+        return r.json().catch(function(){ return {}; }).then(function(j){
+          return { ok: r.ok, payload: j };
+        });
+      }).then(function(result){
+        saving = false;
+        if (result.ok && result.payload && result.payload.daily_jobs) {
+          render(result.payload.daily_jobs);
+          say('Saved.');
+          return;
+        }
+        say('That change could not be saved. Your everyday jobs are unchanged.');
+        load();
+      }).catch(function(){
+        saving = false;
+        say('That change could not be saved. Your everyday jobs are unchanged.');
+        load();
+      });
+    }
+
+    fetch('/api/me', { credentials: 'same-origin' }).then(function(r){
+      return r.ok ? r.json() : null;
+    }).then(function(me){
+      if (!me || !me.email) return; // signed out: no section
+      section.hidden = false;
+      load();
     }).catch(function(){});
   })();
 </script>

@@ -46,6 +46,17 @@ docs/wiring-audit-2026-11-30.md. It adds:
   moves on — to the worker's ``POST /internal/pin`` for a mapped
   owner, onto the business record for an unmapped one. The PIN
   itself is never stored, logged, or answered back.
+* ``GET /api/everyday-jobs`` and ``PUT /api/everyday-jobs`` (WP49)
+  — Settings' Everyday jobs switches: the four standing behaviours
+  the worker's daily loop runs (daily run, meeting notes, notes
+  upkeep, urgent calls). Thin forwards over the worker's settings
+  payload, like WP48's usage: GET reads the ``daily_jobs`` object
+  out of ``GET /internal/settings``; PUT validates the switches
+  locally (unknown keys and non-boolean values are a 400 and the
+  worker is never called) and writes them back through
+  ``POST /internal/settings``, whose verdict is final. Nothing is
+  stored on the web side — an unmapped owner gets the honest
+  not-wired 409 and an unreachable worker a 502.
 * ``GET /api/billing``, ``POST /api/billing/start-trial``,
   ``POST /api/billing/portal`` and ``POST /api/billing/webhook``
   (WP32) — Stripe billing, in web_billing.py. A paid plan starts
@@ -1432,6 +1443,68 @@ class AuthService:
             "usage": payload.get("usage", {}),
         }
 
+    # -- everyday jobs (WP49) ------------------------------------------
+    #
+    # Settings' Everyday jobs page: the owner's switches over the
+    # daily loop's standing work. The switches live in the worker's
+    # settings (the daily_jobs object), so both roads are thin
+    # forwards over the settings routes and nothing is stored here:
+    # an unmapped owner gets the honest not-wired 409 (the WP48
+    # usage shape) and an unreachable worker a 502.
+
+    def everyday_jobs_for(self, owner_id: str) -> tuple[int, dict]:
+        """(status, payload) for GET /api/everyday-jobs."""
+        client = self._worker_for(self._business_or_raise(owner_id))
+        if client is None:
+            return 409, {"wired": False, "error": "not_wired"}
+        try:
+            status, payload = client.get_settings()
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
+        if status != 200:
+            return self._unreachable("workspace_api_error")
+        jobs = _daily_jobs_of(payload)
+        if jobs is None:
+            # A settings payload without the switches is a worker
+            # that predates WP49: an API error, never invented
+            # defaults presented as the worker's truth.
+            return self._unreachable("workspace_api_error")
+        return 200, {"wired": True, "reachable": True, "daily_jobs": jobs}
+
+    def update_everyday_jobs_for(
+        self, owner_id: str, payload: object
+    ) -> tuple[int, dict]:
+        """(status, payload) for PUT /api/everyday-jobs.
+
+        Local validation runs first (a 400 naming the fields,
+        nothing forwarded). For a mapped owner the worker's verdict
+        is final: its 200 answers with its own resolved switches,
+        its 400 passes through. An unmapped owner gets the honest
+        not-wired 409 and an unreachable worker a 502; nothing is
+        stored on the web side either way.
+        """
+        business = self._business_or_raise(owner_id)
+        jobs, errors = _validate_daily_jobs_payload(payload)
+        if errors:
+            return 400, {"error": "invalid_daily_jobs", "fields": errors}
+        client = self._worker_for(business)
+        if client is None:
+            return 409, {"wired": False, "error": "not_wired"}
+        try:
+            status, result = client.update_settings({"daily_jobs": jobs})
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
+        if status == 400:
+            # The worker refused the update: its field errors pass
+            # through and nothing was written anywhere.
+            return 400, {**result, "wired": True, "reachable": True}
+        if status != 200:
+            return self._unreachable("workspace_api_error")
+        resolved = _daily_jobs_of(result)
+        if resolved is None:
+            return self._unreachable("workspace_api_error")
+        return 200, {"wired": True, "reachable": True, "daily_jobs": resolved}
+
     # -- billing (WP32) ---------------------------------------------
     #
     # Stripe billing lives in web_billing.py's BillingService over
@@ -1787,6 +1860,59 @@ def _validate_pin_payload(payload: object) -> str:
     if pin != payload.get("confirm"):
         raise SettingsError("The two PINs do not match. Type the same PIN twice.")
     return pin
+
+
+_DAILY_JOB_KEYS = ("daily_run", "meeting_notes", "notes_upkeep", "urgent_calls")
+
+
+def _daily_jobs_of(payload: object) -> dict | None:
+    """The ``daily_jobs`` object of a worker settings payload (WP49).
+
+    None when the payload carries no usable switches object — a
+    worker that predates WP49 — so the caller answers an API error
+    rather than presenting invented defaults as the worker's truth.
+    """
+    if not isinstance(payload, dict):
+        return None
+    settings = payload.get("settings")
+    if not isinstance(settings, dict):
+        return None
+    jobs = settings.get("daily_jobs")
+    if not isinstance(jobs, dict):
+        return None
+    if any(not isinstance(jobs.get(key), bool) for key in _DAILY_JOB_KEYS):
+        return None
+    return {key: jobs[key] for key in _DAILY_JOB_KEYS}
+
+
+def _validate_daily_jobs_payload(payload: object) -> tuple[dict, dict]:
+    """(jobs, errors) for a PUT /api/everyday-jobs body (WP49).
+
+    The body carries ``{"daily_jobs": {...}}`` in the worker's own
+    vocabulary: any of the four switches, each a boolean. Unknown
+    keys and non-boolean values are named in ``errors`` and the
+    whole update is refused — the same all-or-nothing rule the
+    worker applies — so a mistyped body never becomes a partial
+    write. An empty switch set is an error too: there is nothing
+    to save.
+    """
+    if not isinstance(payload, dict) or not isinstance(
+        payload.get("daily_jobs"), dict
+    ):
+        return {}, {"daily_jobs": "daily_jobs must be a set of switches"}
+    given = payload["daily_jobs"]
+    errors: dict = {}
+    jobs: dict = {}
+    for key, value in given.items():
+        if key not in _DAILY_JOB_KEYS:
+            errors[str(key)] = f"daily_jobs.{key} is not an everyday job"
+        elif not isinstance(value, bool):
+            errors[key] = f"daily_jobs.{key} must be true or false"
+        else:
+            jobs[key] = value
+    if not errors and not jobs:
+        errors["daily_jobs"] = "daily_jobs names no switches to save"
+    return jobs, errors
 
 
 def _record_settings(business: dict) -> dict:

@@ -778,6 +778,63 @@ WorkPal has run scans, jobs, or calls for your business."
 There is no credits system and no pace claim; nothing is
 estimated.
 
+## Everyday jobs (WP49)
+
+WP49 gives the owner an **Everyday jobs** section in the app's
+Settings view (`#everyday-jobs-section`, after Usage), in the
+shape of Lindy's Routines page: one row per standing behaviour
+the worker runs on its own, a plain name, one line of what it
+does, and a switch beside each. The section ships hidden and
+the app reveals it only once `/api/me` confirms a signed-in
+owner; the logged-out preview never sees it. The four rows:
+
+* **Daily scan and brief** (`daily_run`) — "Scans your email
+  and calendar and builds your morning brief."
+* **Meeting notes** (`meeting_notes`) — "Turns meeting
+  transcripts into notes and follow ups."
+* **Notes upkeep** (`notes_upkeep`) — "Keeps your business
+  notes up to date in the background."
+* **Urgent calls** (`urgent_calls`) — "Calls you right away
+  when something urgent cannot wait for the morning brief."
+
+The web routes are thin forwards over the worker's settings
+payload and store nothing:
+
+* `GET /api/everyday-jobs` — session-gated (anonymous is a
+  401). Reads the `daily_jobs` object out of the mapped
+  worker's `GET /internal/settings`. An unmapped owner gets a
+  409 `{"wired": false, "error": "not_wired"}` (the WP48 usage
+  shape), an unreachable worker a 502, and a worker whose
+  settings carry no `daily_jobs` object (one that predates
+  WP49) a 502 too — never invented defaults presented as the
+  worker's truth.
+* `PUT /api/everyday-jobs` — session-gated. The body carries
+  `{"daily_jobs": {...}}` in the worker's vocabulary: any of
+  the four switches, each a boolean. Local validation runs
+  first — unknown keys, non-boolean values, a missing object,
+  or an empty set are a 400 naming the fields, and the worker
+  is never called. A usable body is written back through the
+  worker's `POST /internal/settings`; its verdict is final
+  (its 200 answers with its own resolved switches, its 400
+  passes through), an unmapped owner gets the 409, and an
+  unreachable worker a 502.
+
+The app sends the whole set with the one switch flipped on
+every click, then draws the switches again from what the
+worker reports — worker truth wins, never the click. A failed
+save shows a plain error ("That change could not be saved.
+Your everyday jobs are unchanged.") and re-reads.
+
+On the worker, the switches live in the `daily_jobs` section
+of the workspace `company.yaml`, written by the WP31 settings
+road (see the `daily_jobs` settings contract in
+`voice/README.md`): every switch defaults to on when the
+section or the key is absent, and the daily loop resolves
+them from the file on every tick, so a save here gates the
+standing work from the next tick on, with no restart. The
+WP47 starter jobs are not gated by these switches: they are
+work the owner asked for, not standing work.
+
 ## Sessions
 
 Stateless: the `mwp_session` cookie carries the owner id and an expiry

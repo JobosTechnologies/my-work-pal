@@ -648,6 +648,115 @@ def resolve_daily_loop_settings(
     )
 
 
+# -- the everyday jobs (WP49) -------------------------------------------------
+# The owner's switches for the standing work the daily loop does on
+# its own, in company.yaml's ``daily_jobs`` section — the app's
+# Settings "Everyday jobs" page writes them through the WP31
+# settings road, and the loop reads them back. Four switches:
+#
+# * ``daily_run`` — the daily scan and brief itself (the engine
+#   run). Off, the driver's tick settles without running.
+# * ``meeting_notes`` — the WP34 meeting transcript intake step.
+# * ``notes_upkeep`` — the WP38 knowledge maintenance step.
+# * ``urgent_calls`` — the WP39 urgent step (score the queue and
+#   hand threshold-crossers to the scheduler's urgent road).
+#
+# Every switch defaults to ON: an absent section, an absent key, or
+# a value that is not a boolean all resolve to on, so a workspace
+# that never heard of WP49 behaves exactly as it did before it.
+# The WP47 starter jobs are owner-initiated work and are NOT one
+# of these switches: the loop runs them on every tick regardless.
+
+DAILY_JOB_KEYS = ("daily_run", "meeting_notes", "notes_upkeep", "urgent_calls")
+
+
+@dataclass(frozen=True)
+class DailyJobs:
+    """The everyday-jobs switches, resolved from a config section."""
+
+    daily_run: bool = True
+    meeting_notes: bool = True
+    notes_upkeep: bool = True
+    urgent_calls: bool = True
+
+    def as_dict(self) -> dict[str, bool]:
+        return {key: getattr(self, key) for key in DAILY_JOB_KEYS}
+
+
+def resolve_daily_jobs(section: Mapping[str, Any] | None) -> DailyJobs:
+    """Resolve the everyday jobs from a ``daily_jobs`` config section.
+
+    ``section`` is the section mapping itself; anything that is not
+    a mapping counts as an empty section, and every key that is
+    absent or not a boolean resolves to on — the pre-WP49 behaviour.
+    """
+    fields: Mapping[str, Any] = section if isinstance(section, Mapping) else {}
+    return DailyJobs(
+        **{
+            key: fields.get(key) if isinstance(fields.get(key), bool) else True
+            for key in DAILY_JOB_KEYS
+        }
+    )
+
+
+def daily_jobs_errors(section: Any) -> dict[str, str]:
+    """The unusable entries in a candidate ``daily_jobs`` section.
+
+    ``{field: problem}`` for each key that is not one of the four
+    everyday jobs, and for each known key whose value is not a
+    boolean; an empty dict means the section is usable. An absent
+    section and explicit Nones are not errors (they mean "keep the
+    current value", as they do in resolution and in WP31's
+    call_rules_errors). A section that is not a mapping at all is
+    one error under ``daily_jobs`` itself. The workspace API judges
+    a settings update with this before writing anything.
+    """
+    if section is None:
+        return {}
+    if not isinstance(section, Mapping):
+        return {"daily_jobs": "daily_jobs must be a set of switches"}
+    errors: dict[str, str] = {}
+    for key, value in section.items():
+        if key not in DAILY_JOB_KEYS:
+            errors[str(key)] = f"daily_jobs.{key} is not an everyday job"
+        elif value is not None and not isinstance(value, bool):
+            errors[key] = f"daily_jobs.{key} must be true or false"
+    return errors
+
+
+def _company_section(root: Any, name: str) -> Mapping[str, Any]:
+    """One section of the workspace's company.yaml; {} when absent."""
+    if not root:
+        return {}
+    try:
+        import yaml
+
+        data = yaml.safe_load(
+            (Path(str(root)) / "company.yaml").read_text(encoding="utf-8")
+        )
+    except Exception:
+        return {}
+    if not isinstance(data, Mapping):
+        return {}
+    section = data.get(name)
+    return section if isinstance(section, Mapping) else {}
+
+
+def resolve_daily_jobs_for_workspace(root: Any) -> DailyJobs:
+    """The everyday jobs as persisted in the workspace's company.yaml.
+
+    The daily loop resolves through this on every tick, so a
+    settings write is honoured on the next tick with no restart.
+    Anything unreadable resolves to the defaults (all on): a
+    damaged file must never silently switch the owner's daily run
+    off.
+    """
+    try:
+        return resolve_daily_jobs(_company_section(root, "daily_jobs"))
+    except Exception:
+        return DailyJobs()
+
+
 # -- the meeting bot driver (WP37) ---------------------------------------------
 # The meeting bot driver (meeting_bot_driver.py) watches the workspace
 # calendar and dispatches a meeting-bot service's bot to meetings the

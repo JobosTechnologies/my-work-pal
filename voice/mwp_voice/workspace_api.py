@@ -77,7 +77,11 @@ Endpoints (all require ``Authorization: Bearer <token>``):
   (voice_config.resolve_email_connected — a Google token record
   granting a gmail scope, or a configured M365 refresh token).
   The WP46 finish-setup checklist's "Connect your email" row
-  reads exactly this key from the settings payload.
+  reads exactly this key from the settings payload. WP49 adds
+  ``daily_jobs``: the four everyday-jobs switches (voice_config's
+  DailyJobs resolution over the config's ``daily_jobs`` section,
+  every switch defaulting to on), which the app's Everyday jobs
+  page reads and the daily loop honours.
 * ``POST /internal/jobs`` (WP47) — start a starter job: the body
   carries ``{"kind": ...}``, one of jobs.JOB_KINDS. The job is
   recorded pending in the workspace's jobs store and the daily
@@ -109,7 +113,15 @@ Endpoints (all require ``Authorization: Bearer <token>``):
   ``call_rules`` and ``assistant`` sections; every other line,
   comment and unknown field preserved) and mirrored into the
   bridge's live config, so the scheduler driver's next planning
-  cycle and the next call see it without a worker restart.
+  cycle and the next call see it without a worker restart. WP49
+  adds a third body member: ``daily_jobs``, an object carrying
+  any of the four everyday-jobs switches with boolean values,
+  validated by voice_config.daily_jobs_errors in the same
+  all-or-nothing way (an unknown key or a non-boolean value
+  refuses the whole update), written to the ``daily_jobs``
+  section and mirrored the same way. The daily loop resolves the
+  switches from the file on every tick, so a write here gates
+  the standing work from the next tick on.
 * ``POST /internal/pin`` (WP45) — the app Settings' Call PIN write
   road. The body carries ``{"pin_hash": ...}``: a hash, never a
   PIN (the web tier hashes with the wizard's scheme; plaintext
@@ -153,9 +165,11 @@ from .jobs import JOB_KINDS, JobsStore
 from .pin_gate import is_critical_risk, verify_pin_hash
 from .voice_config import (
     call_rules_errors,
+    daily_jobs_errors,
     resolve_assistant_name,
     resolve_business_registry,
     resolve_call_rules,
+    resolve_daily_jobs,
     resolve_effective_pin_hash,
     resolve_email_connected,
     resolve_voice_choice,
@@ -319,9 +333,10 @@ def _run_date(run_id: str, started_at: Any) -> str | None:
 # lines under ``call_rules`` and ``assistant`` may change and
 # everything else is preserved byte for byte. WP45 adds a third:
 # the ``pin_hash`` line under ``owner``, written by the PIN route
-# alone. A section that does not exist yet is appended whole; the
-# template's commented-out call_rules example is comments, not a
-# section, and is left alone.
+# alone. WP49 adds a fourth the settings route owns: the
+# ``daily_jobs`` section. A section that does not exist yet is
+# appended whole; the template's commented-out call_rules example
+# is comments, not a section, and is left alone.
 
 _TOP_LEVEL_KEY = re.compile(r"^([A-Za-z_][\w-]*):")
 _SECTION_KEY = re.compile(r"^(\s+)([A-Za-z_][\w-]*)\s*:")
@@ -396,6 +411,7 @@ def apply_settings_to_company_yaml(
     call_rules: Mapping[str, Any] | None = None,
     assistant: Mapping[str, Any] | None = None,
     owner: Mapping[str, Any] | None = None,
+    daily_jobs: Mapping[str, Any] | None = None,
 ) -> str:
     """The company.yaml text with the settings sections applied."""
     lines = text.split("\n")
@@ -405,6 +421,8 @@ def apply_settings_to_company_yaml(
         lines = _set_section_keys(lines, "assistant", assistant)
     if owner:
         lines = _set_section_keys(lines, "owner", owner)
+    if daily_jobs:
+        lines = _set_section_keys(lines, "daily_jobs", daily_jobs)
     result = "\n".join(lines)
     return result if result.endswith("\n") else result + "\n"
 
@@ -570,6 +588,14 @@ class WorkspaceApiService:
                 self._bridge.root,
                 self._env,
             ),
+            # WP49: the everyday-jobs switches, resolved from the
+            # live config's daily_jobs section (every switch on
+            # when the section or the key is absent). The daily
+            # loop resolves the same values from the file on every
+            # tick; this is the app's view of that same truth.
+            "daily_jobs": resolve_daily_jobs(
+                config.get("daily_jobs") if isinstance(config, Mapping) else None
+            ).as_dict(),
         }
 
     # -- starter jobs (WP47) ---------------------------------------------
@@ -654,12 +680,23 @@ class WorkspaceApiService:
                 assistant_updates[
                     "name" if key == "assistant_name" else "voice"
                 ] = value.strip()
+        # WP49: the everyday-jobs switches ride the same update, in
+        # the same all-or-nothing way: an unknown key or a
+        # non-boolean value anywhere refuses the whole write.
+        daily_jobs_updates: dict[str, bool] = {}
+        if "daily_jobs" in body and body["daily_jobs"] is not None:
+            errors.update(daily_jobs_errors(body["daily_jobs"]))
+            if isinstance(body["daily_jobs"], Mapping):
+                for key, value in body["daily_jobs"].items():
+                    if value is not None:
+                        daily_jobs_updates[key] = value
         if errors:
             return 400, {"error": "invalid_settings", "fields": errors}
         changed = sorted(
             list(rule_updates)
             + (["assistant_name"] if "name" in assistant_updates else [])
             + (["voice"] if "voice" in assistant_updates else [])
+            + (["daily_jobs"] if daily_jobs_updates else [])
         )
         if not changed:
             return 200, {"settings": self._resolved_settings(), "changed": []}
@@ -671,6 +708,7 @@ class WorkspaceApiService:
                 text,
                 call_rules=normalized or None,
                 assistant=assistant_updates or None,
+                daily_jobs=daily_jobs_updates or None,
             )
             tmp = path.with_name(path.name + ".tmp")
             tmp.write_text(new_text, encoding="utf-8")
@@ -678,7 +716,7 @@ class WorkspaceApiService:
         except OSError:
             logger.exception("workspace api: settings write to %s failed", path)
             return 500, {"error": "config_write_failed"}
-        self._mirror_settings(normalized, assistant_updates)
+        self._mirror_settings(normalized, assistant_updates, daily_jobs_updates)
         logger.info("workspace api: settings updated (%s)", ", ".join(changed))
         return 200, {"settings": self._resolved_settings(), "changed": changed}
 
@@ -686,11 +724,12 @@ class WorkspaceApiService:
         self,
         rule_values: Mapping[str, Any],
         assistant_updates: Mapping[str, str],
+        daily_jobs_values: Mapping[str, bool] | None = None,
     ) -> None:
         """Apply a written update to the bridge's live config mapping.
 
         The bridge, its gateway and the scheduler driver all read
-        this one mapping; updating the two sections the settings own
+        this one mapping; updating the sections the settings own
         in place is what lets a write take effect without a restart,
         with no other key touched. A config that is not a plain
         mutable mapping (never in production) simply skips the
@@ -710,6 +749,11 @@ class WorkspaceApiService:
             merged = dict(section) if isinstance(section, Mapping) else {}
             merged.update(assistant_updates)
             config["assistant"] = merged
+        if daily_jobs_values:
+            section = config.get("daily_jobs")
+            merged = dict(section) if isinstance(section, Mapping) else {}
+            merged.update(daily_jobs_values)
+            config["daily_jobs"] = merged
 
     # -- the call PIN (WP45) ---------------------------------------------
 
