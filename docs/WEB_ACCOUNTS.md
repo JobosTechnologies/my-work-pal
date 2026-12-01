@@ -109,6 +109,57 @@ sample brief and is labelled that way on the page — a real test call
 waits on the carrier work (audit item 10). Step 3's connect button
 likewise connects nothing yet; the wizard records the choice.
 
+## The onboarding gate (WP41)
+
+WP29 built the wizard but nothing routed a new owner into it: the
+sign-in callback went straight to `/app/`, and the app document was
+served to anyone, so a brand-new account landed on the sample home
+— sample queue, sample number, demo brief — with no onboarding.
+WP41 closes that with a gate whose only judge is the wizard state
+itself (the business record's `wizard_complete`, the same flag
+`GET /api/wizard` reports):
+
+* **The callback.** After a sign-in, `serve_web.py` reads the
+  owner's wizard state. Incomplete: the callback redirects to the
+  wizard (`/#/welcome/1`, the landing page's first wizard step)
+  instead of `/app/`. Complete: `/app/`, as before. If the state
+  cannot be read there, the callback falls back to `/app/` and the
+  document gate below makes the same call.
+* **The document gate.** Requests for the app document (`/app`,
+  `/app/`, `/app/index.html`) pass the gate in `send_head` before
+  any file is served. No session: the gate steps aside and the
+  document is the logged-out preview, sample content and all.
+  Session + wizard complete: served normally — the real data path
+  (WP30 onwards) exactly as it was. Session + wizard incomplete: a
+  302 to the wizard; the sample home is never the response. Session
+  + the wizard state will not load: a plain 503 page — "Could not
+  load your setup", with a retry link — never the sample home.
+  Nothing else is gated: the landing page (the wizard's own home)
+  and non-document files under `/app/` serve as always.
+* **The client-side guard.** The app document also carries a WP41
+  script (ahead of the WP30 queue script) as a second line, for a
+  copy of the page that reached the browser anyway. It reads
+  `/api/me` and `/api/wizard`: signed out, it does nothing and the
+  preview stands; wizard complete, it does nothing and home loads
+  as usual; wizard incomplete, it first swaps the sample home for
+  the owner's own state — sample approval cards hidden, counts at
+  zero, the queue's empty line reading "Nothing waiting yet.", the
+  brief lede replaced with a finish-setup welcome naming the real
+  business, the sample line number replaced, and the finish-setup
+  card rewritten around a "Finish setup" link into the wizard —
+  and then replaces the location with the wizard. If `/api/wizard`
+  will not load for a signed-in owner, it shows the same
+  could-not-load state with a retry button instead.
+
+Before WP41, what decided sample-vs-real in the app was the WP30
+script alone: `/api/queue`'s `wired` flag. A signed-in owner whose
+business was not wired to a workspace kept the sample cards, and a
+new account's only business could even be wired by the pilot
+mapping to a workspace that was not theirs. The gate now decides
+first, on wizard state, before the document is served at all; the
+WP30 `wired` logic still decides what a finished owner's queue
+shows, unchanged.
+
 ## The real queue (WP30)
 
 Audit item 11: the app's approval queue stops being a simulation for

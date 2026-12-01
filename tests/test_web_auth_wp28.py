@@ -98,7 +98,10 @@ class RunningServer:
             "GET", f"/auth/{provider}/callback?code=code-1&state={state}"
         )
         assert status == 302
-        assert headers["Location"] == "/app/"
+        # WP41: a fresh login belongs to a wizard-incomplete owner,
+        # so the callback sends them to the setup wizard first; a
+        # wizard-complete owner lands on /app/ instead.
+        assert headers["Location"] == "/#/welcome/1"
         return headers["Set-Cookie"].split(";", 1)[0]
 
 

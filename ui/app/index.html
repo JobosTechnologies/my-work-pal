@@ -5535,6 +5535,127 @@ Sample Co</div>
   })();
 </script>
 <script>
+  // WP41: the onboarding gate, client side. The web server already
+  // refuses to serve this page to a signed-in owner whose setup is
+  // unfinished — it sends them to the wizard instead (see
+  // serve_web.py) — so this guard is the second line, for a copy of
+  // the page that reached the browser anyway (a cached copy, a
+  // static mirror). Signed in with the wizard unfinished, the
+  // sample home is first swapped for the owner's own state — their
+  // business, an empty queue, the finish-setup path — and the
+  // browser then goes to the wizard. Signed in but the wizard state
+  // will not load: a plain could-not-load state with a retry, never
+  // the sample home. Signed out, nothing here engages and the
+  // logged-out preview stands exactly as it was.
+  (function(){
+    var WIZARD_URL = '/#/welcome/1';
+    var SAMPLE_NUMBER = '+1 609 555 0148';
+
+    function make(tag, cls, text){
+      var node = document.createElement(tag);
+      if (cls) node.className = cls;
+      if (text != null) node.textContent = text;
+      return node;
+    }
+
+    function hideSampleSurfaces(){
+      document.querySelectorAll('[data-approval-card]').forEach(function(card){
+        card.style.display = 'none';
+      });
+      document.querySelectorAll('[data-approval-count]').forEach(function(elm){
+        elm.textContent = '0';
+        elm.setAttribute('aria-label', '0 waiting');
+        elm.style.display = 'none';
+      });
+      var badge = document.getElementById('tab-badge');
+      if (badge){ badge.textContent = '0'; badge.classList.add('off'); }
+      var thread = document.getElementById('thread');
+      if (thread) thread.innerHTML = '';
+    }
+
+    function swapSampleNumber(){
+      document.querySelectorAll('.homeview .mwp-callcard__number').forEach(function(elm){
+        if (elm.textContent.trim() === SAMPLE_NUMBER) elm.textContent = 'No line yet';
+      });
+      var line = document.querySelector('.line-status');
+      if (!line) return;
+      for (var i = 0; i < line.childNodes.length; i++){
+        var node = line.childNodes[i];
+        if (node.nodeType === 3 && node.textContent.trim()){
+          node.textContent = 'Your WorkPal line arrives when you finish setup.';
+          return;
+        }
+      }
+    }
+
+    function showOwnerState(me){
+      hideSampleSurfaces();
+      var seen = [];
+      document.querySelectorAll('[data-approval-card]').forEach(function(card){
+        var section = card.closest('section');
+        if (section && seen.indexOf(section) === -1) seen.push(section);
+      });
+      seen.forEach(function(section){
+        var empty = section.querySelector('[data-queue-empty]');
+        if (empty){
+          empty.textContent = 'Nothing waiting yet.';
+          empty.hidden = false;
+        }
+      });
+      var lede = document.querySelector('[data-waiting-lede]');
+      if (lede) lede.textContent = 'Welcome. Finish setup and WorkPal starts working for ' + (me.business_name || 'your business') + '.';
+      var needs = document.querySelector('[data-waiting-line]');
+      if (needs) needs.textContent = 'Nothing needs you right now. Your setup comes first.';
+      swapSampleNumber();
+      var panel = document.getElementById('firstrun-panel');
+      if (panel){
+        var bodies = panel.querySelectorAll('.mwp-card__body');
+        if (bodies[0]) bodies[0].textContent = 'Your setup is not finished yet. A few short steps give WorkPal your business details, your plan, and the number it may call. Then this home becomes yours.';
+        if (bodies[1]) bodies[1].hidden = true;
+        var list = panel.querySelector('.setup-list');
+        if (list) list.style.display = 'none';
+        var link = make('a', 'mwp-btn mwp-btn--primary', 'Finish setup');
+        link.href = WIZARD_URL;
+        panel.appendChild(link);
+      }
+    }
+
+    function showSetupError(){
+      hideSampleSurfaces();
+      var lede = document.querySelector('[data-waiting-lede]');
+      if (lede) lede.textContent = 'WorkPal could not load your setup just now.';
+      var needs = document.querySelector('[data-waiting-line]');
+      if (needs) needs.textContent = '';
+      var first = document.querySelector('[data-approval-card]');
+      var section = first ? first.closest('section') : null;
+      if (section && first.parentNode){
+        var box = make('div', 'mwp ds');
+        var note = make('p', 'mwp-meta', 'Could not load your setup. ');
+        var retry = make('button', 'mwp-btn mwp-btn--secondary', 'Try again');
+        retry.type = 'button';
+        retry.addEventListener('click', function(){ window.location.reload(); });
+        note.appendChild(retry);
+        box.appendChild(note);
+        first.parentNode.insertAdjacentElement('afterend', box);
+      }
+    }
+
+    fetch('/api/me', { credentials: 'same-origin' }).then(function(r){
+      return r.ok ? r.json() : null;
+    }).then(function(me){
+      if (!me || !me.email) return; // signed out: the preview stands
+      return fetch('/api/wizard', { credentials: 'same-origin' }).then(function(r){
+        return r.ok ? r.json() : null;
+      }).catch(function(){ return null; }).then(function(state){
+        if (!state){ showSetupError(); return; }
+        if (state.wizard_complete) return; // a finished owner: home as usual
+        showOwnerState(me);
+        window.location.replace(WIZARD_URL);
+      });
+    }).catch(function(){});
+  })();
+</script>
+<script>
   // WP30: when the signed-in owner's business is wired to a real
   // workspace (the pilot), the approval queue stops being the sample
   // story and becomes the real Review Queue. /api/queue is answered

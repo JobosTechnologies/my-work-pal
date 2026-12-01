@@ -25,6 +25,15 @@ handful of routes before the file server sees them:
     POST /api/billing/webhook                        Stripe webhooks (WP32)
     POST /auth/logout                                clear the cookie
 
+WP41 adds the onboarding gate on top: a sign-in callback sends a
+wizard-incomplete owner to the setup wizard (/#/welcome/1) instead
+of the app, and the app document itself (/app, /app/, /app/index.html)
+is never served to a signed-in owner whose wizard is unfinished —
+the gate redirects them to the wizard, or, when the wizard state
+will not load, serves a plain could-not-load page with a retry.
+Signed out, the app document is the public preview, served as
+always. See docs/WEB_ACCOUNTS.md.
+
 Everything else is served exactly as before. See docs/WEB_ACCOUNTS.md
 for the environment the auth routes need.
 """
@@ -59,6 +68,12 @@ _AUTH_CALLBACKS = {
     "/auth/microsoft/callback": "microsoft",
 }
 _QUEUE_ACTION = re.compile(r"^/api/queue/([^/]+)/(approve|reject)$")
+
+# WP41: the setup wizard lives in the landing page's hash routes;
+# step 1 is its door. The app document is the one page the
+# onboarding gate watches.
+WIZARD_URL = "/#/welcome/1"
+_APP_INDEX_PATHS = {"/app", "/app/", "/app/index.html"}
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -137,7 +152,19 @@ class Handler(SimpleHTTPRequestHandler):
         cookie = self._cookie_header(
             self._auth.session_value_for(owner["id"]), SESSION_TTL_SECONDS
         )
-        self._redirect("/app/", [("Set-Cookie", cookie)])
+        # WP41: a brand-new owner goes to the setup wizard first, not
+        # to the app home; a finished owner goes straight to the app.
+        # If the wizard state cannot be read here, the app gate makes
+        # the same call when the app document is requested.
+        try:
+            complete = bool(
+                self._auth.wizard_state(owner["id"])["wizard_complete"]
+            )
+        except AuthError:
+            complete = True
+        self._redirect(
+            "/app/" if complete else WIZARD_URL, [("Set-Cookie", cookie)]
+        )
 
     def _api_me(self) -> None:
         found = self._auth.owner_for_session(self._session_cookie_value())
@@ -430,13 +457,66 @@ class Handler(SimpleHTTPRequestHandler):
             return
         self._send_json(404, {"error": "not found"})
 
+    # -- WP41: the onboarding gate ---------------------------------------
+    #
+    # The app document is never served to a signed-in owner whose
+    # setup is unfinished: the gate sends them to the wizard first.
+    # The wizard state (GET /api/wizard's source, the business
+    # record's wizard_complete flag) is the only judge. Signed out,
+    # the document is the logged-out preview and the gate steps
+    # aside. A wizard state that will not load gets a plain
+    # could-not-load page with a retry — never the sample home.
+
+    def _app_gate(self) -> bool:
+        """True when the gate answered the request itself."""
+        cookie = self._session_cookie_value()
+        if cookie is None:
+            return False
+        try:
+            found = self._auth.owner_for_session(cookie)
+            if found is None:
+                return False
+            owner, _business = found
+            complete = bool(
+                self._auth.wizard_state(owner["id"])["wizard_complete"]
+            )
+        except Exception:
+            self._send_setup_error()
+            return True
+        if complete:
+            return False
+        self._redirect(WIZARD_URL)
+        return True
+
+    def _send_setup_error(self) -> None:
+        body = (
+            "<!DOCTYPE html>\n"
+            '<html lang="en"><head><meta charset="utf-8">'
+            "<title>My Work Pal — setup did not load</title></head><body>"
+            "<h1>Could not load your setup</h1>"
+            "<p>WorkPal could not load your setup just now, so it showed "
+            "nothing rather than the wrong thing.</p>"
+            '<p><a href="/app/">Try again</a></p>'
+            "</body></html>\n"
+        ).encode("utf-8")
+        self.send_response(503)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
     # -- static files (unchanged behavior) --------------------------------
 
     def send_head(self):
+        # WP41: the onboarding gate watches the app document before
+        # any file is served; when it answers, nothing else runs.
+        path = self.path.split("?", 1)[0]
+        if path in _APP_INDEX_PATHS and self._app_gate():
+            return None
         # Route /app and /app/... to the app tree, everything else to
         # the landing tree. self.directory is read per request, and a
         # connection can carry several requests, so set it every time.
-        path = self.path.split("?", 1)[0]
         if path == "/app" or path.startswith("/app/"):
             self.directory = str(APP_ROOT)
             self.path = self.path[len("/app"):] or "/"
