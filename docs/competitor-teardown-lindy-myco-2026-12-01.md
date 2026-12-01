@@ -1,0 +1,227 @@
+# Competitor teardown: Lindy and MyCo
+
+Date: December 1, 2026
+Product: My Work Pal (JobOS Labs)
+
+## How to read this document
+
+Facts come from two kinds of sources, and each section says which kind it rests on.
+
+- **Firsthand** means Ibrahim's own screenshots and accounts: the Lindy trial account under smiletvafrica10@gmail.com (Smile TV Africa workspace), a second Lindy account he created under jobostech@gmail.com to study the onboarding, and a MyCo account signed in as JobOS Technologies (jobostech@gmail.com).
+- **Web sources** means third-party write-ups and the companies' own public pages, found by search on December 1, 2026. Pricing pages change often. One reviewer noted that Lindy's own pages contradict each other: the live pricing page shows the current plans, while a Lindy Academy billing page still shows a retired plan lineup and a free plan that no longer exists. Treat every web-sourced price as a snapshot, not a promise.
+
+## 1. Lindy
+
+### Signup and setup flow (firsthand)
+
+The signup sells speed. The headline is "Get your dream AI assistant in minutes," with three short promises under it: an inbox you can breathe in, every meeting covered, follow-through on autopilot.
+
+The first real step is connecting a work email. The page offers Connect Google and Connect Outlook buttons, plus a quiet option to skip email and calendar setup. Under the buttons sit trust logos (Apple, Adobe, McKinsey, NVIDIA, Airbnb, Shopify) and compliance lines covering data encryption, GDPR, SOC 2, and HIPAA. Section 4 of this document covers why WorkPal must not copy that part.
+
+The trial step takes a card before the trial starts. Ibrahim's signup ran through Link, which had his main email and Visa debit card on file, and the button said "Start free trial." The page states the terms plainly: first 7 days free, then $29.99 per month, cancel anytime.
+
+Sign-in options on the login page: Slack, Google, Microsoft, email, and SSO.
+
+After signup, the home page carries a "Finish setup" checklist with four items: connect your phone, connect your email, connect your calendar, connect Slack. Setup is treated as a list to finish inside the product, not a gate before it.
+
+### Home surface (firsthand)
+
+The home screen is a chat. A greeting line ("Good afternoon, Smile"), one large question ("What can I help you with?"), and a single composer: "Ask Lindy anything..." with a model picker set to Auto and a microphone button. A line under the composer reads "Reach me via text message," with a green dot, so the text channel is visible from the first screen.
+
+Below the composer:
+
+- A "Suggested for you" row of three ready-made agents: Daily lead research, Competitor intelligence, Morning industry briefing.
+- A meetings strip with Past, Upcoming, and Recurring tabs. With no calendar connected it shows a connect prompt in place of meetings.
+- A Recents list of things Lindy has done or can do, written as plain job phrases: "Manage quotes, jobs, and unpaid invoices," "Answer my calls and book appointments," "Manage reviews and fix recurring complaints."
+
+The left sidebar holds Search, Home, Use cases, Apps, Meetings, Routines, and Customize, with Recents underneath and a Rewards entry at the bottom. A banner at the top pushes one next action at a time ("Connect Slack to work with Lindy") with a Connect workspace button.
+
+### Settings map (firsthand)
+
+The settings sidebar has two groups.
+
+Personal:
+
+- **General.** Profile picture with upload and delete, full name (editable), email address, phone number (shown as not added on his account), password (shown as not set, because the account uses Google sign-in, with a Set Password link), time zone picker (Eastern Standard Time on his account), theme picker (System Default), a Two-Factor Authentication section that cannot be turned on until a password exists, and an "Enable Lindy workflows" toggle described as advanced agentic workflows for power users. At the bottom, a Danger zone with a red Delete Account button that permanently deletes the account and all data.
+- **Meetings**
+- **Integrations**
+- **Phone numbers**
+- **AI apps**
+
+Workspace:
+
+- **Settings**
+- **Notifications**
+- **Billing**
+- **Usage**
+- **Credentials**
+- **Members and groups**
+
+The General page confirms the trial account details firsthand: account email smiletvafrica10@gmail.com, full name "Smile TV Africa."
+
+Two things stand out. First, usage gets its own page, separate from billing, so an owner can see work done without opening payment settings. Second, the account basics (name, phone, time zone, theme, 2FA, delete) all live in one General page rather than being scattered across the app.
+
+### Billing and credits (firsthand: his trial account)
+
+The Billing page for the Smile TV Africa workspace shows:
+
+- Current plan: Lindy Trial, $0 per month. Billing period ends December 5, 2026.
+- A plain warning line: "Your new billing plan Plus Monthly will start on Dec 5th 2026."
+- A red Cancel subscription button on the same card.
+- Credits: 9,921 credits left out of 10,000 included in the plan. The page notes that the plan allocation resets on December 5, 2026.
+- Payment method: Link, tied to his main email. An Edit payment method button sits beside it.
+- Invoice billing details: legal name "Smile TV Africa," billing address and tax ID not set, and a toggle for emailing invoices to smiletvafrica10@gmail.com.
+
+So the trial he actually received came with 10,000 credits and a card already on file, and the paid plan starts automatically on a named date unless he cancels. The charge date, the credit balance, and the cancel button are all on one page. Nothing about the state of the trial is hidden.
+
+### Pricing tiers (web sources)
+
+Third-party reviews checked against Lindy's pricing page in September 2026 agree on the current lineup. All prices are per user, per month, month to month only, with no annual option:
+
+- **Plus:** $29.99, 3,000 credits per user, 2 connected inboxes.
+- **Pro:** $99.99, 15,000 credits per user, 3 inboxes, computer use, live onboarding.
+- **Max:** $199.99, 35,000 credits per user, 5 inboxes, computer use, live onboarding.
+- **Enterprise:** custom pricing, with SSO, SCIM, audit logs, and HIPAA with a signed BAA.
+
+Credit mechanics from the same sources:
+
+- Every seat adds its credits to one shared workspace pool.
+- Plan credits reset each cycle and do not roll over. Top-up credits cost $10 per 1,000 and never expire.
+- Lindy publishes wide cost bands: everyday asks run 2 to 250 credits, deep work 250 to 1,000, big builds 1,000 to 2,500.
+- Voice costs extra: one review lists phone calls at 20 credits a minute plus $10 per phone number. Paid plans gained a phone line in October 2026.
+- Anyone who uses Lindy takes a seat, including a teammate whose first act is mentioning Lindy in Slack.
+
+Two cautions. The trial allocation Ibrahim received (10,000 credits) matches none of the published tiers, so trial terms differ from plan terms. And several sources describe new accounts starting with $50 in free credits for 7 days with no card, while his signup took a card upfront through Link. The public story and the lived flow do not fully agree.
+
+## 2. MyCo
+
+MyCo is built by HoneyBook and aimed at small businesses that work with clients: home services, cleaning companies, salons, consultants, photographers, coaches. (Web source: MyCo's own site.)
+
+### Text-first onboarding and activation (firsthand)
+
+The last onboarding step is a single screen headed "MyCo works by text." The owner enters a mobile number, picks where MyCo should text (iMessage, SMS, or WhatsApp), and taps one button whose label follows the choice: "Text MyCo on iMessage," "Text MyCo by SMS," or "Text MyCo on WhatsApp." The instruction under the choices says to scan a code and send MyCo a quick "hi." Sending that first text is the activation. There is no dashboard to learn before the assistant is alive.
+
+The phone mockups on that page show the whole product promise in one short thread:
+
+- 9:41 AM, MyCo texts first: "Morning Jordan. Rachel Moreno wants a first consultation on Sep 12. You're free at 10 AM or 2 PM."
+- MyCo follows with a question: "Want me to offer her both?"
+- The owner replies: "Offer 10 and send her the intake form."
+- MyCo confirms with the work done: "Done. Rachel has the 10 AM slot and the intake form. I put a hold on your calendar."
+- The owner adds a second job in the same thread: "Also nudge Dana about invoice #2218."
+- MyCo: "On it. I texted Dana a friendly reminder with the payment link."
+
+The web version of the same conversation (WhatsApp and SMS variants) keeps the same shape: MyCo opens with the morning brief, asks one question, takes short replies, and reports back with the finished work.
+
+### Web app structure (firsthand)
+
+The browser app mirrors the text thread. The sidebar holds New, Jobs, Library, Client messages, Connected apps, Vault, and Contacts. Under that sit two collapsible groups: Channels (SMS shown, with an unread dot) and Chats, which groups conversations under "Needs you" and by day ("Today"). A Free invites entry sits above the account block at the bottom.
+
+The main pane is a chat. MyCo's first message in the web chat points back to text: "Hey JobOS, good to see you here too! Texting me is still the easiest way to reach me, but I'm happy to help right here. What can I do for you?"
+
+A new chat opens with "Ready when you are, JobOS." and a composer ("Ask anything...") with a microphone button. Under the composer are starter chips: Triage my inbox, Plan tomorrow's route, Automate a chore, Prep me for tomorrow. Each chip is a complete first request an owner can tap instead of thinking up a prompt.
+
+### Approval model (web source: MyCo's own site, matching the screenshots)
+
+MyCo states the rule plainly in its FAQ: it drafts the reply, the reminder, and the follow-up, and the owner reads it, edits it if they want, and decides what reaches clients. It never messages clients without asking. It does reach out to the owner first: when something needs the owner, such as a lead going quiet or a balance still owed, MyCo texts the owner with the next step ready.
+
+### Morning brief and recurring jobs (web source)
+
+The morning brief is a headline feature: MyCo checks the inbox and calendar before the owner is up and sends one message covering what came in, what is due today, and which emails still need the owner. Recurring work is sold the same way: say it once in plain language ("chase unpaid invoices," "every morning at 7, tell me what's on today") and it runs every week or every day from then on.
+
+### Pricing tiers and referral credits (web source: MyCo's pricing page)
+
+- **Free:** $0, no card needed, 1,000 credits a month. Text or browser, connections to inbox, calendar, CRM, and bookkeeping, and it texts you when something needs you.
+- **Starter:** $19 per month, 5,000 credits, unlimited connections, group chats. Listed as free for 3 months.
+- **Pro:** $49 per month, 15,000 credits, adds MyCo Pay (MyCo buys what you need and you approve every total) and your brand on what MyCo sends.
+- **Ultra:** $99 per month, 45,000 credits, adds research across the web and long documents, outreach lists and big projects, priority support.
+
+Yearly billing saves 20 percent (Starter $15, Pro $39, Ultra $79 per month).
+
+Credits measure work the same way Lindy's do: small jobs use a few, bigger jobs use more, and the plan balance refills monthly.
+
+The referral loop is built into the pricing page: every business you bring to MyCo earns both sides 5,000 credits, described as a full month of Starter. The credits land once the invited business sends MyCo its first text, and they stay until used. Owners ask MyCo itself for their invite link. The Free invites entry in the app sidebar (firsthand) is the in-product half of the same loop.
+
+MyCo also runs Edge, a design-partner program where a HoneyBook AI engineer builds a business's setup with them over at least three sessions, free, with the business keeping what gets built. (Web source.)
+
+## 3. What WorkPal can take from each
+
+Each item below names what WorkPal already has, then the gap the competitor exposes.
+
+### Activation speed (MyCo)
+
+WorkPal already has: a six-step welcome wizard that collects the business record, assistant name and voice, call rules, and a PIN, then provisions the worker workspace.
+
+The gap: MyCo is alive after one phone number and one text. WorkPal asks for much more before the assistant does anything. The fix direction is to let an owner reach a live assistant with the smallest possible first step (mobile number plus one channel), then collect the rest of the setup inside the product the way Lindy's Finish setup checklist does.
+
+### A finish-setup checklist on the home surface (Lindy)
+
+WorkPal already has: the onboarding gate that routes an incomplete owner back to the wizard.
+
+The gap: once inside, WorkPal gives no visible list of what is left to connect. Lindy's home page shows the four remaining connections with a Connect button each. WorkPal's home should show the same kind of short remaining-setup list until setup is done, then drop it.
+
+### Needs-you placement (MyCo)
+
+WorkPal already has: the approval queue in the worker's review queue, surfaced in the app, with read-back and PIN rules on approvals.
+
+The gap: MyCo puts "Needs you" in the sidebar as a standing group, one glance from anywhere. WorkPal's queue sits in the app home, one step further away. The queue should be a named, always-visible sidebar section with a count, in the app and later in the chat surface.
+
+### Starter chips (MyCo, and Lindy's suggested agents)
+
+WorkPal already has: the morning brief, the scan, and the core skills (briefing, bookkeeper, pipeline, deadlines, knowledge).
+
+The gap: a new owner faces an empty composer and has to invent the first request. MyCo's chips (Triage my inbox, Prep me for tomorrow) and Lindy's suggested-agent cards teach the owner what to ask for. WorkPal should ship a small set of starter actions under the composer and on the home surface, each wired to a skill that already runs.
+
+### A visible usage ledger (Lindy)
+
+WorkPal already has: a spend ledger in the workspace state database and per-minute call costs tracked for the pilot.
+
+The gap: the owner cannot see any of it. Lindy gives Usage its own settings page and shows the credit balance on the Billing page. WorkPal needs an owner-facing usage view: calls made, minutes used, actions taken, and what each cost, in plain numbers. The ledger exists; the page does not.
+
+### Trial state on one page (Lindy)
+
+WorkPal already has: Stripe billing with a 14-day trial, card on file at trial start, a billing portal, and a free tier (scan, sample brief, about a week of morning calls from the shared line, no own number).
+
+The gap: Lindy's Billing page shows the trial end date, the exact plan and date that follow, the balance, and the cancel button on one screen. WorkPal's billing view should state the same four things as plainly: when the trial ends, what starts then, what it costs, and where to cancel.
+
+### Referral loop (MyCo)
+
+WorkPal already has: nothing equivalent.
+
+The gap: MyCo pays both sides a month of Starter credit when an invited business sends its first text, and puts Free invites in the sidebar. A WorkPal referral reward (for example, a free month or added call minutes for both businesses once the invited owner activates) is a growth loop worth adding once billing is live. Activation, meaning the first real assistant action, is the right trigger, because it cannot be gamed by empty signups.
+
+### Settings grouping (Lindy)
+
+WorkPal already has: app Settings with an Account section and sign-out, a Call PIN card, call-rule settings that drive the worker, and Connected Apps with a Tools and Channels split.
+
+The gap: settings are spread across surfaces. Lindy's map is two clean groups, personal and workspace, with General holding every account basic in one place. WorkPal should group its settings the same way: one Account page (name, email, phone, time zone, theme, PIN, sign out, delete) and one Business group (notifications, billing, usage, connections, members). The pieces exist; the grouping does not.
+
+### Channels as a first-class list (MyCo)
+
+WorkPal already has: the Channels direction set on November 28, 2026 (phone line live; SMS, WhatsApp, Slack, email planned; iMessage honestly labelled as roadmap only).
+
+The gap: MyCo's sidebar lists channels with unread state, and its onboarding makes the channel the product. WorkPal's channels should appear in the app the same way, each with its live or not-live state stated honestly.
+
+## 4. What not to copy
+
+### Compliance claims that are not backed
+
+Lindy's signup page prints GDPR, SOC 2, and HIPAA compliance lines and famous-company logos as trust decoration. WorkPal has no SOC 2, no HIPAA posture, and no GDPR programme today. Printing those claims without the work behind them would be a false statement to buyers. WorkPal keeps its standing rule: no compliance claims and no logo walls until they are earned and verified.
+
+### Per-seat pricing for a solo-owner product
+
+Lindy charges per user, and every person who touches the assistant takes a seat, including someone whose only act is mentioning it in Slack. WorkPal is built for one business owner. Per-seat pricing would tax the owner for their own team helping them, and it fights the product's shape. WorkPal prices per business, as the current $79 and $149 plan work already assumes.
+
+### Wide, opaque credit bands
+
+Lindy prices an "everyday ask" at anywhere from 2 to 250 credits. A range that wide tells the owner nothing about what a job will cost before it runs. MyCo uses the same credit idea with the same softness. WorkPal's ledger should show plain units instead: minutes on calls, actions taken, and the actual cost of each, posted after the work and visible before anything billable runs up. Owners should never have to guess what a request costs.
+
+### A public story that disagrees with itself
+
+Lindy's reviewers found the company's own pages describing two different plan lineups at once, and the no-card free-credit start described in write-ups did not match the card-upfront flow Ibrahim actually went through. Conflicting pricing stories cost trust at the exact moment a buyer is deciding. WorkPal keeps one pricing page, one trial story, and terms that match the checkout flow word for word.
+
+## Source notes
+
+- Lindy signup, login, home, Billing, and General settings: screenshots from Ibrahim's own accounts, December 1, 2026 (trial account smiletvafrica10@gmail.com; study account jobostech@gmail.com).
+- MyCo onboarding and web chat: screenshots from Ibrahim's account (JobOS Technologies, jobostech@gmail.com), December 1, 2026.
+- Lindy pricing tiers and credit mechanics: third-party reviews (Layer3 Labs, CloudTalk, Coworker, Professionals Toolkit, 5MinSystems, Taskade) checked against lindy.ai/pricing in September 2026, retrieved December 1, 2026.
+- MyCo pricing, referral terms, approval model, morning brief, and Edge programme: myco.com pricing and product pages, retrieved December 1, 2026.
