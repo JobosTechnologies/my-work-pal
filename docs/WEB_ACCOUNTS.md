@@ -723,6 +723,61 @@ holds a value. Only scope names and token presence are read;
 this is the signal the WP46 checklist's email row consumes, and
 the same check gates the triage and prep jobs.
 
+## Usage (WP48)
+
+WP48 gives the owner a **Usage** section in the app's Settings
+view (`#usage-section`, after Plan), which shows what WorkPal
+has done for the business, counted from the worker's own
+records. The section ships hidden and the app reveals it only
+once `/api/me` confirms a signed-in owner; the logged-out
+preview never sees it.
+
+The web route is a thin forward and computes nothing:
+
+* `GET /api/usage` — session-gated (anonymous is a 401).
+  Forwards to the mapped worker's `GET /internal/usage` and
+  returns its summary with the wired flags. An unmapped owner
+  gets a 409 `{"wired": false, "error": "not_wired"}` — there is
+  no record-side fallback to invent a summary from — and an
+  unreachable worker a 502 with no usage payload.
+
+On the worker, `mwp_voice/usage.py` builds the summary from the
+served workspace's own records, and only from them:
+
+* **scans** — the daily loop's run records (`.runs/*/summary.json`
+  for the daily command), dated by `started_at`;
+* **calls placed / answered** — outcome entries in the
+  workspace's `call-log.jsonl` (a morning-brief or urgent
+  `answered`/`no_answer`, an item call's WP39 outcomes; entries
+  sharing a `call_ref` are one call, and a voicemail verdict in
+  the group settles it as not answered). No record anywhere
+  carries a call duration, so the summary reports no call
+  minutes and estimates none;
+* **jobs run, by kind** — the WP47 `jobs.json` store: jobs
+  settled `done` or `failed`, dated by `finished_at`;
+* **approvals carried out / items turned down** — the
+  `state.db` `pending_actions` table (the transitions the audit
+  log records): state `executed` by `executed_at`, states
+  `cancelled`/`dismissed` by their settle timestamps. Spend
+  envelopes (`data.spend_envelope`) are excluded;
+* **paid data calls and recorded cost** — the spend ledger's
+  reservations in status `recorded`, dated by `recorded_at`;
+  the cost is each reservation's recorded `actual`, summed per
+  currency as named by its spend envelope. A reservation whose
+  envelope names no currency counts as a call and joins no
+  total.
+
+The summary carries the current calendar month, the last 30
+days, a per-day breakdown of the last 7 days, and an
+`any_records` flag. The app renders up to three plain summary
+lines for the month, a by-kind list for the month (only
+categories the payload carries), and the 7 days as a simple
+list. When `any_records` is false it shows the empty state
+instead: "No work recorded yet. Usage appears here after
+WorkPal has run scans, jobs, or calls for your business."
+There is no credits system and no pace claim; nothing is
+estimated.
+
 ## Sessions
 
 Stateless: the `mwp_session` cookie carries the owner id and an expiry

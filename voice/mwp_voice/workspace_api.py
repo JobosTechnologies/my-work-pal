@@ -87,6 +87,17 @@ Endpoints (all require ``Authorization: Bearer <token>``):
 * ``GET /internal/jobs`` (WP47) — the most recent starter jobs
   with kind, status, created/started/finished times and, once
   settled, the result summary (and detail) the app shows.
+* ``GET /internal/usage`` (WP48) — the usage summary
+  (``mwp_voice/usage.py``): counts of the work the workspace's
+  own records show, for the current calendar month, the last
+  30 days, and each of the last 7 days — daily runs (scans),
+  call outcomes from the call log, settled starter jobs by
+  kind, approvals executed and turned down from the
+  ``pending_actions`` table, and the spend ledger's recorded
+  paid data calls with their recorded cost per currency. No
+  call minutes: no record carries a call duration, so none is
+  reported. Every source read is contained; a damaged store
+  contributes zeros for its categories, never an error.
 * ``POST /internal/settings`` (WP31) — the app Settings' write road
   into the same config the worker reads. The body may carry the six
   call-rule fields plus ``assistant_name`` and ``voice``. Every
@@ -589,6 +600,24 @@ class WorkspaceApiService:
         """The workspace's most recent starter jobs, newest first."""
         return 200, {"jobs": JobsStore(self._bridge.root).list()}
 
+    # -- usage (WP48) ------------------------------------------------------
+
+    def usage(self) -> tuple[int, dict[str, Any]]:
+        """The workspace's usage summary, from its own records.
+
+        Built by mwp_voice.usage over the same stores the bridge
+        reads: the workspace root's run records, call log and job
+        store, and the config's state.db (pending actions and the
+        spend ledger). The builder contains each source's failure;
+        anything beyond that is the handler's JSON 500, which the
+        web tier reports as could-not-load rather than inventing
+        numbers.
+        """
+        from . import usage as usage_mod
+
+        summary = usage_mod.build_usage(self._bridge.config, self._bridge.root)
+        return 200, {"usage": summary}
+
     def update_settings(
         self, body: Mapping[str, Any]
     ) -> tuple[int, dict[str, Any]]:
@@ -912,6 +941,8 @@ def make_handler(service: WorkspaceApiService, token: str) -> type[BaseHTTPReque
                     status, payload = service.scan()
                 elif method == "GET" and path == "/internal/jobs":
                     status, payload = service.list_jobs()
+                elif method == "GET" and path == "/internal/usage":
+                    status, payload = service.usage()
                 elif method == "POST" and path == "/internal/jobs":
                     if body is None:
                         status, payload = 400, {"error": "bad_json"}

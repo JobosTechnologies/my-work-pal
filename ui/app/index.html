@@ -2180,6 +2180,18 @@ Sample Co</div>
           <p class="settings-saved" id="billing-saved" role="status"></p>
         </section>
 
+        <!-- WP48: Usage. Ships hidden and appears only once /api/me
+             confirms a real session, like the Call PIN and Account
+             sections; the logged-out preview never shows it. The
+             WP48 script below fills #usage-body from /api/usage:
+             the worker's own records, counted. When nothing is
+             recorded yet it shows the plain empty state instead. -->
+        <section class="settings-section" aria-label="Usage" id="usage-section" hidden>
+          <h2 class="settings-h2">Usage</h2>
+          <p class="settings-note">What WorkPal has done for your business, counted from its own records.</p>
+          <div id="usage-body"></div>
+        </section>
+
         <section class="settings-section" aria-label="Call PIN" id="pin-section" hidden>
           <h2 class="settings-h2">Call PIN</h2>
           <p class="settings-note">Your PIN is how you approve sensitive actions by phone, typed on the keypad during a call. WorkPal asks for it before anything important goes out.</p>
@@ -5849,6 +5861,144 @@ Sample Co</div>
         say(err && err.message ? err.message : 'Could not save your PIN just now. Try again in a moment.');
       });
     });
+  })();
+</script>
+<script>
+  // WP48: the Usage section in Settings. It sits beside the Call
+  // PIN and Account sections and, like them, appears only once
+  // /api/me confirms a real session; the logged-out preview never
+  // shows it. The numbers come from /api/usage, the worker's own
+  // records counted (daily runs, call outcomes, settled jobs,
+  // approvals, recorded paid data calls). The page renders only
+  // what the payload carries: a category with no records this
+  // month gets no line, no cost appears unless the ledger
+  // recorded one, and when nothing is recorded at all the plain
+  // empty state shows instead of a page of zeros.
+  (function(){
+    var section = document.getElementById('usage-section');
+    var body = document.getElementById('usage-body');
+    if (!section || !body) return;
+
+    var KIND_LABELS = {
+      inbox_triage: 'Triage my inbox',
+      day_brief: 'Brief me for today',
+      invoice_chase: 'Chase overdue invoices',
+      tomorrow_prep: 'Prep me for tomorrow'
+    };
+    var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    var DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+    function make(tag, cls, text){
+      var node = document.createElement(tag);
+      if (cls) node.className = cls;
+      if (text != null) node.textContent = text;
+      return node;
+    }
+    function note(text){ return make('p', 'settings-note', text); }
+    function row(label, value){
+      var r = make('div', 'settings-row');
+      r.appendChild(make('span', 'settings-row__label', label));
+      r.appendChild(make('span', 'settings-row__value', String(value)));
+      return r;
+    }
+    function plural(n, one, many){ return n + ' ' + (n === 1 ? one : many); }
+    function dayLabel(iso){
+      var parts = String(iso || '').split('-');
+      if (parts.length !== 3) return String(iso || '');
+      var when = new Date(Date.UTC(+parts[0], +parts[1] - 1, +parts[2]));
+      if (isNaN(when.getTime())) return String(iso || '');
+      return DAYS[when.getUTCDay()] + ', ' + MONTHS[when.getUTCMonth()] + ' ' + when.getUTCDate();
+    }
+    function dayParts(counts){
+      var parts = [];
+      if (counts.scans_run) parts.push(plural(counts.scans_run, 'scan', 'scans'));
+      if (counts.jobs_run) parts.push(plural(counts.jobs_run, 'job', 'jobs'));
+      if (counts.calls_placed) parts.push(plural(counts.calls_placed, 'call', 'calls'));
+      if (counts.approvals_executed) parts.push(plural(counts.approvals_executed, 'approval', 'approvals') + ' carried out');
+      if (counts.approvals_rejected) parts.push(plural(counts.approvals_rejected, 'item', 'items') + ' turned down');
+      if (counts.paid_data_calls) parts.push(plural(counts.paid_data_calls, 'paid data call', 'paid data calls'));
+      return parts;
+    }
+
+    function render(usage){
+      body.textContent = '';
+      if (!usage || usage.any_records !== true) {
+        body.appendChild(note('No work recorded yet. Usage appears here after WorkPal has run scans, jobs, or calls for your business.'));
+        return;
+      }
+      var month = usage.month || {};
+      var lines = [];
+      var work = [];
+      if (month.scans_run) work.push(plural(month.scans_run, 'scan', 'scans'));
+      if (month.jobs_run) work.push(plural(month.jobs_run, 'job', 'jobs'));
+      if (work.length) lines.push('This month, WorkPal has run ' + work.join(' and ') + '.');
+      if (month.calls_placed) {
+        lines.push('It placed ' + plural(month.calls_placed, 'call', 'calls') + ', and ' + plural(month.calls_answered || 0, 'was', 'were') + ' answered.');
+      }
+      var settled = [];
+      if (month.approvals_executed) settled.push(plural(month.approvals_executed, 'approved item', 'approved items') + ' carried out');
+      if (month.approvals_rejected) settled.push(plural(month.approvals_rejected, 'item', 'items') + ' turned down');
+      if (settled.length) lines.push('This month: ' + settled.join(' and ') + '.');
+      lines.slice(0, 3).forEach(function(text){ body.appendChild(note(text)); });
+
+      var rows = [];
+      if (month.scans_run) rows.push(['Scans run', month.scans_run]);
+      if (month.jobs_run) rows.push(['Jobs run', month.jobs_run]);
+      if (month.jobs_by_kind) {
+        Object.keys(month.jobs_by_kind).forEach(function(kind){
+          rows.push([KIND_LABELS[kind] || kind, month.jobs_by_kind[kind]]);
+        });
+      }
+      if (month.calls_placed) {
+        rows.push(['Calls placed', month.calls_placed]);
+        rows.push(['Calls answered', month.calls_answered || 0]);
+      }
+      if (month.approvals_executed) rows.push(['Approvals carried out', month.approvals_executed]);
+      if (month.approvals_rejected) rows.push(['Items turned down', month.approvals_rejected]);
+      if (month.paid_data_calls) rows.push(['Paid data calls', month.paid_data_calls]);
+      if (month.recorded_cost) {
+        Object.keys(month.recorded_cost).sort().forEach(function(currency){
+          rows.push(['Recorded cost (' + currency + ')', month.recorded_cost[currency]]);
+        });
+      }
+      if (rows.length) {
+        body.appendChild(make('h3', 'settings-h2', 'This month'));
+        rows.forEach(function(pair){ body.appendChild(row(pair[0], pair[1])); });
+      }
+
+      var days = usage.last_7_days || [];
+      if (days.length) {
+        body.appendChild(make('h3', 'settings-h2', 'Last 7 days'));
+        days.forEach(function(day){
+          var parts = dayParts(day || {});
+          body.appendChild(row(dayLabel(day && day.date), parts.length ? parts.join(', ') : 'Nothing recorded'));
+        });
+      }
+    }
+
+    fetch('/api/me', { credentials: 'same-origin' }).then(function(r){
+      return r.ok ? r.json() : null;
+    }).then(function(me){
+      if (!me || !me.email) return; // signed out: no section
+      section.hidden = false;
+      return fetch('/api/usage', { credentials: 'same-origin' }).then(function(r){
+        return r.json().catch(function(){ return {}; }).then(function(j){
+          return { ok: r.ok, status: r.status, payload: j };
+        });
+      }).then(function(result){
+        if (!result.ok || !result.payload || !result.payload.usage) {
+          body.textContent = '';
+          body.appendChild(note(result.status === 409
+            ? 'Usage is not set up for your business yet.'
+            : 'Usage could not be loaded just now. Try again in a moment.'));
+          return;
+        }
+        render(result.payload.usage);
+      }).catch(function(){
+        body.textContent = '';
+        body.appendChild(note('Usage could not be loaded just now. Try again in a moment.'));
+      });
+    }).catch(function(){});
   })();
 </script>
 <script>

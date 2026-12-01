@@ -454,6 +454,10 @@ class WorkerApiClient:
         """WP47: the workspace's most recent starter jobs."""
         return self._call("GET", "/internal/jobs")
 
+    def usage(self) -> tuple[int, dict]:
+        """WP48: the workspace's usage summary, from its own records."""
+        return self._call("GET", "/internal/usage")
+
 
 def normalize_profile(provider_name: str, raw: dict) -> dict:
     """A provider profile as {subject, email, name}."""
@@ -1402,6 +1406,30 @@ class AuthService:
             "wired": True,
             "reachable": True,
             "jobs": payload.get("jobs", []),
+        }
+
+    def usage_for(self, owner_id: str) -> tuple[int, dict]:
+        """(status, payload) for GET /api/usage (WP48).
+
+        A thin forward to the worker's /internal/usage: the numbers
+        are the worker's records or they are nothing. An unmapped
+        owner gets the honest not-wired error (409, the WP47 job
+        start's shape) — there is no record-side fallback to invent
+        a summary from — and an unreachable worker is a 502.
+        """
+        client = self._worker_for(self._business_or_raise(owner_id))
+        if client is None:
+            return 409, {"wired": False, "error": "not_wired"}
+        try:
+            status, payload = client.usage()
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
+        if status != 200:
+            return self._unreachable("workspace_api_error")
+        return 200, {
+            "wired": True,
+            "reachable": True,
+            "usage": payload.get("usage", {}),
         }
 
     # -- billing (WP32) ---------------------------------------------

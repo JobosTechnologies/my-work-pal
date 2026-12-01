@@ -22,6 +22,7 @@ handful of routes before the file server sees them:
     PUT  /api/settings/pin                           set/change the call PIN (WP45)
     POST /api/jobs                                   start a starter job (WP47)
     GET  /api/jobs                                   the workspace's starter jobs (WP47)
+    GET  /api/usage                                  the workspace's usage summary (WP48)
     GET  /api/billing                                plan + billing state (WP32)
     POST /api/billing/start-trial                    begin a 14-day trial (WP32)
     POST /api/billing/portal                         Stripe billing portal (WP32)
@@ -361,6 +362,20 @@ class Handler(SimpleHTTPRequestHandler):
             return
         self._send_json(status, payload)
 
+    # -- WP48 routes ------------------------------------------------------
+
+    def _api_usage(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        try:
+            status, payload = self._auth.usage_for(owner_id)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, payload)
+
     def _api_jobs_post(self) -> None:
         owner_id = self._session_owner_id()
         if owner_id is None:
@@ -495,6 +510,9 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if parts.path == "/api/jobs":
             self._api_jobs_get()
+            return
+        if parts.path == "/api/usage":
+            self._api_usage()
             return
         if parts.path == "/api/billing":
             self._api_billing_get()

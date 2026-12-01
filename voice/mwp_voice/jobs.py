@@ -211,6 +211,16 @@ class JobsStore:
                     break
             self._save(jobs)
 
+    def history(self) -> list[dict[str, Any]]:
+        """Every recorded job, in stored order (WP48's usage read).
+
+        Unlike :meth:`list`, nothing is capped or reshaped: the
+        usage summary counts settled jobs by their own timestamps
+        and needs the whole kept history, not the recent page.
+        """
+        with _STORE_LOCK:
+            return [dict(job) for job in self._load()]
+
     def pending(self) -> list[dict[str, Any]]:
         """Jobs waiting to run, oldest first."""
         with _STORE_LOCK:
