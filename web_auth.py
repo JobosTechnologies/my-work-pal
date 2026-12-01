@@ -47,6 +47,16 @@ docs/wiring-audit-2026-11-30.md. It adds:
   start; the record's ``plan`` moves only on a signature-verified
   webhook, never on the browser's return from Checkout. With no
   Stripe key set, the surface answers 503 ``billing_not_configured``.
+* Provisioning (WP44) — when the wizard completes, the record is
+  handed to the worker's ``POST /internal/provision`` so the
+  business exists on the worker (registry entry + workspace), not
+  just in this store. The record's ``provisioning`` flag tracks it
+  and sign-in retries until it lands. The wizard's plan choice is
+  ``plan_interest`` only; it never writes ``plan``.
+* ``POST /api/admin/import-google-token`` (WP44) — a one-delivery
+  relay for a consented Google token record, gated by
+  ``MWP_IMPORT_KEY`` (503 while unset), forwarding to the worker's
+  ``POST /internal/google-token``. The body is never logged.
 
 Accounts live in a SQLite database (``MWP_ACCOUNTS_DB``): an ``owners``
 table keyed by (provider, provider_subject) and a ``businesses`` table
@@ -143,11 +153,18 @@ class WorkerApiMapping:
     shape. The mapping list is built from the environment today (one
     entry); a per-business map replaces that construction later
     without changing the matching rule.
+
+    WP44 adds ``business_id``: when set, the mapping serves the
+    business whose immutable record id matches — checked before the
+    name, so a renamed business keeps its worker and a name-alike
+    account never inherits one. The provisioning registry entry the
+    worker writes carries this same id.
     """
 
     business_name: str | None
     base_url: str
     token: str
+    business_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -166,6 +183,13 @@ class WebAuthConfig:
     worker_api_base: str = ""
     worker_api_token: str = ""
     pilot_business_name: str = ""
+    # WP44: the pilot business's immutable id, when the deployment
+    # pins the mapping by id as well as (or instead of) by name.
+    pilot_business_id: str = ""
+    # WP44: the shared key for the one-off token relay
+    # (POST /api/admin/import-google-token). Empty means the relay
+    # answers 503 — it exists only while a delivery is being made.
+    import_key: str = ""
     # WP32: Stripe billing (web_billing.py). The secret key and the
     # webhook secret are secrets, env only, never in code; the price
     # ids are identifiers Stripe issues per product, also env so a
@@ -195,6 +219,8 @@ class WebAuthConfig:
             worker_api_base=env.get("MWP_WORKER_API_BASE", "").rstrip("/"),
             worker_api_token=env.get("MWP_WORKER_API_TOKEN", ""),
             pilot_business_name=env.get("MWP_PILOT_BUSINESS_NAME", "").strip(),
+            pilot_business_id=env.get("MWP_PILOT_BUSINESS_ID", "").strip(),
+            import_key=env.get("MWP_IMPORT_KEY", ""),
             stripe_secret_key=env.get("STRIPE_SECRET_KEY", ""),
             stripe_webhook_secret=env.get("STRIPE_WEBHOOK_SECRET", ""),
             stripe_price_workpal=env.get("STRIPE_PRICE_WORKPAL", ""),
@@ -215,6 +241,7 @@ class WebAuthConfig:
                 business_name=self.pilot_business_name or None,
                 base_url=self.worker_api_base,
                 token=self.worker_api_token,
+                business_id=self.pilot_business_id or None,
             )
         ]
 
@@ -364,13 +391,30 @@ class WorkerApiClient:
     def scan(self) -> tuple[int, dict]:
         return self._call("GET", "/internal/scan")
 
-    def approve(self, action_id: str, readback_confirmed: bool) -> tuple[int, dict]:
+    def approve(
+        self, action_id: str, readback_confirmed: bool, pin: str | None = None
+    ) -> tuple[int, dict]:
         quoted = urllib.parse.quote(action_id, safe="")
+        body: dict = {"readback_confirmed": readback_confirmed}
+        if pin:
+            # WP44: the app collects the owner's PIN for a critical
+            # item and the worker judges it against the same hash
+            # the phone gate uses. The PIN rides this one request;
+            # it is never stored here or logged.
+            body["pin"] = pin
         return self._call(
             "POST",
             f"/internal/queue/{quoted}/approve",
-            {"readback_confirmed": readback_confirmed},
+            body,
         )
+
+    def provision(self, payload: dict) -> tuple[int, dict]:
+        """WP44: register + create this business on the worker."""
+        return self._call("POST", "/internal/provision", payload)
+
+    def import_google_token(self, record: dict) -> tuple[int, dict]:
+        """WP44: deliver a consented Google token record to the worker."""
+        return self._call("POST", "/internal/google-token", record)
 
     def reject(self, action_id: str) -> tuple[int, dict]:
         quoted = urllib.parse.quote(action_id, safe="")
@@ -757,7 +801,16 @@ class AuthService:
         profile = normalize_profile(
             provider_name, self._http_get(provider.userinfo_url, access_token)
         )
-        return self._find_or_create(provider_name, profile)
+        owner = self._find_or_create(provider_name, profile)
+        # WP44: sign-in is the provisioning retry point — a business
+        # whose wizard finished but whose worker setup has not landed
+        # yet gets another try on every sign-in until it does. The
+        # attempt never blocks or fails the sign-in.
+        try:
+            self._attempt_provisioning(owner["id"])
+        except Exception:
+            pass
+        return owner
 
     def _find_or_create(self, provider_name: str, profile: dict) -> dict:
         owner = self.store.get_owner(provider_name, profile["subject"])
@@ -836,11 +889,15 @@ class AuthService:
     #
     # The wizard's choices live in the business record under "wizard",
     # and the ones the worker's record shape already names are mirrored
-    # onto it: business_name, plan, assistant_name, owner_phone (the
-    # owner's mobile), number (the chosen WorkPal number) and pin_hash.
-    # The mailbox connection itself stays the connector hub's job: the
-    # wizard records which mailbox the owner picked (email_provider +
-    # email_address), it does not pretend to have connected it.
+    # onto it: business_name, assistant_name, owner_phone (the owner's
+    # mobile), number (the chosen WorkPal number) and pin_hash. The
+    # plan is WP44's exception: the wizard's choice is plan_interest
+    # and stays in the wizard dict — the record's plan belongs to
+    # billing. The mailbox connection itself stays the connector hub's
+    # job: the wizard records which mailbox the owner picked
+    # (email_provider + email_address), it does not pretend to have
+    # connected it. On completion the record is handed to the worker
+    # (see _attempt_provisioning below).
 
     def wizard_state(self, owner_id: str) -> dict:
         """The owner's public wizard state (never the PIN or its hash)."""
@@ -866,10 +923,11 @@ class AuthService:
         if pin is not None:
             business["pin_hash"] = hash_pin(pin)
         # Mirror the fields the worker's record shape already names.
+        # WP44: the plan is NOT one of them any more — the wizard's
+        # choice stays plan_interest in the wizard dict, and the
+        # record's plan moves only through billing (WP32).
         if "business_name" in cleaned:
             business["business_name"] = cleaned["business_name"]
-        if "plan" in cleaned:
-            business["plan"] = cleaned["plan"]
         if "number_choice" in cleaned:
             business["number"] = cleaned["number_choice"]
         if "assistant_name" in cleaned:
@@ -889,7 +947,100 @@ class AuthService:
         business["wizard"] = wizard
         self.store.save_business(owner_id, business)
         self._sync_company_yaml(business)
+        if wizard["wizard_complete"]:
+            # WP44: a finished wizard provisions its business on the
+            # worker. A failure never fails the wizard save — the
+            # record keeps a pending flag and the next sign-in (or
+            # the next save) tries again.
+            self._attempt_provisioning(owner_id)
+            business = self.store.get_business(owner_id) or business
         return _public_wizard_state(business)
+
+    def wizard_missing(self, owner_id: str) -> list[str]:
+        """The completion fields this owner's wizard still lacks."""
+        business = self.store.get_business(owner_id)
+        if business is None:
+            raise AuthError("this account has no business record")
+        return _wizard_missing(business.get("wizard") or {}, business)
+
+    # -- provisioning (WP44) -------------------------------------------
+    #
+    # When the wizard completes, the web service hands the worker
+    # the wizard record over the same internal API the queue uses:
+    # the worker registers the business and creates its workspace
+    # (voice/mwp_voice/workspace_provision.py). The record's
+    # ``provisioning`` section is the flag: status "done" only when
+    # the worker answered 200. Anything else — no worker configured,
+    # an unreachable worker, a refusal — leaves it "pending", the
+    # wizard shows its still-finishing state, and the next sign-in
+    # retries. The PIN travels only as its stored hash.
+
+    def _provisioning_payload(self, owner: dict, business: dict) -> dict:
+        wizard = business.get("wizard") or {}
+        return {
+            "business_id": business.get("business_id", ""),
+            "business_name": business.get("business_name", ""),
+            "business_does": wizard.get("business_does", ""),
+            "business_based": wizard.get("business_based", ""),
+            "kind_of_work": wizard.get("kind_of_work", ""),
+            "jobs": wizard.get("jobs", []),
+            "email_provider": wizard.get("email_provider", ""),
+            "email_address": wizard.get("email_address", ""),
+            "assistant_name": business.get("assistant_name", ""),
+            "voice": wizard.get("voice", ""),
+            "owner_name": business.get("owner_name", ""),
+            "owner_email": owner.get("email", ""),
+            "owner_mobile": wizard.get("owner_mobile", ""),
+            "call_permission": bool(wizard.get("call_permission")),
+            "number_choice": wizard.get("number_choice", ""),
+            "plan_interest": (
+                wizard.get("plan_interest") or wizard.get("plan") or ""
+            ),
+            "timezone": business.get("timezone", ""),
+            "pin_hash": business.get("pin_hash", ""),
+        }
+
+    def _attempt_provisioning(self, owner_id: str) -> bool:
+        """One provisioning try for a completed wizard. Never raises.
+
+        Returns True when the worker holds the business. The flag on
+        the record is the durable outcome either way.
+        """
+        business = self.store.get_business(owner_id)
+        owner = self.store.get_owner_by_id(owner_id)
+        if business is None or owner is None:
+            return False
+        wizard = business.get("wizard") or {}
+        if not wizard.get("wizard_complete"):
+            return False
+        current = business.get("provisioning") or {}
+        if current.get("status") == "done":
+            return True
+        attempts = int(current.get("attempts") or 0) + 1
+        status = "pending"
+        error: str | None = None
+        client = self._deployment_worker()
+        if client is None:
+            error = "worker_not_configured"
+        else:
+            try:
+                code, _payload = client.provision(
+                    self._provisioning_payload(owner, business)
+                )
+                if code == 200:
+                    status = "done"
+                else:
+                    error = f"worker_status_{code}"
+            except WorkerApiUnreachable:
+                error = "worker_not_reachable"
+        business["provisioning"] = {
+            "status": status,
+            "attempts": attempts,
+            "last_error": error,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        self.store.save_business(owner_id, business)
+        return status == "done"
 
     def _sync_company_yaml(self, business: dict) -> None:
         """Rewrite the workspace company.yaml from the record.
@@ -943,16 +1094,36 @@ class AuthService:
     def _worker_for(self, business: dict) -> WorkerApiClient | None:
         """The worker client for this business, or None when unmapped.
 
-        A mapping with a name serves only that business; a nameless
-        mapping serves the store's only business (the pilot shape).
+        WP44: a mapping carrying a business id serves the business
+        whose record id matches — identity first, before any name
+        comparison. A mapping with a name serves only that business;
+        a nameless mapping serves the store's only business (the
+        pilot shape).
         """
         for mapping in self.config.worker_mappings():
+            if mapping.business_id is not None:
+                if business.get("business_id") == mapping.business_id:
+                    return WorkerApiClient(mapping, http_json=self._worker_http)
+                continue
             if mapping.business_name is not None:
                 if business.get("business_name") == mapping.business_name:
                     return WorkerApiClient(mapping, http_json=self._worker_http)
             elif self.store.count_businesses() == 1:
                 return WorkerApiClient(mapping, http_json=self._worker_http)
         return None
+
+    def _deployment_worker(self) -> WorkerApiClient | None:
+        """The deployment's worker client, whichever business asks.
+
+        Provisioning and the token relay are deployment-level roads:
+        the worker decides which business a record belongs to (by
+        the id inside it), so these calls use the first configured
+        mapping without the per-business match.
+        """
+        mappings = self.config.worker_mappings()
+        if not mappings:
+            return None
+        return WorkerApiClient(mappings[0], http_json=self._worker_http)
 
     @staticmethod
     def _not_wired_queue() -> dict:
@@ -1021,8 +1192,16 @@ class AuthService:
         readback = (
             isinstance(payload, dict) and payload.get("readback_confirmed") is True
         )
+        # WP44: the owner's PIN, when the app collected one for a
+        # critical item, rides along for the worker to judge. It is
+        # forwarded, never stored or logged here.
+        pin = None
+        if isinstance(payload, dict):
+            candidate = payload.get("pin")
+            if isinstance(candidate, str) and candidate:
+                pin = candidate
         return self._queue_action(
-            owner_id, lambda client: client.approve(action_id, readback)
+            owner_id, lambda client: client.approve(action_id, readback, pin)
         )
 
     def reject_for(self, owner_id: str, action_id: str) -> tuple[int, dict]:
@@ -1147,6 +1326,39 @@ class AuthService:
         """(status, payload) for POST /api/billing/webhook (no session)."""
         return self.billing.handle_webhook(raw_body, signature_header)
 
+    # -- the token relay (WP44) -----------------------------------------
+    #
+    # POST /api/admin/import-google-token exists for one job: the
+    # pilot's re-consented Google token has to reach the worker's
+    # workspace, and this service is the only public road to the
+    # worker's internal API. It is gated by a shared key
+    # (MWP_IMPORT_KEY) compared in constant time; with no key set it
+    # answers 503, so the relay exists only while a delivery is
+    # being made. The posted record is forwarded untouched and is
+    # never logged or stored here; the worker's answer (scope names
+    # only) is what comes back.
+
+    def import_google_token(
+        self, payload: object, key: str | None
+    ) -> tuple[int, dict]:
+        """(status, payload) for POST /api/admin/import-google-token."""
+        if not self.config.import_key:
+            return 503, {"error": "import_not_configured"}
+        if not key or not hmac.compare_digest(key, self.config.import_key):
+            return 401, {"error": "unauthorized"}
+        if not isinstance(payload, dict):
+            return 400, {"error": "the token record must be a JSON object"}
+        client = self._deployment_worker()
+        if client is None:
+            return 503, {"error": "worker_not_configured"}
+        try:
+            status, result = client.import_google_token(payload)
+        except WorkerApiUnreachable:
+            return 502, {"error": "workspace_not_reachable"}
+        if status in (200, 400, 404):
+            return status, result
+        return 502, {"error": "workspace_api_error"}
+
 
 # ---------------------------------------------------------------------------
 # The wizard's field rules (WP29)
@@ -1178,7 +1390,7 @@ _WIZARD_PUBLIC_KEYS = (
     "business_based",
     "email_provider",
     "email_address",
-    "plan",
+    "plan_interest",
     "number_choice",
     "voice",
     "assistant_name",
@@ -1189,11 +1401,22 @@ _WIZARD_PUBLIC_KEYS = (
 
 def _public_wizard_state(business: dict) -> dict:
     wizard = business.get("wizard") or {}
+    public = {k: wizard[k] for k in _WIZARD_PUBLIC_KEYS if k in wizard}
+    if "plan_interest" not in public and wizard.get("plan"):
+        # A record written before WP44 carries the interest under
+        # the old key; the wizard prefills from plan_interest now.
+        public["plan_interest"] = wizard["plan"]
+    provisioning = business.get("provisioning") or {}
     return {
         "business_id": business.get("business_id", ""),
-        "wizard": {k: wizard[k] for k in _WIZARD_PUBLIC_KEYS if k in wizard},
+        "wizard": public,
         "pin_set": bool(business.get("pin_hash")),
         "wizard_complete": bool(wizard.get("wizard_complete")),
+        # WP44: where the worker provisioning stands — "done" only
+        # when the worker has the business; anything else and the
+        # wizard shows its still-finishing state instead of claiming
+        # a setup that has not landed.
+        "provisioning": provisioning.get("status", "pending"),
     }
 
 
@@ -1201,13 +1424,36 @@ def _wizard_complete(wizard: dict, business: dict) -> bool:
     """True when steps 2, 5 and 6 have all given the wizard their fields.
 
     Step 2 is the business details (what the business does, or the
-    real name the signup carried), step 5 the plan, step 6 the mobile
-    plus the PIN (judged by its stored hash, never the raw value).
+    real name the signup carried), step 5 the plan interest (WP44;
+    a legacy ``plan`` key from before WP44 counts), step 6 the
+    mobile plus the PIN (judged by its stored hash, never the raw
+    value).
     """
     step2 = bool(wizard.get("business_does") or wizard.get("business_name"))
-    step5 = bool(wizard.get("plan"))
+    step5 = bool(wizard.get("plan_interest") or wizard.get("plan"))
     step6 = bool(wizard.get("owner_mobile")) and bool(business.get("pin_hash"))
     return step2 and step5 and step6
+
+
+def _wizard_missing(wizard: dict, business: dict) -> list[str]:
+    """The completion fields the wizard still lacks, by name (WP44).
+
+    The names are the ones the wizard renders for the owner —
+    ``business`` (step 2), ``plan`` (step 5), ``mobile`` and
+    ``pin`` (step 6) — so a Finish that leaves the wizard
+    incomplete, and the app gate's bounce, can say what is missing
+    instead of silently starting over.
+    """
+    missing: list[str] = []
+    if not (wizard.get("business_does") or wizard.get("business_name")):
+        missing.append("business")
+    if not (wizard.get("plan_interest") or wizard.get("plan")):
+        missing.append("plan")
+    if not wizard.get("owner_mobile"):
+        missing.append("mobile")
+    if not business.get("pin_hash"):
+        missing.append("pin")
+    return missing
 
 
 def _validate_wizard_payload(payload: object) -> tuple[dict, str | None]:
@@ -1232,10 +1478,21 @@ def _validate_wizard_payload(payload: object) -> tuple[dict, str | None]:
         cleaned[key] = value
     if "email_address" in cleaned and cleaned["email_address"] and "@" not in cleaned["email_address"]:
         raise WizardError("email_address does not look like an email address")
-    if "plan" in payload and payload["plan"] is not None:
-        if payload["plan"] not in WIZARD_PLANS:
-            raise WizardError("plan must be one of: " + ", ".join(WIZARD_PLANS))
-        cleaned["plan"] = payload["plan"]
+    # WP44: the wizard records plan INTEREST only. The record's
+    # ``plan`` is billing's source of truth and moves only on a
+    # verified Stripe webhook (WP32); a wizard that wrote it made
+    # the app report a paid plan with no card, trial, or
+    # subscription behind it. The legacy "plan" key is accepted and
+    # lands in the same place, so an older wizard build cannot
+    # resurrect the write.
+    for key in ("plan_interest", "plan"):
+        if key in payload and payload[key] is not None:
+            if payload[key] not in WIZARD_PLANS:
+                raise WizardError(
+                    "plan must be one of: " + ", ".join(WIZARD_PLANS)
+                )
+            cleaned["plan_interest"] = payload[key]
+            break
     if "jobs" in payload and payload["jobs"] is not None:
         jobs = payload["jobs"]
         if not isinstance(jobs, list) or any(not isinstance(j, str) for j in jobs):

@@ -1620,6 +1620,7 @@ body[data-view="customize"] .customview { display: block; }
 .ds .mwp-readback__line { opacity: .28; transition: opacity 300ms ease; }
 .ds .mwp-readback__line.is-read { opacity: 1; }
 .ds .mwp-readback__foot { display: flex; flex-wrap: wrap; gap: var(--space-8); margin-top: var(--space-16); }
+.ds .mwp-pin-input { font: inherit; letter-spacing: .35em; text-align: center; width: 11em; padding: var(--space-8); border: 1px solid var(--hatch-widget-border, #ccc); border-radius: 8px; background: var(--hatch-widget-surface, transparent); color: inherit; }
 .ds .mwp-editbox { display: block; width: 100%; margin-top: var(--space-16); padding: var(--space-12); background: var(--surface); border: 1px solid var(--control-border); border-radius: var(--radius-control); font: inherit; font-size: 14px; line-height: 21px; color: var(--text); resize: vertical; }
 .ds .mwp-editbox:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
@@ -5714,7 +5715,8 @@ Sample Co</div>
   // not-wired fallback.
   (function(){
     var REASONS = {
-      pin_required: 'This one needs your PIN on a call first, so it stays in your queue, unsent.',
+      pin_required: 'This one needs your PIN before it can go, so it stays in your queue, unsent.',
+      pin_incorrect: 'That PIN did not match, so nothing was sent. It stays in your queue.',
       readback_required: 'WorkPal still needs to read this one back before it can go. It stays in your queue.',
       not_requested: 'That one is no longer waiting, so there was nothing to approve.',
       approval_refused: 'The approval did not go through, so nothing was sent.',
@@ -5784,6 +5786,33 @@ Sample Co</div>
       rb.appendChild(rbFoot);
       card.appendChild(rb);
 
+      // WP44: a critical item with a PIN configured asks for it
+      // here, in the app, after the read-back — the same PIN the
+      // phone keypad judges, verified by the worker against the
+      // same hash. The PIN rides one request and is never kept.
+      var pinBox = make('div', 'mwp-readback');
+      pinBox.hidden = true;
+      pinBox.appendChild(make('p', 'mwp-readback__title', 'This one is critical, so WorkPal needs your PIN'));
+      var pinRow = make('div', 'mwp-readback__foot');
+      var pinInput = make('input', 'mwp-pin-input');
+      pinInput.type = 'password';
+      pinInput.inputMode = 'numeric';
+      pinInput.autocomplete = 'off';
+      pinInput.maxLength = 6;
+      pinInput.placeholder = '6-digit PIN';
+      pinInput.setAttribute('aria-label', 'Your 6-digit PIN');
+      var pinBtn = make('button', 'mwp-btn mwp-btn--primary', 'Approve with PIN');
+      pinBtn.type = 'button';
+      var pinCancel = make('button', 'mwp-btn mwp-btn--secondary', 'Not yet');
+      pinCancel.type = 'button';
+      pinRow.appendChild(pinInput);
+      pinRow.appendChild(pinBtn);
+      pinRow.appendChild(pinCancel);
+      pinBox.appendChild(pinRow);
+      var pinNote = make('p', 'mwp-meta');
+      pinBox.appendChild(pinNote);
+      card.appendChild(pinBox);
+
       var actions = make('div', 'mwp-panel__foot');
       var approveBtn = make('button', 'mwp-btn mwp-btn--primary', 'Approve and send');
       approveBtn.type = 'button';
@@ -5845,6 +5874,7 @@ Sample Co</div>
       function stopReadback(text){
         if (timer) clearInterval(timer);
         rb.hidden = true;
+        pinBox.hidden = true;
         actions.style.display = '';
         chip.className = 'mwp-status mwp-status--attention';
         chip.textContent = 'Needs review';
@@ -5864,37 +5894,70 @@ Sample Co</div>
       noBtn.addEventListener('click', function(){
         stopReadback('Not sent. It stays in your queue, waiting for your yes.');
       });
-      yesBtn.addEventListener('click', function(){
+      function handleApprove(res){
+        yesBtn.disabled = false;
+        noBtn.disabled = false;
+        pinBtn.disabled = false;
+        if (res.status === 200){
+          rb.hidden = true;
+          pinBox.hidden = true;
+          if (res.data.state === 'executed'){
+            chip.className = 'mwp-status mwp-status--positive';
+            chip.textContent = 'Sent';
+            setNote('Sent. It is on the record in your audit log.');
+          } else {
+            chip.className = 'mwp-status';
+            chip.textContent = 'Approved';
+            var msg = res.data.execution && res.data.execution.message ? res.data.execution.message : '';
+            setNote('Approved, but it did not run' + (msg ? ': ' + msg : '.'));
+          }
+          setTimeout(refresh, 2000);
+        } else if (res.status === 409 && res.data.error === 'pin_required'){
+          // The PIN step: the read-back already happened, so the
+          // form asks only for the PIN and resubmits with it.
+          rbFoot.hidden = true;
+          pinBox.hidden = false;
+          pinNote.textContent = '';
+          setNote('This one needs your PIN before it can go.');
+          pinInput.focus();
+        } else if (res.status === 409 && res.data.error === 'pin_incorrect'){
+          pinNote.textContent = REASONS.pin_incorrect;
+          pinInput.value = '';
+          pinInput.focus();
+        } else if (res.status === 409){
+          stopReadback(REASONS[res.data.error] || 'That did not go through, so nothing was sent.');
+        } else if (res.status === 401){
+          stopReadback('Your session has ended. Sign in again to use the real queue.');
+        } else {
+          stopReadback('Your WorkPal workspace is not reachable right now. Nothing was sent.');
+        }
+      }
+      function submitApprove(body){
         yesBtn.disabled = true;
         noBtn.disabled = true;
-        post('/api/queue/' + encodeURIComponent(item.id) + '/approve', { readback_confirmed: true }).then(function(res){
+        pinBtn.disabled = true;
+        post('/api/queue/' + encodeURIComponent(item.id) + '/approve', body).then(handleApprove).catch(function(){
           yesBtn.disabled = false;
           noBtn.disabled = false;
-          if (res.status === 200){
-            rb.hidden = true;
-            if (res.data.state === 'executed'){
-              chip.className = 'mwp-status mwp-status--positive';
-              chip.textContent = 'Sent';
-              setNote('Sent. It is on the record in your audit log.');
-            } else {
-              chip.className = 'mwp-status';
-              chip.textContent = 'Approved';
-              var msg = res.data.execution && res.data.execution.message ? res.data.execution.message : '';
-              setNote('Approved, but it did not run' + (msg ? ': ' + msg : '.'));
-            }
-            setTimeout(refresh, 2000);
-          } else if (res.status === 409){
-            stopReadback(REASONS[res.data.error] || 'That did not go through, so nothing was sent.');
-          } else if (res.status === 401){
-            stopReadback('Your session has ended. Sign in again to use the real queue.');
-          } else {
-            stopReadback('Your WorkPal workspace is not reachable right now. Nothing was sent.');
-          }
-        }).catch(function(){
-          yesBtn.disabled = false;
-          noBtn.disabled = false;
+          pinBtn.disabled = false;
           stopReadback('Your WorkPal workspace is not reachable right now. Nothing was sent.');
         });
+      }
+      yesBtn.addEventListener('click', function(){
+        submitApprove({ readback_confirmed: true });
+      });
+      pinBtn.addEventListener('click', function(){
+        var pin = pinInput.value.replace(/\D/g, '');
+        if (pin.length !== 6){
+          pinNote.textContent = 'Your PIN is 6 digits.';
+          pinInput.focus();
+          return;
+        }
+        submitApprove({ readback_confirmed: true, pin: pin });
+      });
+      pinCancel.addEventListener('click', function(){
+        pinInput.value = '';
+        stopReadback('Not sent. It stays in your queue, waiting for your yes.');
       });
       rejectBtn.addEventListener('click', function(){
         rejectBtn.disabled = true;

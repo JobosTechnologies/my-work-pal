@@ -473,6 +473,77 @@ goes live only after this sitting, in Stripe **test mode** first:
 Live-mode keys are a later, separate decision, gated on the WP22
 safety proof like everything else that charges anyone.
 
+## Provisioning, PIN unification, and the token relay (WP44)
+
+WP44 closes the gaps the 2026-11-30 onboarding audit found: before
+it, a finished wizard existed only in this store, and the wizard's
+PIN was honoured by neither approval door.
+
+**Provisioning flow.** When the wizard completes (the WP29
+completion rule), `AuthService` hands the record to the worker's
+`POST /internal/provision` (Bearer, the WP30 token): business id,
+name, description, kind of work/jobs, the step-3 email choice, the
+assistant name and voice choice, the owner mobile, call permission,
+the plan interest, the timezone, and the wizard PIN as its salted
+hash — never in clear. The worker registers the business in its
+registry (the entry carries the web business id) and creates the
+workspace: `company.yaml` populated from the record (an `assistant:`
+section the voice config resolves, the mobile under `user.phone`,
+the hash under `owner.pin_hash`), `connections.yaml` rendered from
+the WP33-widened template. Re-provisioning updates config fields in
+place and never wipes `state.db`, the queue, or an existing
+`google-token.json`; the wizard's sample numbers are recorded in
+the config only, never as the business's routing number.
+
+The business record carries the outcome as
+`provisioning: {status: "pending" | "done", attempts, last_error}`.
+Completion never claims the worker side landed when it did not:
+while the flag is not `done`, the wizard's Finish shows "setup is
+still finishing", and every later sign-in retries the handover
+until it lands. The worker's registry/workspace roots default to
+siblings of the pilot workspace (`MWP_BUSINESS_REGISTRY` and
+`MWP_WORKSPACES_ROOT` override them).
+
+**Worker mapping by identity.** A deployment mapping may carry the
+web business id (`MWP_PILOT_BUSINESS_ID`); `_worker_for` resolves
+by that id first, and a mapping with an id set serves only that
+business. The `MWP_PILOT_BUSINESS_NAME` pin keeps working when no
+id is configured.
+
+**PIN resolution order.** Both approval doors judge a business's
+PIN the same way: `MWP_OWNER_PIN_HASH` (the pilot's env override)
+first, then the workspace config's `owner.pin_hash` — where a
+provisioned business's wizard PIN lives. On the app door, a
+critical approval with a PIN configured answers 409 `pin_required`;
+the app prompts for the PIN and resubmits it in the approve body;
+a wrong PIN answers 409 `pin_incorrect` and the item stays queued.
+On the phone door the same hash feeds the `PinGate` (WP40 rules
+unchanged: keypad digits only). A hand-placed workspace with no
+hash anywhere behaves exactly as before WP44.
+
+**plan_interest.** The wizard's plan step records `plan_interest`
+only. It never writes the record's `plan`; a plan changes solely
+through the WP32 billing flow above (start-trial, then the verified
+webhook). The step's copy says the trial starts when a card is
+added in the app.
+
+**Token import + relay.** The worker's
+`POST /internal/google-token` (Bearer) accepts a Google token
+record, validates that it carries a `refresh_token` and a `scope`
+string, and writes it atomically at 0600 to the target workspace's
+`google-token.json` — the API's own (pilot) workspace by default, or
+the provisioned workspace a `business_id` field names. The response
+carries only the granted scope names and the write result.
+
+For the one pilot delivery, the web service relays:
+`POST /api/admin/import-google-token` forwards the posted record to
+that worker endpoint and returns its response. The route is gated
+by the `X-Import-Key` header compared in constant time against
+`MWP_IMPORT_KEY`; while that variable is unset the route answers
+503 `import_not_configured`. The body is never logged or stored on
+the web service. The operating pattern is deliberate: set
+`MWP_IMPORT_KEY` for the one delivery, then remove it.
+
 ## Sessions
 
 Stateless: the `mwp_session` cookie carries the owner id and an expiry
@@ -513,6 +584,8 @@ Sign out, with the same POST and the same failure line.
 | `STRIPE_WEBHOOK_SECRET` | no (WP32) | The signing secret of the Stripe webhook endpoint. |
 | `STRIPE_PRICE_WORKPAL` | no (WP32) | The Price id of the $79/mo WorkPal price. |
 | `STRIPE_PRICE_TEAM` | no (WP32) | The Price id of the $149/mo WorkPal Team price. |
+| `MWP_PILOT_BUSINESS_ID` | no (WP44) | The web business id the deployment's worker mapping serves, matched before the business name. |
+| `MWP_IMPORT_KEY` | no (WP44) | Gates the one-delivery token relay. Unset, the relay answers 503. Set it for a delivery, then remove it. Never in code or git. |
 
 ## Redirect URIs to register
 

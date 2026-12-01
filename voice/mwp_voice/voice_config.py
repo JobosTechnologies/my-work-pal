@@ -356,6 +356,35 @@ def resolve_owner_pin_hash(env: Mapping[str, str] | None = None) -> str | None:
     return (env.get("MWP_OWNER_PIN_HASH") or "").strip() or None
 
 
+def resolve_workspace_pin_hash(
+    config: Mapping[str, Any] | None = None,
+) -> str | None:
+    """The PIN hash stored in a workspace's own config, or None (WP44).
+
+    Provisioning (workspace_provision.py) writes the wizard's hash —
+    already a hash, never the PIN — into the workspace company.yaml's
+    ``owner.pin_hash`` when the business is set up. A hand-placed
+    workspace (the pilot) carries no such key and resolves to None,
+    exactly as before WP44.
+    """
+    return _config_text(config, "owner", "pin_hash") or None
+
+
+def resolve_effective_pin_hash(
+    env: Mapping[str, str] | None = None,
+    config: Mapping[str, Any] | None = None,
+) -> str | None:
+    """The PIN hash an approval door judges against (WP44).
+
+    Resolution order: the deployment's ``MWP_OWNER_PIN_HASH`` first
+    (the pilot override — a deployment that sets it behaves exactly
+    as it did before WP44), then the business's own workspace hash
+    from provisioning. Neither set means no PIN is configured, and
+    the WP40 not-configured rules apply.
+    """
+    return resolve_owner_pin_hash(env) or resolve_workspace_pin_hash(config)
+
+
 # -- turn timing (WP19) -------------------------------------------------------
 # The conversational feel of a call, in one place. The LiveKit Agents
 # 1.9 framework defaults (endpointing min 0.5s / max 3.0s, interruption

@@ -169,7 +169,11 @@ def test_app_document_redirects_an_incomplete_owner(server, path):
     cookie = server.login("google")
     status, headers, body = server.request("GET", path, cookie=cookie)
     assert status == 302
-    assert headers["Location"] == WIZARD_URL
+    # WP44: the bounce names the missing fields in the query the
+    # wizard renders, instead of a silent restart at step 1.
+    assert headers["Location"] == (
+        WIZARD_URL + "?missing=business,plan,mobile,pin"
+    )
     for marker in SAMPLE_MARKERS:
         assert marker not in body
 

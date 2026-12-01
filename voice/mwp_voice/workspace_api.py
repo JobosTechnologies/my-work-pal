@@ -40,15 +40,18 @@ Endpoints (all require ``Authorization: Bearer <token>``):
     to say that presentation happened. Without it: 409
     ``readback_required``, row unchanged.
   - the PIN: a critical item (foundation risk ``high``) needs the
-    owner's PIN on a call whenever one is configured
-    (``MWP_OWNER_PIN_HASH``). This channel collects no PIN in WP30,
-    so a critical item with a PIN configured is 409 ``pin_required``
-    — the owner approves that one on a call. With no PIN configured,
-    the two doors split (WP40): a call cannot approve a critical
-    item at all and refuses it, pointing the owner here — the app
-    is the fallback door, where the owner is signed in, so this
-    channel proceeds after the read-back attestation and notes the
-    gap in the audit log, through the same pin gate's
+    owner's PIN whenever one is configured — since WP44 that is the
+    effective hash (``MWP_OWNER_PIN_HASH``, else the workspace's
+    provisioned ``owner.pin_hash``). WP30 collected no PIN here, so
+    a critical item with a PIN configured was 409 ``pin_required``;
+    WP44 keeps that answer for a request without a PIN, and judges a
+    request carrying one against the same hash: a wrong PIN is 409
+    ``pin_incorrect`` and the item stays queued. With no PIN
+    configured, the two doors split (WP40): a call cannot approve a
+    critical item at all and refuses it, pointing the owner here —
+    the app is the fallback door, where the owner is signed in, so
+    this channel proceeds after the read-back attestation and notes
+    the gap in the audit log, through the same pin gate's
     ``record_unconfigured_critical``.
 
 * ``POST /internal/queue/<id>/reject`` — settle a waiting item as
@@ -56,6 +59,15 @@ Endpoints (all require ``Authorization: Bearer <token>``):
   path, recorded with the reason "rejected by owner in the app".
   (A spoken "no" on a call only defers an item; the app's Reject is
   a deliberate dismissal, so it settles the row.)
+* ``POST /internal/provision`` (WP44) — register a business from
+  its finished wizard record and create its workspace from the
+  templates (workspace_provision.py). Idempotent: a re-provision
+  updates the wizard-owned fields and never wipes state, queue, or
+  an existing token.
+* ``POST /internal/google-token`` (WP44) — write a consented Google
+  token record into its workspace's ``google-token.json`` (0600,
+  atomic). The answer names the granted scopes only; token values
+  never appear in a response or a log.
 * ``GET /internal/settings`` (WP31) — the worker's currently
   resolved settings: the call rules (WP27's resolution over the
   workspace config), the assistant's name and the voice choice
@@ -97,16 +109,18 @@ from urllib.parse import unquote, urlparse
 
 from .daily_loop import DAILY_COMMAND
 from .foundation_bridge import ApprovalRefused, VoiceBridge
-from .pin_gate import is_critical_risk
+from .pin_gate import is_critical_risk, verify_pin_hash
 from .voice_config import (
     call_rules_errors,
     resolve_assistant_name,
+    resolve_business_registry,
     resolve_call_rules,
-    resolve_owner_pin_hash,
+    resolve_effective_pin_hash,
     resolve_voice_choice,
     resolve_workspace_api_settings,
     resolve_workspace_dir,
 )
+from .workspace_provision import WorkspaceProvisioner
 
 logger = logging.getLogger("mwp_voice.workspace_api")
 
@@ -348,12 +362,27 @@ class WorkspaceApiService:
         self,
         bridge: VoiceBridge,
         *,
-        pin_configured: bool,
+        pin_configured: bool | None = None,
+        pin_hash: str | None = None,
+        provisioner: WorkspaceProvisioner | None = None,
         approver: str = _APPROVER,
         env: Mapping[str, str] | None = None,
     ) -> None:
         self._bridge = bridge
-        self._pin_configured = pin_configured
+        # WP44: the PIN this door judges against, resolved by the
+        # builder (env hash first, then the workspace's provisioned
+        # hash — voice_config.resolve_effective_pin_hash). Callers
+        # that pass only the WP30-era flag keep its exact meaning: a
+        # configured PIN they cannot hand us the hash for still
+        # refuses with pin_required, it just cannot be satisfied
+        # from the app.
+        self._pin_hash = pin_hash
+        self._pin_configured = (
+            pin_configured
+            if pin_configured is not None
+            else pin_hash is not None
+        )
+        self._provisioner = provisioner
         self._approver = approver
         # The worker's environment, for the resolutions where the
         # deployment's variables outrank the workspace config (the
@@ -589,13 +618,25 @@ class WorkspaceApiService:
             }
         critical = is_critical_risk(self._bridge.risk_level(action_id))
         if critical and self._pin_configured:
-            # The call would open the PIN step here. This channel
-            # collects no PIN in WP30, so the item waits for a call.
-            return 409, {
-                "error": "pin_required",
-                "id": action_id,
-                "state": state,
-            }
+            # The call would open the PIN step here. Since WP44 the
+            # app collects the PIN too: a request without one is 409
+            # pin_required (the WP30 contract), one carrying a PIN is
+            # judged against the same resolved hash the phone gate
+            # uses — a wrong PIN is a plain refusal and the item
+            # stays queued; the right one lets the approval proceed.
+            pin = body.get("pin")
+            if pin is None or self._pin_hash is None:
+                return 409, {
+                    "error": "pin_required",
+                    "id": action_id,
+                    "state": state,
+                }
+            if not verify_pin_hash(self._pin_hash, str(pin)):
+                return 409, {
+                    "error": "pin_incorrect",
+                    "id": action_id,
+                    "state": state,
+                }
         if critical:
             # No PIN configured: the app is the fallback door
             # (WP40) — the owner is signed in here, so the approval
@@ -646,6 +687,26 @@ class WorkspaceApiService:
                 "id": action_id,
                 "state": self._bridge.action_state(action_id),
             }
+
+    # -- provisioning + token import (WP44) ------------------------------
+
+    def provision(
+        self, body: Mapping[str, Any]
+    ) -> tuple[int, dict[str, Any]]:
+        """Register + create a business from its wizard record."""
+        if self._provisioner is None:
+            return 503, {"error": "provisioning_not_configured"}
+        with self._mutation_lock:
+            return self._provisioner.provision(body)
+
+    def import_google_token(
+        self, body: Mapping[str, Any]
+    ) -> tuple[int, dict[str, Any]]:
+        """Write a consented Google token record into its workspace."""
+        if self._provisioner is None:
+            return 503, {"error": "provisioning_not_configured"}
+        with self._mutation_lock:
+            return self._provisioner.import_google_token(body)
 
 
 # -- the HTTP adapter -------------------------------------------------------------
@@ -713,6 +774,16 @@ def make_handler(service: WorkspaceApiService, token: str) -> type[BaseHTTPReque
                         status, payload = 400, {"error": "bad_json"}
                     else:
                         status, payload = service.update_settings(body)
+                elif method == "POST" and path == "/internal/provision":
+                    if body is None:
+                        status, payload = 400, {"error": "bad_json"}
+                    else:
+                        status, payload = service.provision(body)
+                elif method == "POST" and path == "/internal/google-token":
+                    if body is None:
+                        status, payload = 400, {"error": "bad_json"}
+                    else:
+                        status, payload = service.import_google_token(body)
                 elif method == "POST":
                     match = _ACTION_ROUTE.match(path)
                     if match is None:
@@ -772,6 +843,38 @@ class _V4Server(ThreadingHTTPServer):
     daemon_threads = True
 
 
+def _build_provisioner(
+    env: Mapping[str, str] | None, bridge: VoiceBridge
+) -> WorkspaceProvisioner:
+    """The WP44 provisioner over this deployment's own stores.
+
+    The registry is the file ``MWP_BUSINESS_REGISTRY`` names; unset,
+    it defaults to ``business-registry.json`` beside the workspace's
+    parent directory, and provisioned workspaces live under a
+    ``workspaces/`` sibling (``MWP_WORKSPACES_ROOT`` overrides). The
+    defaults keep the pilot deployment's shape: everything under the
+    one storage root the workspace itself sits in. A deployment that
+    wants call routing to see provisioned businesses points
+    ``MWP_BUSINESS_REGISTRY`` at the same file.
+    """
+    environ = os.environ if env is None else env
+    workspace_dir = resolve_workspace_dir(env)
+    parent = (
+        Path(workspace_dir).parent if workspace_dir else Path(bridge.root).parent
+    )
+    registry_path = resolve_business_registry(env) or str(
+        parent / "business-registry.json"
+    )
+    workspaces_root = (environ.get("MWP_WORKSPACES_ROOT") or "").strip() or str(
+        parent / "workspaces"
+    )
+    return WorkspaceProvisioner(
+        registry_path=registry_path,
+        workspaces_root=workspaces_root,
+        default_root=bridge.root,
+    )
+
+
 def build_workspace_api_server(
     env: Mapping[str, str] | None = None,
     *,
@@ -799,9 +902,16 @@ def build_workspace_api_server(
         bridge_factory = _build_bridge
     try:
         bridge = bridge_factory()
+        # WP44: the PIN doors judge against the effective hash — the
+        # deployment's env override first, then the workspace's own
+        # provisioned hash (the pilot, hand-placed, has none and
+        # behaves exactly as before).
+        pin_hash = resolve_effective_pin_hash(env, bridge.config)
         service = WorkspaceApiService(
             bridge,
-            pin_configured=resolve_owner_pin_hash(env) is not None,
+            pin_configured=pin_hash is not None,
+            pin_hash=pin_hash,
+            provisioner=_build_provisioner(env, bridge),
             env=env,
         )
         handler = make_handler(service, settings.token or "")

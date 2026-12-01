@@ -135,10 +135,10 @@ from .voice_config import (
     resolve_assistant_name,
     resolve_business_registry,
     resolve_conversation_mode,
+    resolve_effective_pin_hash,
     resolve_llm_model,
     resolve_outbound_config,
     resolve_owner_phone,
-    resolve_owner_pin_hash,
     resolve_tts,
     resolve_turn_timing,
     resolve_workspace_dir,
@@ -1080,10 +1080,16 @@ async def _entrypoint(ctx: Any) -> None:
     # worker's human-channel side, through the bridge — which wires its
     # audit road and, on a real workspace, the persistent attempt store,
     # so failed PIN attempts and holds survive across calls (WP22).
-    # With no MWP_OWNER_PIN_HASH configured it is the not-configured
-    # gate: critical approvals are refused on the call and left for
-    # the app, with the refusal audit-logged (WP40).
-    pin_gate = bridge.make_pin_gate(resolve_owner_pin_hash())
+    # With no PIN configured it is the not-configured gate: critical
+    # approvals are refused on the call and left for the app, with the
+    # refusal audit-logged (WP40). WP44: the hash is the effective one
+    # for THIS call's business — the deployment's MWP_OWNER_PIN_HASH
+    # override first, then the business's own provisioned workspace
+    # hash (owner.pin_hash in its company.yaml), so a PIN the owner
+    # set in the setup wizard is the PIN the call judges against.
+    pin_gate = bridge.make_pin_gate(
+        resolve_effective_pin_hash(config=bridge.config)
+    )
     # The caller check (WP22): outbound jobs ring the owner ourselves
     # (verified by construction); inbound jobs are verified only when
     # the SIP caller's number matches the owner number — in registry

@@ -1,0 +1,537 @@
+#!/usr/bin/env python3
+"""WP44: provisioning — the bridge from a finished signup to a business
+the worker actually serves.
+
+The onboarding audit (docs/onboarding-audit-2026-11-30.md) found the
+wizard's answers stopped at the web service's account record: no
+worker registry entry, no workspace, no PIN the approval doors judge
+against. This module is the worker half of the fix. The web service
+calls it over the workspace API (workspace_api.py) when a wizard
+completes:
+
+* :meth:`WorkspaceProvisioner.provision` registers the business in
+  the worker-side registry (business_registry.py) and creates its
+  workspace from the templates: a ``company.yaml`` populated from the
+  wizard record — business name and description, the assistant
+  section the voice config resolves (name, voice), the owner mobile
+  where the scheduler reads it (the registry record's
+  ``owner_phone``, mirrored into ``user.phone``), and the wizard
+  PIN's hash under ``owner.pin_hash`` (voice_config's WP44
+  resolution reads it there) — plus a ``connections.yaml`` rendered
+  from the WP33-widened shared template with the workspace's own
+  token path. Provisioning is idempotent: re-provisioning the same
+  business updates the fields the wizard owns in place and never
+  wipes ``state.db``, the queue, an existing ``connections.yaml``,
+  or an existing ``google-token.json``.
+* :meth:`WorkspaceProvisioner.import_google_token` writes a Google
+  token record (from the owner's re-consent, relayed by the web
+  service) into a workspace's ``google-token.json`` — atomically,
+  owner-only permissions — and answers with the granted scope names
+  only. Token values are never echoed, logged, or returned.
+
+Both methods are transport-free: (status, JSON payload) out, like
+the workspace API service they plug into. Nothing here runs at
+import time, and no secret a body carries is ever placed in a
+response or a log line.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Mapping
+
+from .business_registry import BusinessRecord, FileBusinessRegistry
+
+logger = logging.getLogger("mwp_voice.workspace_provision")
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_DEFAULT_TEMPLATES_DIR = _REPO_ROOT / "shared" / "config"
+
+_BUSINESS_ID_SHAPE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,80}$")
+_PIN_HASH_PREFIX = "pbkdf2_sha256$"
+
+# The wizard record's string fields provisioning carries, with caps.
+_STRING_FIELDS = {
+    "business_name": 120,
+    "business_does": 500,
+    "business_based": 120,
+    "kind_of_work": 60,
+    "email_provider": 40,
+    "email_address": 254,
+    "assistant_name": 80,
+    "voice": 200,
+    "owner_name": 120,
+    "owner_email": 254,
+    "owner_mobile": 40,
+    "number_choice": 40,
+    "plan_interest": 20,
+    "timezone": 60,
+}
+
+# The WP33 scope set, in the widened template's order. The generated
+# company.yaml's google.auth.oauth block names the same scopes the
+# connections template asks for at consent.
+_GOOGLE_SCOPES = (
+    "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/gmail.compose",
+    "https://www.googleapis.com/auth/gmail.send",
+    "https://www.googleapis.com/auth/calendar.readonly",
+    "https://www.googleapis.com/auth/calendar.events",
+    "https://www.googleapis.com/auth/drive.readonly",
+    "https://www.googleapis.com/auth/drive",
+    "https://www.googleapis.com/auth/contacts.readonly",
+    "https://www.googleapis.com/auth/spreadsheets.readonly",
+    "https://www.googleapis.com/auth/spreadsheets",
+)
+
+
+def _scalar(value: Any) -> str:
+    """A value as a YAML scalar (JSON shapes are valid YAML)."""
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _clean_body(body: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
+    """The provisioning body's usable fields, and per-field errors.
+
+    Unknown keys are ignored, so a newer web service can send fields
+    an older worker does not know yet. A bad known field is an error
+    the caller names — provisioning never half-applies a record.
+    """
+    cleaned: dict[str, Any] = {}
+    errors: dict[str, str] = {}
+    business_id = body.get("business_id")
+    if not isinstance(business_id, str) or not _BUSINESS_ID_SHAPE.match(
+        business_id.strip()
+    ):
+        errors["business_id"] = "business_id must be a plain identifier"
+    else:
+        cleaned["business_id"] = business_id.strip()
+    for key, cap in _STRING_FIELDS.items():
+        if key not in body or body[key] is None:
+            continue
+        value = body[key]
+        if not isinstance(value, str):
+            errors[key] = f"{key} must be text"
+            continue
+        value = value.strip()
+        if len(value) > cap:
+            errors[key] = f"{key} is too long"
+            continue
+        cleaned[key] = value
+    if "business_name" not in cleaned and "business_name" not in errors:
+        errors["business_name"] = "business_name is required"
+    if "jobs" in body and body["jobs"] is not None:
+        jobs = body["jobs"]
+        if not isinstance(jobs, list) or any(
+            not isinstance(j, str) for j in jobs
+        ):
+            errors["jobs"] = "jobs must be a list of job names"
+        else:
+            cleaned["jobs"] = [j.strip() for j in jobs if j.strip()][:50]
+    if "call_permission" in body and body["call_permission"] is not None:
+        if not isinstance(body["call_permission"], bool):
+            errors["call_permission"] = "call_permission must be true or false"
+        else:
+            cleaned["call_permission"] = body["call_permission"]
+    if "pin_hash" in body and body["pin_hash"] is not None:
+        pin_hash = body["pin_hash"]
+        if not isinstance(pin_hash, str):
+            errors["pin_hash"] = "pin_hash must be text"
+        elif pin_hash.strip():
+            cleaned["pin_hash"] = pin_hash.strip()
+    return cleaned, errors
+
+
+def _provider_for(fields: Mapping[str, Any]) -> str:
+    """The workspace provider a wizard email choice implies."""
+    provider = str(fields.get("email_provider") or "").strip().lower()
+    return "m365" if provider in ("microsoft", "m365", "outlook") else "google_api"
+
+
+def render_company_yaml(
+    fields: Mapping[str, Any], root: Path, *, today: str
+) -> str:
+    """A fresh workspace's company.yaml, populated from the record.
+
+    Modelled on the pilot workspace's proven shape (the layout
+    VoiceBridge.open loads), with the sections the wizard feeds.
+    ``company.incorporation_date`` and ``financial_year_end`` are
+    setup defaults — the provisioning date and 31 Dec — because the
+    config loader requires them and the wizard does not collect
+    them; the header comment in the file says so plainly.
+    """
+    name = str(fields.get("business_name") or "My business")
+    email = str(fields.get("email_address") or fields.get("owner_email") or "")
+    lines = [
+        f"# My Work Pal — owner workspace config for {name}",
+        "# Created by provisioning (WP44) from the owner's setup wizard",
+        "# answers. No secrets live here: OAuth credentials are named by",
+        "# environment variable only, the owner's Google token sits at",
+        "# google.auth.oauth.token_path (0600), and the call PIN only as",
+        "# its salted hash under owner.pin_hash.",
+        "# company.incorporation_date and financial_year_end are setup",
+        "# defaults (the provisioning date / 31 Dec) — correct them here",
+        "# when the real dates matter for statutory deadlines.",
+        "",
+        "company:",
+        f"  name: {_scalar(name)}",
+        "  jurisdiction: US",
+        f"  incorporation_date: {_scalar(today)}",
+        '  financial_year_end: "31 Dec"',
+        "  currency: USD",
+    ]
+    if fields.get("business_does"):
+        lines.append(f"  description: {_scalar(fields['business_does'])}")
+    business: dict[str, Any] = {}
+    for key in ("kind_of_work", "jobs", "business_based", "email_provider",
+                "email_address", "call_permission", "number_choice"):
+        if key in fields and fields[key] not in ("", None):
+            business["based" if key == "business_based" else key] = fields[key]
+    if business:
+        lines += ["", "business:"]
+        lines += [f"  {k}: {_scalar(v)}" for k, v in business.items()]
+    lines += [
+        "",
+        "paths:",
+        f"  project_root: {_scalar(str(root))}",
+        '  wiki_path: "./wiki"',
+        '  templates: "./templates"',
+    ]
+    if _provider_for(fields) == "google_api":
+        lines += [
+            "",
+            "google:",
+            f"  account_email: {_scalar(email)}",
+            "  auth:",
+            "    mode: oauth_user",
+            "    oauth:",
+            '      client_id_env: "MWP_GOOGLE_OAUTH_CLIENT_ID"',
+            '      client_secret_env: "MWP_GOOGLE_OAUTH_CLIENT_SECRET"',
+            '      redirect_uri: "https://labs.jobos.us/oauth/google/callback"',
+            f"      token_path: {_scalar(str(root / 'google-token.json'))}",
+            "      scopes:",
+        ]
+        lines += [f"        - {_scalar(s)}" for s in _GOOGLE_SCOPES]
+    user: dict[str, Any] = {}
+    if fields.get("owner_name"):
+        user["name"] = fields["owner_name"]
+    if fields.get("owner_email"):
+        user["email"] = fields["owner_email"]
+    if fields.get("owner_mobile"):
+        user["phone"] = fields["owner_mobile"]
+    if user:
+        lines += ["", "user:"]
+        lines += [f"  {k}: {_scalar(v)}" for k, v in user.items()]
+    assistant: dict[str, Any] = {"name": fields.get("assistant_name") or "Pal"}
+    if fields.get("voice"):
+        assistant["voice"] = fields["voice"]
+    lines += ["", "assistant:"]
+    lines += [f"  {k}: {_scalar(v)}" for k, v in assistant.items()]
+    if fields.get("pin_hash"):
+        lines += ["", "owner:", f"  pin_hash: {_scalar(fields['pin_hash'])}"]
+    lines += [
+        "",
+        "integrations:",
+        "  workspace:",
+        f"    provider: {_provider_for(fields)}",
+        "    mode: direct",
+        "",
+        "delivery:",
+        "  channel: local",
+        '  briefing_time: "08:00"',
+        f"  timezone: {_scalar(fields.get('timezone') or 'America/New_York')}",
+        "",
+        "meetings:",
+        "  auto_join: false",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def _update_company_yaml(text: str, fields: Mapping[str, Any]) -> str:
+    """An existing company.yaml with the wizard-owned fields updated.
+
+    Line-based, like the WP31 settings writer: only the keys
+    provisioning owns change, and everything else in the owner's
+    file is preserved byte for byte.
+    """
+    from .workspace_api import _set_section_keys
+
+    lines = text.split("\n")
+    company: dict[str, Any] = {}
+    if fields.get("business_name"):
+        company["name"] = fields["business_name"]
+    if fields.get("business_does"):
+        company["description"] = fields["business_does"]
+    if company:
+        lines = _set_section_keys(lines, "company", company)
+    business: dict[str, Any] = {}
+    for key in ("kind_of_work", "jobs", "email_provider", "email_address",
+                "call_permission", "number_choice"):
+        if key in fields and fields[key] not in ("", None):
+            business[key] = fields[key]
+    if fields.get("business_based"):
+        business["based"] = fields["business_based"]
+    if business:
+        lines = _set_section_keys(lines, "business", business)
+    user: dict[str, Any] = {}
+    if fields.get("owner_name"):
+        user["name"] = fields["owner_name"]
+    if fields.get("owner_email"):
+        user["email"] = fields["owner_email"]
+    if fields.get("owner_mobile"):
+        user["phone"] = fields["owner_mobile"]
+    if user:
+        lines = _set_section_keys(lines, "user", user)
+    assistant: dict[str, Any] = {}
+    if fields.get("assistant_name"):
+        assistant["name"] = fields["assistant_name"]
+    if fields.get("voice"):
+        assistant["voice"] = fields["voice"]
+    if assistant:
+        lines = _set_section_keys(lines, "assistant", assistant)
+    if fields.get("pin_hash"):
+        lines = _set_section_keys(
+            lines, "owner", {"pin_hash": fields["pin_hash"]}
+        )
+    result = "\n".join(lines)
+    return result if result.endswith("\n") else result + "\n"
+
+
+class WorkspaceProvisioner:
+    """Provisioning + token import over the worker's own stores.
+
+    Stands beside the workspace API's bridge: the registry it writes
+    is the file the worker routes by, the workspaces it creates are
+    directories the worker opens, and the default token target is
+    the API's own workspace (the pilot's).
+    """
+
+    def __init__(
+        self,
+        *,
+        registry_path: Path | str,
+        workspaces_root: Path | str,
+        default_root: Path | str,
+        templates_dir: Path | str | None = None,
+    ) -> None:
+        self._registry = FileBusinessRegistry(registry_path)
+        self._workspaces_root = Path(workspaces_root)
+        self._default_root = Path(default_root)
+        self._templates_dir = Path(templates_dir or _DEFAULT_TEMPLATES_DIR)
+
+    # -- provisioning ---------------------------------------------------
+
+    def provision(
+        self, body: Mapping[str, Any]
+    ) -> tuple[int, dict[str, Any]]:
+        fields, errors = _clean_body(body)
+        if errors:
+            return 400, {"error": "invalid_provision", "fields": errors}
+        business_id = fields["business_id"]
+        warnings: list[str] = []
+        pin_hash = fields.get("pin_hash") or ""
+        if pin_hash and not pin_hash.startswith(_PIN_HASH_PREFIX):
+            # Not a hash this build can judge against: never store a
+            # value the doors would treat as one. The wizard's own
+            # hashes always carry the scheme; anything else is noise.
+            warnings.append("pin_hash_ignored")
+            fields = {k: v for k, v in fields.items() if k != "pin_hash"}
+        existing = self._registry.by_id(business_id)
+        if existing is not None:
+            root = Path(existing.workspace_root)
+        else:
+            root = self._workspaces_root / business_id
+        root.mkdir(parents=True, exist_ok=True)
+        company_path = root / "company.yaml"
+        if company_path.exists():
+            old_text = company_path.read_text(encoding="utf-8")
+            new_text = _update_company_yaml(old_text, fields)
+            if new_text != old_text:
+                _atomic_write(company_path, new_text)
+            company_state = "updated"
+        else:
+            today = datetime.now(timezone.utc).date().isoformat()
+            _atomic_write(
+                company_path, render_company_yaml(fields, root, today=today)
+            )
+            company_state = "created"
+        connections_path = root / "connections.yaml"
+        if connections_path.exists():
+            connections_state = "exists"
+        else:
+            _atomic_write(
+                connections_path, self._render_connections(fields, root)
+            )
+            connections_state = "created"
+        record = self._register(fields, existing, root)
+        logger.info(
+            "provisioning: business %s %s (company.yaml %s, connections.yaml %s)",
+            business_id,
+            "updated" if existing is not None else "registered",
+            company_state,
+            connections_state,
+        )
+        return 200, {
+            "ok": True,
+            "business_id": business_id,
+            "workspace": "updated" if existing is not None else "created",
+            "registry": "updated" if existing is not None else "created",
+            "files": {
+                "company_yaml": company_state,
+                "connections_yaml": connections_state,
+            },
+            "warnings": warnings,
+        }
+
+    def _register(
+        self,
+        fields: Mapping[str, Any],
+        existing: BusinessRecord | None,
+        root: Path,
+    ) -> BusinessRecord:
+        """The registry record for this business, merged and saved.
+
+        A re-provision overrides only what the wizard record carries;
+        carrier state (number, caller id) and call-rule fields a
+        claim or a Settings save already set are preserved.
+        """
+        base = existing.to_dict() if existing is not None else {}
+        base.update(
+            business_id=fields["business_id"],
+            business_name=fields.get("business_name")
+            or base.get("business_name")
+            or "My business",
+            workspace_root=str(root),
+        )
+        if fields.get("owner_mobile"):
+            base["owner_phone"] = fields["owner_mobile"]
+        if fields.get("assistant_name"):
+            base["assistant_name"] = fields["assistant_name"]
+        if fields.get("owner_name"):
+            base["owner_name"] = fields["owner_name"]
+        if fields.get("timezone"):
+            base["timezone"] = fields["timezone"]
+        # plan_interest is deliberately NOT mirrored into the
+        # record's plan: a plan changes only through billing (WP32),
+        # on the web side and here alike.
+        return self._registry.register(BusinessRecord.from_dict(base))
+
+    def _render_connections(
+        self, fields: Mapping[str, Any], root: Path
+    ) -> str:
+        """The workspace's connections.yaml from the shared template.
+
+        The WP33-widened Google template (or the M365 one, by the
+        wizard's email choice) with the workspace's own token path
+        and the owner's mailbox substituted for the template's
+        placeholders.
+        """
+        provider = _provider_for(fields)
+        template_name = (
+            "connections.m365.yaml.example"
+            if provider == "m365"
+            else "connections.google.yaml.example"
+        )
+        try:
+            text = (self._templates_dir / template_name).read_text(
+                encoding="utf-8"
+            )
+        except OSError:
+            logger.warning(
+                "provisioning: connections template %s unreadable; "
+                "writing the minimal shape",
+                template_name,
+            )
+            text = (
+                "integrations:\n  workspace:\n"
+                f"    provider: {provider}\n    mode: direct\n"
+            )
+            return text
+        email = str(
+            fields.get("email_address") or fields.get("owner_email") or ""
+        )
+        text = text.replace("owner@yourbusiness.example", email)
+        text = text.replace(
+            "~/.myworkpal/yourbusiness/google-token.json",
+            str(root / "google-token.json"),
+        )
+        return text
+
+    # -- the Google token import -----------------------------------------
+
+    def import_google_token(
+        self, body: Mapping[str, Any]
+    ) -> tuple[int, dict[str, Any]]:
+        """Write a consented Google token record into its workspace.
+
+        The body IS the token record (the shape google_oauth.py
+        stores), plus an optional ``business_id`` naming a
+        provisioned business; without one the token lands in the
+        default workspace — the pilot's, the one this API serves.
+        The answer names the granted scopes and nothing else about
+        the record.
+        """
+        if not isinstance(body, Mapping):
+            return 400, {"error": "invalid_token"}
+        refresh_token = body.get("refresh_token")
+        scope = body.get("scope")
+        if not isinstance(refresh_token, str) or not refresh_token.strip():
+            return 400, {"error": "invalid_token", "fields": {
+                "refresh_token": "a refresh_token is required"}}
+        if not isinstance(scope, str) or not scope.strip():
+            return 400, {"error": "invalid_token", "fields": {
+                "scope": "a scope string is required"}}
+        business_id = body.get("business_id")
+        if business_id:
+            record = self._registry.by_id(str(business_id))
+            if record is None:
+                return 404, {
+                    "error": "unknown_business",
+                    "business_id": str(business_id),
+                }
+            root = Path(record.workspace_root)
+        else:
+            root = self._default_root
+        record_body = {
+            k: v for k, v in body.items() if k != "business_id"
+        }
+        root.mkdir(parents=True, exist_ok=True)
+        path = root / "google-token.json"
+        _atomic_write(
+            path,
+            json.dumps(record_body, indent=2) + "\n",
+            mode=0o600,
+        )
+        scopes = scope.split()
+        logger.info(
+            "provisioning: google token written for %s (%d scopes)",
+            business_id or "the default workspace",
+            len(scopes),
+        )
+        return 200, {
+            "written": True,
+            "business_id": str(business_id) if business_id else None,
+            "scopes": scopes,
+        }
+
+
+def _atomic_write(path: Path, text: str, *, mode: int = 0o644) -> None:
+    """Write ``text`` to ``path`` atomically, with the given mode."""
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+        os.chmod(path, mode)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise

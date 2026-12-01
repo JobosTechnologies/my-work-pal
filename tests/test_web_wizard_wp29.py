@@ -210,7 +210,9 @@ def test_unknown_fields_are_ignored_not_stored(server):
     status, state = server.put_wizard(cookie, {"surprise": "boo", "plan": "team"})
     assert status == 200
     assert "surprise" not in state["wizard"]
-    assert state["wizard"]["plan"] == "team"
+    # WP44: the wizard's plan lands as plan_interest, never as plan.
+    assert state["wizard"]["plan_interest"] == "team"
+    assert "plan" not in state["wizard"]
 
 
 def test_malformed_bodies_are_400(server):
@@ -346,7 +348,10 @@ def test_wizard_complete_flips_only_when_steps_2_5_6_exist(server):
     # The mirrors the worker reads are all in place.
     owner = server.service.store.get_owner("google", "google-sub-1")
     business = server.service.store.get_business(owner["id"])
-    assert business["plan"] == "workpal"
+    # WP44: the record's plan is billing's and the wizard no longer
+    # writes it — the choice is plan_interest in the wizard dict.
+    assert business["plan"] == "free"
+    assert business["wizard"]["plan_interest"] == "workpal"
     assert business["number"] == "+1 609 555 0148"
     assert business["owner_phone"] == "+1 555 123 4567"
 
@@ -410,7 +415,7 @@ def test_second_owner_sees_none_of_the_firsts_wizard(server):
 
     server.put_wizard(grace, {"plan": "free"})
     _, ada_state = server.get_wizard(ada)
-    assert ada_state["wizard"]["plan"] == "team"
+    assert ada_state["wizard"]["plan_interest"] == "team"
     assert ada_state["pin_set"] is True
 
 

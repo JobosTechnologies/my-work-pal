@@ -23,6 +23,7 @@ handful of routes before the file server sees them:
     POST /api/billing/start-trial                    begin a 14-day trial (WP32)
     POST /api/billing/portal                         Stripe billing portal (WP32)
     POST /api/billing/webhook                        Stripe webhooks (WP32)
+    POST /api/admin/import-google-token              token relay (WP44)
     POST /auth/logout                                clear the cookie
 
 WP41 adds the onboarding gate on top: a sign-in callback sends a
@@ -385,6 +386,22 @@ class Handler(SimpleHTTPRequestHandler):
         )
         self._send_json(status, payload)
 
+    # -- WP44 routes ------------------------------------------------------
+
+    def _api_admin_import_google_token(self) -> None:
+        # The one-delivery token relay. The body is a credential
+        # record: it is read, forwarded, and never logged or stored
+        # here. The gate (a shared key, 503 while unset) lives in
+        # web_auth.import_google_token.
+        payload, error = self._read_json_body("the token record")
+        if error is not None:
+            self._send_json(error[0], error[1])
+            return
+        status, result = self._auth.import_google_token(
+            payload, self.headers.get("X-Import-Key")
+        )
+        self._send_json(status, result)
+
     def _logout(self) -> None:
         body = b'{"ok": true}'
         self.send_response(200)
@@ -439,6 +456,9 @@ class Handler(SimpleHTTPRequestHandler):
         if parts.path == "/api/billing/webhook":
             self._api_billing_webhook()
             return
+        if parts.path == "/api/admin/import-google-token":
+            self._api_admin_import_google_token()
+            return
         match = _QUEUE_ACTION.match(parts.path)
         if match:
             self._api_queue_action(
@@ -480,12 +500,20 @@ class Handler(SimpleHTTPRequestHandler):
             complete = bool(
                 self._auth.wizard_state(owner["id"])["wizard_complete"]
             )
+            missing = (
+                [] if complete else self._auth.wizard_missing(owner["id"])
+            )
         except Exception:
             self._send_setup_error()
             return True
         if complete:
             return False
-        self._redirect(WIZARD_URL)
+        # WP44: the bounce names what is missing, in the query the
+        # wizard renders — never a silent restart at step 1.
+        target = WIZARD_URL
+        if missing:
+            target += "?missing=" + ",".join(missing)
+        self._redirect(target)
         return True
 
     def _send_setup_error(self) -> None:
