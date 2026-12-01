@@ -20,6 +20,8 @@ handful of routes before the file server sees them:
     GET  /api/settings                               the worker's settings (WP31)
     PUT  /api/settings                               save settings (WP31)
     PUT  /api/settings/pin                           set/change the call PIN (WP45)
+    POST /api/jobs                                   start a starter job (WP47)
+    GET  /api/jobs                                   the workspace's starter jobs (WP47)
     GET  /api/billing                                plan + billing state (WP32)
     POST /api/billing/start-trial                    begin a 14-day trial (WP32)
     POST /api/billing/portal                         Stripe billing portal (WP32)
@@ -345,6 +347,36 @@ class Handler(SimpleHTTPRequestHandler):
             return
         self._send_json(status, result)
 
+    # -- WP47 routes ------------------------------------------------------
+
+    def _api_jobs_get(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        try:
+            status, payload = self._auth.jobs_for(owner_id)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, payload)
+
+    def _api_jobs_post(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        payload, error = self._read_json_body("the job start")
+        if error is not None:
+            self._send_json(error[0], error[1])
+            return
+        try:
+            status, result = self._auth.start_job_for(owner_id, payload)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, result)
+
     # -- WP32 routes ------------------------------------------------------
 
     def _api_billing_get(self) -> None:
@@ -461,6 +493,9 @@ class Handler(SimpleHTTPRequestHandler):
         if parts.path == "/api/settings":
             self._api_settings_get()
             return
+        if parts.path == "/api/jobs":
+            self._api_jobs_get()
+            return
         if parts.path == "/api/billing":
             self._api_billing_get()
             return
@@ -470,6 +505,9 @@ class Handler(SimpleHTTPRequestHandler):
         parts = urllib.parse.urlsplit(self.path)
         if parts.path == "/auth/logout":
             self._logout()
+            return
+        if parts.path == "/api/jobs":
+            self._api_jobs_post()
             return
         if parts.path == "/api/billing/start-trial":
             self._api_billing_start_trial()

@@ -321,6 +321,12 @@ def http_get_json(url: str, access_token: str) -> dict:
 
 WORKER_API_TIMEOUT_SECONDS = 5.0
 
+# WP47: the starter job kinds the app can start. The worker's
+# jobs.JOB_KINDS is the same list; the web validates against its
+# own copy first so an unknown kind is a plain 400 here and never
+# reaches the worker.
+JOB_KINDS = ("inbox_triage", "day_brief", "invoice_chase", "tomorrow_prep")
+
 
 class WorkerApiUnreachable(Exception):
     """The worker's workspace API did not answer (or answered nonsense)."""
@@ -439,6 +445,14 @@ class WorkerApiClient:
         caller and never leaves the web service.
         """
         return self._call("POST", "/internal/pin", {"pin_hash": pin_hash})
+
+    def create_job(self, kind: str) -> tuple[int, dict]:
+        """WP47: record a starter job on the worker for this workspace."""
+        return self._call("POST", "/internal/jobs", {"kind": kind})
+
+    def list_jobs(self) -> tuple[int, dict]:
+        """WP47: the workspace's most recent starter jobs."""
+        return self._call("GET", "/internal/jobs")
 
 
 def normalize_profile(provider_name: str, raw: dict) -> dict:
@@ -1346,6 +1360,49 @@ class AuthService:
         business["pin_hash"] = pin_hash
         self.store.save_business(owner_id, business)
         return 200, {"wired": True, "reachable": True, "pin_configured": True}
+
+    # -- starter jobs (WP47) ---------------------------------------------
+    #
+    # The app home's starter chips. A start is forwarded to the
+    # owner's mapped worker, which records the job in the workspace
+    # and runs it on the daily loop's next tick; the list reads the
+    # same store back. Nothing is stored on the web side: an
+    # unmapped owner gets an honest not-wired answer, and an
+    # unreachable worker a 502, exactly like the queue roads.
+
+    def start_job_for(self, owner_id: str, payload: object) -> tuple[int, dict]:
+        """(status, payload) for POST /api/jobs."""
+        business = self._business_or_raise(owner_id)
+        kind = payload.get("kind") if isinstance(payload, dict) else None
+        if kind not in JOB_KINDS:
+            return 400, {"error": "unknown job kind"}
+        client = self._worker_for(business)
+        if client is None:
+            return 409, {"wired": False, "error": "not_wired"}
+        try:
+            status, result = client.create_job(kind)
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
+        if status != 200:
+            return self._unreachable("workspace_api_error")
+        return 200, {**result, "wired": True, "reachable": True}
+
+    def jobs_for(self, owner_id: str) -> tuple[int, dict]:
+        """(status, payload) for GET /api/jobs."""
+        client = self._worker_for(self._business_or_raise(owner_id))
+        if client is None:
+            return 200, {"wired": False, "jobs": []}
+        try:
+            status, payload = client.list_jobs()
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
+        if status != 200:
+            return self._unreachable("workspace_api_error")
+        return 200, {
+            "wired": True,
+            "reachable": True,
+            "jobs": payload.get("jobs", []),
+        }
 
     # -- billing (WP32) ---------------------------------------------
     #

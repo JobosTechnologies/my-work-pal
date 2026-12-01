@@ -94,6 +94,17 @@ production-only, contained:
   the briefing's own count and nothing was ever passed anywhere);
   a hand-composed run with no trigger keeps the WP38 tally.
 
+WP47 adds one more step, on different terms from the run steps:
+the starter-jobs step runs on EVERY tick, due day or not — a job
+the owner started from the app (jobs.py: inbox triage, a brief, an
+invoice chase, tomorrow's prep) must not wait for tomorrow's daily
+run. It processes the workspace's pending jobs under the same
+single-flight lock, before the due check, contained exactly like
+the rest: a failure settles its own job inside the store and is
+logged by class here; the tick's own outcome is the daily run's,
+unchanged. With no jobs store file the step is a no-op that never
+even loads the workspace config.
+
 Cadence and coexistence:
 
 * The driver ticks every ``MWP_DAILY_LOOP_TICK_SECONDS`` (default
@@ -664,6 +675,18 @@ def _production_runner(root: Path, now: datetime) -> DailyRunResult:
     )
 
 
+# A job step (WP47) takes the workspace root and the tick's moment
+# and returns how many starter jobs it processed. Tests inject
+# fakes; production composes jobs.process_pending_jobs.
+JobStep = Callable[[Path, datetime], int]
+
+
+def _production_job_step(root: Path, now: datetime) -> int:
+    from . import jobs
+
+    return jobs.process_pending_jobs(root, now=now)
+
+
 class DailyLoopDriver:
     """Ticks on an interval; runs the daily loop when the day is unsettled."""
 
@@ -673,11 +696,13 @@ class DailyLoopDriver:
         *,
         tick_seconds: float = 300.0,
         runner: Runner | None = None,
+        job_step: JobStep | None = None,
         now_fn: Callable[[], datetime] | None = None,
     ) -> None:
         self.workspace_root = Path(workspace_root)
         self.tick_seconds = tick_seconds
         self._runner = runner if runner is not None else _production_runner
+        self._job_step = job_step if job_step is not None else _production_job_step
         self._now_fn = now_fn or (lambda: datetime.now(timezone.utc))
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -700,6 +725,21 @@ class DailyLoopDriver:
             return STATUS_BUSY
         try:
             now = self._now_fn()
+            # WP47: starter jobs run on every tick, due day or not.
+            # Contained like everything else here: a failing step is
+            # logged by class and the tick carries on to the run.
+            try:
+                processed = self._job_step(self.workspace_root, now)
+                if processed:
+                    logger.info(
+                        "daily loop: %d starter job(s) processed", processed
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "daily loop: starter job step failed (%s); "
+                    "the worker is unaffected",
+                    type(exc).__name__,
+                )
             if not self.due(now=now):
                 return STATUS_NOT_DUE
             result = self._runner(self.workspace_root, now)

@@ -72,7 +72,21 @@ Endpoints (all require ``Authorization: Bearer <token>``):
   resolved settings: the call rules (WP27's resolution over the
   workspace config), the assistant's name and the voice choice
   (voice_config's WP31 resolution, environment first). This is the
-  truth the app's Settings open on.
+  truth the app's Settings open on. WP47 adds ``email_connected``:
+  whether the served workspace has a usable email connection
+  (voice_config.resolve_email_connected — a Google token record
+  granting a gmail scope, or a configured M365 refresh token).
+  The WP46 finish-setup checklist's "Connect your email" row
+  reads exactly this key from the settings payload.
+* ``POST /internal/jobs`` (WP47) — start a starter job: the body
+  carries ``{"kind": ...}``, one of jobs.JOB_KINDS. The job is
+  recorded pending in the workspace's jobs store and the daily
+  loop runs it on its next tick. A start while the same kind is
+  pending or running returns the existing job (``created``
+  false), never a second run. An unknown kind is a 400.
+* ``GET /internal/jobs`` (WP47) — the most recent starter jobs
+  with kind, status, created/started/finished times and, once
+  settled, the result summary (and detail) the app shows.
 * ``POST /internal/settings`` (WP31) — the app Settings' write road
   into the same config the worker reads. The body may carry the six
   call-rule fields plus ``assistant_name`` and ``voice``. Every
@@ -124,6 +138,7 @@ from urllib.parse import unquote, urlparse
 
 from .daily_loop import DAILY_COMMAND
 from .foundation_bridge import ApprovalRefused, VoiceBridge
+from .jobs import JOB_KINDS, JobsStore
 from .pin_gate import is_critical_risk, verify_pin_hash
 from .voice_config import (
     call_rules_errors,
@@ -131,6 +146,7 @@ from .voice_config import (
     resolve_business_registry,
     resolve_call_rules,
     resolve_effective_pin_hash,
+    resolve_email_connected,
     resolve_voice_choice,
     resolve_workspace_api_settings,
     resolve_workspace_dir,
@@ -533,7 +549,45 @@ class WorkspaceApiService:
             "pin_configured": (
                 resolve_effective_pin_hash(self._env, config) is not None
             ),
+            # WP47: the email-connection signal the WP46 checklist
+            # reads. Resolved from the workspace's own records (the
+            # token record's granted scopes, the m365 config and
+            # the environment it names) — never from the wizard's
+            # recorded preference.
+            "email_connected": resolve_email_connected(
+                config if isinstance(config, Mapping) else None,
+                self._bridge.root,
+                self._env,
+            ),
         }
+
+    # -- starter jobs (WP47) ---------------------------------------------
+
+    def create_job(
+        self, body: Mapping[str, Any]
+    ) -> tuple[int, dict[str, Any]]:
+        """Record a starter job pending; the daily loop runs it.
+
+        The body names one kind (jobs.JOB_KINDS). Anything else is
+        a 400 and nothing is recorded. A kind already pending or
+        running returns its existing job with ``created`` false.
+        """
+        kind = body.get("kind")
+        if kind not in JOB_KINDS:
+            return 400, {"error": "unknown_job_kind", "kind": kind}
+        with self._mutation_lock:
+            job, created = JobsStore(self._bridge.root).create(kind)
+        logger.info(
+            "workspace api: starter job %s (%s, %s)",
+            job.get("id"),
+            kind,
+            "created" if created else "already active",
+        )
+        return 200, {"job": job, "created": created}
+
+    def list_jobs(self) -> tuple[int, dict[str, Any]]:
+        """The workspace's most recent starter jobs, newest first."""
+        return 200, {"jobs": JobsStore(self._bridge.root).list()}
 
     def update_settings(
         self, body: Mapping[str, Any]
@@ -856,6 +910,13 @@ def make_handler(service: WorkspaceApiService, token: str) -> type[BaseHTTPReque
                     status, payload = service.queue()
                 elif method == "GET" and path == "/internal/scan":
                     status, payload = service.scan()
+                elif method == "GET" and path == "/internal/jobs":
+                    status, payload = service.list_jobs()
+                elif method == "POST" and path == "/internal/jobs":
+                    if body is None:
+                        status, payload = 400, {"error": "bad_json"}
+                    else:
+                        status, payload = service.create_job(body)
                 elif method == "GET" and path == "/internal/settings":
                     status, payload = service.settings()
                 elif method == "POST" and path == "/internal/settings":

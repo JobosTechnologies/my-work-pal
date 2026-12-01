@@ -655,6 +655,74 @@ When every determinable step is complete the checklist card
 stays hidden entirely. A settings payload that will not load
 (anonymous, or the worker unreachable) likewise leaves it hidden.
 
+WP47 closes the email row's gap from the worker side: the
+worker's settings payload now carries `email_connected` (see the
+WP47 section below), which is exactly the explicit boolean this
+checklist reads, so the row renders whenever a wired owner's
+workspace has no usable email connection. No web change was
+needed; the checklist script already knew the key.
+
+## Starter jobs (WP47)
+
+WP47 gives the app home a **Start a job** section
+(`#start-job-section`), below Needs you, with four starter chips:
+*Triage my inbox* (`inbox_triage`), *Brief me for today*
+(`day_brief`), *Chase overdue invoices* (`invoice_chase`), and
+*Prep me for tomorrow* (`tomorrow_prep`). The section ships
+hidden and the app reveals it only once `/api/me` confirms a
+signed-in owner; the logged-out preview never sees it.
+
+A chip tap opens the brief card (`#job-brief-card`) in place. The
+card shows the job's own first-result line and the standing brief
+every starter job runs under, in plain words: WorkPal works
+read-only on the job, chooses sensible defaults and says what
+they are, does not invent anything, and nothing leaves the
+business without the owner's approval. One Start button records
+the job; the card then follows its state from `GET /api/jobs`
+(polling while anything is queued or running) and shows the
+worker's own result summary when the job settles, or its plain
+reason when it could not run.
+
+The web routes are thin and store nothing:
+
+* `POST /api/jobs` — session-gated (anonymous is a 401). The body
+  is `{"kind": ...}`; the kind is validated against the four
+  above before anything moves (an unknown kind is a 400 here and
+  the worker is never called), then forwarded to the mapped
+  worker's `POST /internal/jobs`. An unmapped owner gets a 409
+  `{"wired": false, "error": "not_wired"}`; an unreachable worker
+  a 502. The worker's answer (the job record and whether it was
+  created or already active) passes through with the wired flags.
+* `GET /api/jobs` — session-gated. Reads the mapped worker's
+  `GET /internal/jobs` and returns its job list with the wired
+  flags. An unmapped owner gets `{"wired": false, "jobs": []}`.
+
+On the worker, jobs live in the served workspace's `jobs.json`
+(`mwp_voice/jobs.py`). A start while the same kind is pending or
+running returns the existing job instead of creating a second.
+The daily loop processes pending jobs on every tick, whether or
+not the day's daily run is due. Each kind runs a capability the
+engine already has: the inbox scan for triage, the core-five
+brief builder for the brief, the bookkeeper detail for the chase
+(overdue invoices are listed in the result; follow-up drafts are
+queued as pending actions for approval, never sent), and the
+meetings source plus deadlines for tomorrow's prep. A job whose
+capability is not configured fails honestly with a plain reason,
+for example "Email is not connected yet."
+
+**The settings signal.** `GET /internal/settings` also gains
+`email_connected`, resolved by
+`voice_config.resolve_email_connected` from the workspace's own
+records: true when a Google token record at the resolved token
+path (the `MWP_GOOGLE_TOKEN_PATH` env var, then the
+`google.auth.oauth.token_path` the connections file or company
+config names, then `google-token.json` in the workspace root)
+carries a token and a granted gmail scope, or when an `m365`
+section selects `refresh_token` auth and the env var it names
+holds a value. Only scope names and token presence are read;
+this is the signal the WP46 checklist's email row consumes, and
+the same check gates the triage and prep jobs.
+
 ## Sessions
 
 Stateless: the `mwp_session` cookie carries the owner id and an expiry

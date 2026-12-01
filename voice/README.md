@@ -23,10 +23,11 @@ provisioned yet; see "What remains for real telephony" below.
 | `mwp_voice/business_registry.py` | The business registry (WP23): the central map from each business's own phone number to its workspace root, owner phone, assistant name and outbound caller ID, behind a small interface. Ships file-backed (one JSON document under a central root) plus the central routing log for calls that reach no business; a Supabase-backed implementation can replace it behind the same interface. |
 | `mwp_voice/provisioning.py` | Number provisioning (WP23): the carrier seam and the claim-then-register orchestration. The shipped carrier is LiveKit's: a claim wires the business's number in as a per-business inbound trunk plus a dispatch rule to the agent. No live purchase is made anywhere in the tests. |
 | `mwp_voice/livekit_worker.py` | The LiveKit Agents worker (written against livekit-agents 1.9): session, barge-in, and speech around the same engine the mock suite proves. |
-| `mwp_voice/workspace_api.py` | The internal workspace API (WP30): a small token-gated HTTP server inside the worker serving its own workspace to the web service over Railway's private network — the queue (`GET /internal/queue`), the latest daily run (`GET /internal/scan`), and approvals/rejections that settle rows through the same `ApprovalGateway` + guarded execution as a call's. The phone's read-back and PIN gates become 409s (`readback_required`, `pin_required`), never weakened. WP31 adds the settings routes (`GET` / `POST /internal/settings`): the resolved call rules, assistant name and voice, and the write road back into the workspace `company.yaml` (validated before anything is written, applied atomically, mirrored into the live config). Exists only when `MWP_WORKSPACE_API_TOKEN` is set and a real workspace is configured; settings in `voice_config.resolve_workspace_api_settings`. WP44 adds two routes: `POST /internal/provision` (the onboarding bridge — registers the business and creates/updates its workspace from the wizard record, idempotently; `mwp_voice/workspace_provision.py`) and `POST /internal/google-token` (validates a Google token record and writes it atomically at 0600 to the target workspace's `google-token.json`, answering with scope names only). WP44 also unifies the approval PIN: the effective hash resolves `MWP_OWNER_PIN_HASH` first, then the workspace config's `owner.pin_hash` (`voice_config.resolve_effective_pin_hash`), and an app approval may carry the PIN in its body — a wrong one answers 409 `pin_incorrect`. WP45 adds `POST /internal/pin`: the Settings Call PIN write road — the body carries a `pin_hash` in pin_gate's stored format (validated strictly; a plaintext PIN or any other shape is a 400 `invalid_pin_hash`), written to the served workspace's `company.yaml` `owner.pin_hash` through the WP31 settings writer, mirrored into the live config and re-resolved as the effective hash so both approval doors judge the new PIN at once; the answer is `{"pin_configured": true}` only, and `GET /internal/settings` reports `pin_configured` from the same live resolution. The web side of the contract is documented in `docs/WEB_ACCOUNTS.md` (railway-web branch). |
+| `mwp_voice/workspace_api.py` | The internal workspace API (WP30): a small token-gated HTTP server inside the worker serving its own workspace to the web service over Railway's private network — the queue (`GET /internal/queue`), the latest daily run (`GET /internal/scan`), and approvals/rejections that settle rows through the same `ApprovalGateway` + guarded execution as a call's. The phone's read-back and PIN gates become 409s (`readback_required`, `pin_required`), never weakened. WP31 adds the settings routes (`GET` / `POST /internal/settings`): the resolved call rules, assistant name and voice, and the write road back into the workspace `company.yaml` (validated before anything is written, applied atomically, mirrored into the live config). Exists only when `MWP_WORKSPACE_API_TOKEN` is set and a real workspace is configured; settings in `voice_config.resolve_workspace_api_settings`. WP44 adds two routes: `POST /internal/provision` (the onboarding bridge — registers the business and creates/updates its workspace from the wizard record, idempotently; `mwp_voice/workspace_provision.py`) and `POST /internal/google-token` (validates a Google token record and writes it atomically at 0600 to the target workspace's `google-token.json`, answering with scope names only). WP44 also unifies the approval PIN: the effective hash resolves `MWP_OWNER_PIN_HASH` first, then the workspace config's `owner.pin_hash` (`voice_config.resolve_effective_pin_hash`), and an app approval may carry the PIN in its body — a wrong one answers 409 `pin_incorrect`. WP45 adds `POST /internal/pin`: the Settings Call PIN write road — the body carries a `pin_hash` in pin_gate's stored format (validated strictly; a plaintext PIN or any other shape is a 400 `invalid_pin_hash`), written to the served workspace's `company.yaml` `owner.pin_hash` through the WP31 settings writer, mirrored into the live config and re-resolved as the effective hash so both approval doors judge the new PIN at once; the answer is `{"pin_configured": true}` only, and `GET /internal/settings` reports `pin_configured` from the same live resolution. WP47 adds the starter-job routes (`POST` / `GET /internal/jobs`, recording and listing the workspace's jobs for `mwp_voice/jobs.py`; a duplicate start of an active kind returns the existing job, an unknown kind is a 400) and the settings payload's `email_connected` signal (`voice_config.resolve_email_connected`: a Google token record granting a gmail scope, or a configured M365 refresh token). The web side of the contract is documented in `docs/WEB_ACCOUNTS.md` (railway-web branch). |
 | `mwp_voice/free_conversation.py` | Free conversation mode: a real LLM talks, with the bridge as tools. Approval still reaches the gateway only through worker code classifying the owner's transcribed words — never through a tool. |
 | `mwp_voice/pin_gate.py` | The call PIN gate (WP19): for a critical approval (foundation risk `high`), a clear yes must be followed by the owner's spoken PIN before the decision reaches the gateway. Holds only a salted hash; three failed attempts hold the item, audit-logged. |
 | `mwp_voice/voice_config.py` | The settings, resolved in one place: `MWP_TTS_MODEL` / `MWP_TTS_VOICE` (which hosted voice speaks), `MWP_CONVERSATION_MODE` (`scripted` / `free`), `MWP_LLM_MODEL`, `MWP_OWNER_PIN_HASH`, the WP21 driver settings (`MWP_OWNER_PHONE`, `MWP_SCHEDULER_DRIVER`, `MWP_SCHEDULER_TICK_SECONDS`), the WP22 workspace (`MWP_WORKSPACE_DIR`), the WP23 registry (`MWP_BUSINESS_REGISTRY`), the WP27 call rules (the workspace `call_rules` section / registry record fields, resolved by `resolve_call_rules`; `call_rules_errors` validates a candidate section for the WP31 settings write), the WP30 workspace API (`MWP_WORKSPACE_API_TOKEN`, `MWP_WORKSPACE_API_PORT`, resolved by `resolve_workspace_api_settings`), and the WP31 assistant name and voice (`MWP_ASSISTANT_NAME` / the workspace config's `assistant.name`; `MWP_TTS_*` / `assistant.voice`, resolved by `resolve_assistant_name` / `resolve_tts` / `resolve_voice_choice` — environment first, config second). |
+| `mwp_voice/jobs.py` | Starter jobs (WP47): the workspace's `jobs.json` store and the four runners (inbox triage, day brief, invoice chase, tomorrow prep), each mapped to an existing engine capability, read-only or draft-only, failing honestly with a plain reason when its capability is not configured. The daily loop processes pending jobs on every tick; the workspace API creates and lists them. |
 | `mwp_voice/demo_call.py` | Two scripted calls, printed with checks: the full loop, and stop-the-task. |
 | `mwp_voice/local_speech_check.py` | Exercises the local speech setting once: Kokoro speaks a line, faster-whisper transcribes it back, timings printed. |
 
@@ -1149,6 +1150,72 @@ with one set, and the brief's health line naming an active lock
 the keypad, and `tests/test_core_five_wp38.py`'s template-order
 test seeds its stale deal relative to the real date instead of a
 hard-coded calendar day.
+
+## Starter jobs (WP47)
+
+The app home's four starter chips start real read-only jobs on
+the worker. `mwp_voice/jobs.py` holds the store and the runners:
+a job is a record in the served workspace's `jobs.json` (kind,
+status, created/started/finished times, result summary and
+detail), created through the workspace API and processed by the
+daily loop.
+
+Endpoints (workspace API, Bearer-gated like the rest):
+
+* `POST /internal/jobs` — body `{"kind": ...}`, one of
+  `inbox_triage`, `day_brief`, `invoice_chase`, `tomorrow_prep`.
+  Records the job pending and answers `{"job": ..., "created":
+  bool}`. A start while the same kind is pending or running
+  returns the existing job with `created` false, never a second
+  run. An unknown kind is a 400 `unknown_job_kind` and nothing
+  is recorded.
+* `GET /internal/jobs` — the most recent jobs, newest first,
+  with kind, status, times and, once settled, the result summary
+  and detail the app shows.
+
+The daily loop's driver processes pending jobs on every tick,
+due day or not (an injectable step, `job_step`, beside the daily
+runner), under the same single-flight lock and containment. Each
+kind runs a capability the engine already has: `inbox_triage`
+runs the briefing's inbox scan (`daily_briefing.collect_gmail`)
+and reports the scan count and the queue's waiting count;
+`day_brief` builds the brief now with
+`core_five.build_section_lines` and stores the rendered text
+with the job; `invoice_chase` runs
+`core_five.collect_bookkeeper_detail`, lists the overdue sent
+invoices in the result, and queues a follow-up draft as a
+pending action for each one with an email address on file
+(never sent, never drafted twice); `tomorrow_prep` reads the
+WP34 meetings source and the deadlines due tomorrow into a
+short prep note stored with the job. Jobs are read-only or
+draft-only; a job whose capability is not configured fails with
+a plain reason ("Email is not connected yet."), and a job left
+`running` by a stopped worker is settled as interrupted once
+stale.
+
+`GET /internal/settings` also gains `email_connected`
+(`voice_config.resolve_email_connected`): true when the
+workspace's Google token record (resolved path: the
+`MWP_GOOGLE_TOKEN_PATH` env var, then the
+`google.auth.oauth.token_path` the connections file or company
+config names, then `google-token.json` in the workspace root)
+carries a token and a granted gmail scope, or when an `m365`
+section selects `refresh_token` auth and the env var it names
+holds a value. It is the signal the app's WP46 finish-setup
+checklist reads for its "Connect your email" row, and the same
+check gates the triage and prep jobs. The web side of the
+contract is documented in `docs/WEB_ACCOUNTS.md`.
+
+Tests: `tests/test_voice_jobs_wp47.py` — the store's create,
+dedup and settle cycle, processing with injected runners (done,
+honest failure, a raising runner, a stale running job), the
+email_connected resolutions (Google scopes, the connections
+file's token path, the M365 env), the API's create/list/dedup,
+the unknown kind, auth, the settings signal, and the loop tick
+processing jobs on a settled day. `tests/test_web_jobs_wp47.py`
+— the web routes' session gating, forwarding, kind validation,
+unmapped and unreachable answers, and the app document's
+starter section.
 
 ## Run the proof
 

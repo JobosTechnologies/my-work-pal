@@ -1638,6 +1638,16 @@ body[data-view="customize"] .customview { display: block; }
 .needs-you-line { margin: 0; color: var(--ink-muted); font: var(--text-body-sm); }
 .finish-setup-card { margin-top: 0; margin-bottom: var(--space-6); }
 .finish-setup-card[hidden] { display: none; }
+/* WP47: starter jobs — the chip row and the brief card under it.
+   The section ships hidden and the WP47 script reveals it only
+   for a signed-in owner; the logged-out preview never sees it. */
+.start-job-section { margin-bottom: var(--space-6); }
+.start-job-section[hidden] { display: none; }
+.start-job-chips { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-4); }
+.brief-card { margin-top: 0; }
+.brief-card[hidden] { display: none; }
+.brief-card p { margin: 0 0 var(--space-3); color: var(--ink-muted); font: var(--text-body-sm); }
+.brief-card__foot { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-4); }
 .right .ds { margin-bottom: var(--space-3); }
 .ds-toast-wrap { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 90; width: min(480px, calc(100vw - 32px)); }
 .ds-toast-wrap[hidden] { display: none; }
@@ -1728,6 +1738,32 @@ body[data-view="customize"] .customview { display: block; }
         <section class="mwp-card setup-card finish-setup-card" id="finish-setup-card" aria-label="Finish setup checklist" hidden>
           <h2 class="mwp-card__title">Finish setup</h2>
           <div class="setup-list" id="finish-setup-list"></div>
+        </section>
+
+        <!-- WP47: starter jobs. Ships hidden; the WP47 script
+             reveals it only for a signed-in owner. A chip opens
+             the brief card in place, showing the brief the job
+             will run under; Start records the job on the worker
+             (POST /api/jobs) and the card follows its state from
+             GET /api/jobs until it settles. -->
+        <section class="home-section start-job-section" id="start-job-section" aria-label="Start a job" hidden>
+          <h2 class="mwp-section-title mwp-section-title--tight">Start a job</h2>
+          <div class="start-job-chips" id="start-job-chips">
+            <button class="mwp-chip" type="button" data-job-kind="inbox_triage">Triage my inbox</button>
+            <button class="mwp-chip" type="button" data-job-kind="day_brief">Brief me for today</button>
+            <button class="mwp-chip" type="button" data-job-kind="invoice_chase">Chase overdue invoices</button>
+            <button class="mwp-chip" type="button" data-job-kind="tomorrow_prep">Prep me for tomorrow</button>
+          </div>
+          <div class="mwp-card brief-card" id="job-brief-card" hidden>
+            <h3 class="mwp-card__title" id="job-brief-title"></h3>
+            <p id="job-brief-first"></p>
+            <p id="job-brief-standing"></p>
+            <div class="brief-card__foot">
+              <button class="mwp-btn mwp-btn--primary" type="button" id="job-start-btn">Start</button>
+              <span class="mwp-meta" id="job-state-line" role="status"></span>
+            </div>
+            <div class="mwp-draft" id="job-result-detail" hidden></div>
+          </div>
         </section>
 
         <div class="greeting">
@@ -5921,6 +5957,141 @@ Sample Co</div>
           card.hidden = false;
         });
       });
+    }).catch(function(){});
+  })();
+</script>
+<script>
+  // WP47: starter jobs on the home view. The section appears only
+  // for a signed-in owner (the logged-out preview never sees it).
+  // A chip opens the brief card in place: the job's own first
+  // result line, then the standing brief every starter job runs
+  // under. Start records the job on the worker through
+  // POST /api/jobs; the card then follows that job's state from
+  // GET /api/jobs, polling while anything is queued or running,
+  // and shows the worker's own result summary when it settles, or
+  // its plain reason when it could not run.
+  (function(){
+    var section = document.getElementById('start-job-section');
+    var card = document.getElementById('job-brief-card');
+    if (!section || !card) return;
+    var titleEl = document.getElementById('job-brief-title');
+    var firstEl = document.getElementById('job-brief-first');
+    var standingEl = document.getElementById('job-brief-standing');
+    var startBtn = document.getElementById('job-start-btn');
+    var stateEl = document.getElementById('job-state-line');
+    var detailEl = document.getElementById('job-result-detail');
+
+    var BRIEFS = {
+      inbox_triage: {
+        title: 'Triage my inbox',
+        first: 'First, WorkPal scans your inbox and counts what needs a reply. Anything it prepares waits in your approval queue.'
+      },
+      day_brief: {
+        title: 'Brief me for today',
+        first: 'First, WorkPal builds today\u2019s brief from your calendar, inbox, money and deadlines, the same brief your morning call uses.'
+      },
+      invoice_chase: {
+        title: 'Chase overdue invoices',
+        first: 'First, WorkPal lists every overdue invoice. Any follow-up it writes is a draft in your approval queue.'
+      },
+      tomorrow_prep: {
+        title: 'Prep me for tomorrow',
+        first: 'First, WorkPal reads tomorrow\u2019s meetings and deadlines and writes you a short prep note.'
+      }
+    };
+    var STANDING = 'WorkPal works read-only on this job. It chooses sensible defaults and says what they are. It does not invent anything, and nothing leaves your business without your approval.';
+
+    var selected = null;
+    var latestByKind = {};
+    var pollCount = 0;
+
+    function stateText(job){
+      if (!job) return 'Not started yet.';
+      if (job.status === 'pending') return 'Queued. WorkPal will pick this up shortly.';
+      if (job.status === 'running') return 'Working on it now.';
+      if (job.status === 'done') return job.summary || 'Done.';
+      if (job.status === 'failed') return job.summary || 'It could not run.';
+      return '';
+    }
+    function renderState(){
+      if (!selected) return;
+      var job = latestByKind[selected] || null;
+      stateEl.textContent = stateText(job);
+      var active = job && (job.status === 'pending' || job.status === 'running');
+      startBtn.disabled = !!active;
+      if (job && job.status === 'done' && job.detail){
+        detailEl.textContent = job.detail;
+        detailEl.hidden = false;
+      } else {
+        detailEl.hidden = true;
+        detailEl.textContent = '';
+      }
+    }
+    function anyActive(){
+      for (var kind in latestByKind){
+        var job = latestByKind[kind];
+        if (job && (job.status === 'pending' || job.status === 'running')) return true;
+      }
+      return false;
+    }
+    function refresh(){
+      return fetch('/api/jobs', { credentials: 'same-origin' }).then(function(r){
+        return r.ok ? r.json() : null;
+      }).catch(function(){ return null; }).then(function(payload){
+        if (!payload || !payload.jobs) return;
+        latestByKind = {};
+        payload.jobs.forEach(function(job){
+          if (job && job.kind && !latestByKind[job.kind]) latestByKind[job.kind] = job;
+        });
+        renderState();
+        if (anyActive() && pollCount < 45){
+          pollCount++;
+          setTimeout(refresh, 4000);
+        }
+      });
+    }
+
+    var chips = section.querySelectorAll('[data-job-kind]');
+    Array.prototype.forEach.call(chips, function(chip){
+      chip.addEventListener('click', function(){
+        selected = chip.getAttribute('data-job-kind');
+        var brief = BRIEFS[selected];
+        if (!brief) return;
+        titleEl.textContent = brief.title;
+        firstEl.textContent = brief.first;
+        standingEl.textContent = STANDING;
+        card.hidden = false;
+        renderState();
+      });
+    });
+    startBtn.addEventListener('click', function(){
+      if (!selected || startBtn.disabled) return;
+      startBtn.disabled = true;
+      stateEl.textContent = 'Starting...';
+      fetch('/api/jobs', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: selected })
+      }).then(function(r){
+        return r.json().catch(function(){ return {}; }).then(function(j){
+          if (!r.ok) throw new Error(j.error || '');
+          return j;
+        });
+      }).then(function(){
+        pollCount = 0;
+        refresh();
+      }).catch(function(){
+        startBtn.disabled = false;
+        stateEl.textContent = 'Could not start just now. Try again in a moment.';
+      });
+    });
+
+    fetch('/api/me', { credentials: 'same-origin' }).then(function(r){
+      return r.ok ? r.json() : null;
+    }).then(function(me){
+      if (!me || !me.email) return; // signed out: no starter jobs
+      section.hidden = false;
+      refresh();
     }).catch(function(){});
   })();
 </script>

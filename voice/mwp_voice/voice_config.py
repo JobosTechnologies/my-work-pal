@@ -117,6 +117,7 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from datetime import time, timedelta
 from typing import Any, Mapping
 
@@ -760,6 +761,147 @@ def resolve_workspace_dir(env: Mapping[str, str] | None = None) -> str | None:
     """The real workspace root (``MWP_WORKSPACE_DIR``), or None for sample mode."""
     env = os.environ if env is None else env
     return (env.get("MWP_WORKSPACE_DIR") or "").strip() or None
+
+
+# -- the email connection signal (WP47) ---------------------------------------
+# The app's finish-setup checklist (WP46) asks one question this module
+# now answers: does the served workspace have a usable email
+# connection? Two roads count, matching the two workspace providers:
+#
+# * Google: a token record at the resolved token path (the
+#   MWP_GOOGLE_TOKEN_PATH env var, then the token_path the
+#   connections file or the company config names under
+#   google.auth.oauth, then ``google-token.json`` in the workspace
+#   root) that carries a refresh or access token AND a granted gmail
+#   scope. Only the record's scope names and the presence of a token
+#   are inspected; token values are never read out of this function.
+# * Microsoft 365: an ``m365`` section (company config or the
+#   connections file) whose auth mode is ``refresh_token`` and whose
+#   named env var (``refresh_token_env``, default M365_REFRESH_TOKEN)
+#   holds a value in the worker's environment.
+#
+# Anything unreadable is simply "not connected": the checklist shows
+# the step, and a job that needs email fails with that plain reason.
+
+
+def _connections_section(root: Any, name: str) -> Mapping[str, Any]:
+    """One section of the workspace's connections.yaml; {} when absent."""
+    if not root:
+        return {}
+    try:
+        import yaml
+
+        data = yaml.safe_load(
+            (Path(str(root)) / "connections.yaml").read_text(encoding="utf-8")
+        )
+    except Exception:
+        return {}
+    if not isinstance(data, Mapping):
+        return {}
+    section = data.get(name)
+    return section if isinstance(section, Mapping) else {}
+
+
+def _oauth_token_path(google: Mapping[str, Any]) -> str:
+    """The token_path named under a google section's auth.oauth, or ""."""
+    auth = google.get("auth")
+    oauth = auth.get("oauth") if isinstance(auth, Mapping) else None
+    if not isinstance(oauth, Mapping):
+        return ""
+    raw = oauth.get("token_path")
+    return raw.strip() if isinstance(raw, str) else ""
+
+
+def _google_token_path(
+    config: Mapping[str, Any] | None,
+    root: Any,
+    env: Mapping[str, str],
+) -> Any:
+    """The served workspace's Google token path, in resolution order."""
+    raw = (env.get("MWP_GOOGLE_TOKEN_PATH") or "").strip()
+    if not raw:
+        raw = _oauth_token_path(_connections_section(root, "google"))
+    if not raw:
+        raw = _oauth_token_path(_config_section(config, "google"))
+    if raw:
+        if root:
+            raw = raw.replace("{root}", str(root))
+        return Path(raw).expanduser()
+    return Path(str(root)) / "google-token.json" if root else None
+
+
+def _google_email_connected(
+    config: Mapping[str, Any] | None,
+    root: Any,
+    env: Mapping[str, str],
+) -> bool:
+    """True when the workspace's Google token record grants gmail."""
+    import json
+
+    path = _google_token_path(config, root, env)
+    if path is None:
+        return False
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    if not isinstance(record, Mapping):
+        return False
+    if not (
+        str(record.get("refresh_token") or "").strip()
+        or str(record.get("access_token") or "").strip()
+    ):
+        return False
+    scope = record.get("scope")
+    if isinstance(scope, str):
+        scopes = scope.split()
+    elif isinstance(scope, (list, tuple)):
+        scopes = [str(s) for s in scope]
+    else:
+        scopes = []
+    return any(
+        "gmail" in s or s == "https://mail.google.com/" for s in scopes
+    )
+
+
+def _m365_email_connected(
+    config: Mapping[str, Any] | None,
+    root: Any,
+    env: Mapping[str, str],
+) -> bool:
+    """True when an m365 section selects refresh_token auth and has one."""
+    for m365 in (
+        _config_section(config, "m365"),
+        _connections_section(root, "m365"),
+    ):
+        if not m365:
+            continue
+        if str(m365.get("auth") or "") != "refresh_token":
+            continue
+        var = str(m365.get("refresh_token_env") or "M365_REFRESH_TOKEN")
+        if (env.get(var) or "").strip():
+            return True
+    return False
+
+
+def resolve_email_connected(
+    config: Mapping[str, Any] | None,
+    root: Any,
+    env: Mapping[str, str] | None = None,
+) -> bool:
+    """Whether the workspace at ``root`` has a usable email connection.
+
+    See the section note above. ``root`` is the workspace directory
+    (a path or path-like); ``config`` is the workspace's company
+    config mapping when the caller has one loaded.
+    """
+    env = os.environ if env is None else env
+    try:
+        return _google_email_connected(
+            config, root, env
+        ) or _m365_email_connected(config, root, env)
+    except Exception:
+        return False
 
 
 # -- the business registry (WP23) ---------------------------------------------
