@@ -14,6 +14,7 @@ Purpose: take the deployed worker from sample mode to real mode in one sitting, 
    - MWP_OWNER_PHONE = Ibrahim's real mobile in E.164 (entered in the Railway UI, not stored in this repo).
    - MWP_OWNER_PIN_HASH = hash of the PIN Ibrahim sets (generated in the sitting, value never recorded).
    - MWP_GOOGLE_OAUTH_CLIENT_ID / MWP_GOOGLE_OAUTH_SECRET = the surviving Google secret (audit item: settle EKFk vs KH2b against the hub connections first, or set from the known-good client).
+   - RECALL_API_KEY / RECALL_API_BASE_URL = the Recall meeting-bot key and its region endpoint (WP42 env fallback, for workspaces whose connections.yaml cannot be edited from outside; a connections.meeting_bot section, when present, wins field by field). The pilot's Recall workspace is US West (Oregon), so RECALL_API_BASE_URL = https://us-west-2.recall.ai.
    Proof: env list shows all five names set (values not printed anywhere).
 3. Seed the volume workspace from the pilot folder (~/.myworkpal/jobos): connections.yaml, company.yaml, google-token.json, state.db, so the real queue (incl. the held item 9b3cee08) and history carry over.
    Proof: files present on the volume listing; state.db opens and pending_actions shows the held row.

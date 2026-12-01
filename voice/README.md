@@ -745,6 +745,21 @@ names the provider, the API key's environment variable (default
 No key: the provider reports not connected with the reason, and
 nothing fabricates a bot, a status or a transcript.
 
+**Env fallback (WP42).** A workspace whose config file cannot be
+edited from outside — the pilot's lives on the worker's data
+volume — can be wired from the worker's environment instead.
+Where the `connections.meeting_bot` section is silent, the
+environment speaks, field by field: `RECALL_API_KEY` is already
+the default key variable, and `RECALL_API_BASE_URL` names the
+region endpoint. Explicit workspace config always wins (its
+`api_base_url` beats the env value; its `api_key_env` name is the
+variable read). The pilot's Recall workspace is in US West
+(Oregon), so the pilot uses
+`RECALL_API_BASE_URL=https://us-west-2.recall.ai` alongside
+`RECALL_API_KEY` on the worker — no `connections.yaml` edit
+needed. The fallback configures the provider only; it never
+turns `meetings.auto_join` on.
+
 **The driver** (`voice/mwp_voice/meeting_bot_driver.py`, started by
 the worker next to the other drivers; `MWP_MEETING_BOT=off` or
 sample mode keeps it off). On each tick it re-reads the workspace
@@ -802,11 +817,15 @@ then.
    `us-west-2.recall.ai`, `eu-central-1.recall.ai`,
    `ap-northeast-1.recall.ai`).
 2. Set the key on the Railway worker service as `RECALL_API_KEY`
-   (console-to-Railway paste, like the other secrets).
+   (console-to-Railway paste, like the other secrets), and
+   `RECALL_API_BASE_URL` beside it when the account's region is
+   not US East (WP42 env fallback — the pilot's is
+   `https://us-west-2.recall.ai`).
 3. In the workspace `connections.yaml`, under
    `connections.meeting_bot`, confirm `provider: "recall"`,
    `api_key_env: "RECALL_API_KEY"` and the `api_base_url` for the
-   account's region.
+   account's region. (Optional where step 2's env vars carry it —
+   workspace config wins field by field when both exist.)
 4. In the workspace `company.yaml`, set `meetings.auto_join: true`
    (optionally with `join_platforms`).
 
@@ -823,7 +842,8 @@ nothing sent. `meetings/.bot-state.json` shows the meeting `done`
 with its note.
 
 Tests (all seams faked): `tests/test_meeting_bot_wp37.py`
-(24 tests).
+(24 tests); the WP42 env fallback is covered by
+`tests/test_meeting_bot_wp42.py` (10 tests).
 
 ## The core five, reconnected (WP38)
 

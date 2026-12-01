@@ -42,6 +42,17 @@ names the provider, the API key's ENVIRONMENT VARIABLE (default
 Without the key the provider reports not connected with a plain
 reason and fabricates nothing: no bot, no status, no transcript.
 
+WP42 adds an operations fallback so a workspace whose config file
+cannot be edited from outside (the pilot's lives on the worker's
+data volume) can still be wired: where the workspace section is
+silent, the worker's environment speaks, field by field —
+``RECALL_API_KEY`` is the default key variable, and
+``RECALL_API_BASE_URL`` can name the region (the pilot's Recall
+workspace is US West: ``https://us-west-2.recall.ai``). Explicit
+workspace config always wins over the environment. The fallback
+configures the provider only; it never turns ``meetings.auto_join``
+on — that stays the owner's switch in company.yaml.
+
 Auto-join policy also lives here, so the driver and the daily brief
 can never disagree about whether a bot will join:
 
@@ -61,6 +72,7 @@ from typing import Any, Mapping
 
 PROVIDER_NAME = "recall"
 DEFAULT_API_KEY_ENV = "RECALL_API_KEY"
+DEFAULT_API_BASE_URL_ENV = "RECALL_API_BASE_URL"
 DEFAULT_RECALL_BASE_URL = "https://us-east-1.recall.ai"
 
 # Normalized bot statuses. done/failed are the terminal pair.
@@ -288,7 +300,13 @@ class RecallMeetingBotProvider(MeetingBotProvider):
         return str(self._section.get("api_key_env") or "").strip() or DEFAULT_API_KEY_ENV
 
     def base_url(self) -> str:
+        # Field-by-field precedence (WP42): the workspace section's
+        # api_base_url wins; where it is silent, RECALL_API_BASE_URL
+        # in the worker's environment names the region; otherwise the
+        # US East default stands.
         raw = str(self._section.get("api_base_url") or "").strip()
+        if not raw:
+            raw = str(self._env.get(DEFAULT_API_BASE_URL_ENV) or "").strip()
         return (raw or DEFAULT_RECALL_BASE_URL).rstrip("/")
 
     def _api_key(self) -> str:
