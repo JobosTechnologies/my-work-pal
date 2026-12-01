@@ -1052,6 +1052,84 @@ carrying their score into the log, the daily loop passing only
 threshold-crossers (and counting honestly), and a failed dial
 deleting its dispatch.
 
+## The PIN leftovers (WP40)
+
+WP40 closes the three PIN gaps left over from the WP19/WP22 gate,
+in both conversation modes (the scripted engine and free mode run
+the same rules).
+
+**Keypad only: a spoken PIN never counts.** Until WP40 the gate
+accepted the PIN from speech as a fallback, which put the digits
+in the transcript and the call recording and let a recording, or
+anyone who overheard one, replay them. Now the spoken judge
+(`PinGate.check`) refuses without ever comparing the digits: the
+outcome is identical whether the spoken digits were right or
+wrong, so speech cannot confirm a guess either. A spoken attempt
+still counts as a failed attempt (per action and account-wide).
+Only keypad entry (`check_digits`, fed by the room's DTMF events)
+can verify. The worker works out whether the call has a keypad:
+outbound calls are dialled to a phone, so they do; an inbound SIP
+participant carries `sip.*` attributes, so it does; an in-app
+(WebRTC) participant carries neither, so that call has no keypad,
+and a critical approval on it is refused with "approve in the
+app" guidance (audit status `pin_no_keypad`). The per-action
+rules are unchanged: three failed attempts hold the item, the
+hold persists across calls, and handling the item in the queue
+clears it.
+
+**An account-wide failure limit, with the owner told.** Failed
+PIN attempts also count across the whole workspace now, not just
+per item. The defaults are 5 failures inside a rolling 1-hour
+window; hitting the limit locks PIN approvals for a 30-minute
+cooldown, during which even the correct keypad PIN is not judged.
+Both values and the limit itself are call rules, set in
+company.yaml's `call_rules` section like the WP27/WP39 rules
+(`pin_failure_limit`, `pin_failure_window_minutes`,
+`pin_lockout_minutes`) and adjustable from the app's settings
+(the WP31 vocabulary carries the three new keys). A successful
+entry resets the counter, and failures older than the window
+stop counting. The state lives in `pin_account.json` in the
+workspace (timestamps only, never digits) and survives restarts.
+The owner alert uses the roads that already exist: when the
+limit trips, the gate writes one `pin_account_locked` record per
+lock episode through its audit callable into the foundation
+audit log, and the morning brief's system-health line reports an
+active lock by name (the enriched payload also gains the warning
+and a `warn` status), so the owner hears about it on the next
+brief without any new notification system.
+
+**No PIN set means "approve in the app only".** Until WP40, with
+no PIN configured a critical item passed on the spoken yes alone
+(the gap was audit-logged, but the item still went out). Now a
+call refuses a critical approval outright when no PIN is set:
+the agent says plainly that this one needs approval in the app,
+the refusal is recorded (`pin_not_configured_refused`), and the
+item stays in the queue. Non-critical items keep the read-back
+plus yes flow. The app door is the mirror image, and it is the
+fallback the call points at: in the WP30 workspace API, with no
+PIN set, an app approval of a critical item still proceeds after
+the read-back attestation (the owner is signed in there), with
+the gap on the audit record (`pin_not_configured`, unchanged).
+With a PIN set, the app still answers 409 `pin_required` for
+critical items, unchanged.
+
+Tests: `tests/test_voice_pin_wp40.py` (17 tests) — the spoken
+judge refusing right and wrong digits alike, spoken attempts
+counting as failures, the account limit tripping across
+different items, the single alert record per lock episode, the
+lock surviving a fresh gate over the same store, success
+resetting the counter, window expiry, cooldown expiry, the
+config defaults and tuning, no-keypad and account-lock refusals
+in both conversation modes, non-critical items unaffected, the
+app door approving with no PIN set and still demanding the call
+with one set, and the brief's health line naming an active lock
+(and staying quiet without one). Updated alongside:
+`tests/test_voice_pin.py`, `tests/test_voice_safety.py` and
+`tests/test_voice_morning_script.py` now drive approvals through
+the keypad, and `tests/test_core_five_wp38.py`'s template-order
+test seeds its stale deal relative to the real date instead of a
+hard-coded calendar day.
+
 ## Run the proof
 
 From the repo root, with the foundation venv:

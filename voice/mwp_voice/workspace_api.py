@@ -44,9 +44,12 @@ Endpoints (all require ``Authorization: Bearer <token>``):
     (``MWP_OWNER_PIN_HASH``). This channel collects no PIN in WP30,
     so a critical item with a PIN configured is 409 ``pin_required``
     — the owner approves that one on a call. With no PIN configured,
-    the call path proceeds after the read-back and notes the gap in
-    the audit log; the API mirrors that exactly, through the same
-    pin gate's ``record_unconfigured_critical``.
+    the two doors split (WP40): a call cannot approve a critical
+    item at all and refuses it, pointing the owner here — the app
+    is the fallback door, where the owner is signed in, so this
+    channel proceeds after the read-back attestation and notes the
+    gap in the audit log, through the same pin gate's
+    ``record_unconfigured_critical``.
 
 * ``POST /internal/queue/<id>/reject`` — settle a waiting item as
   rejected: the bridge's cancel, the foundation's own dismissal
@@ -116,8 +119,10 @@ _ACTION_ROUTE = re.compile(r"^/internal/queue/([^/]+)/(approve|reject)$")
 # company.yaml's ``call_rules`` section shape — the same keys the
 # POST body carries and the GET answer reports. WP39 adds the call
 # brain's three fields (min gap between attention calls, the batch
-# and urgent thresholds) — the mapping is mechanical: the same
-# resolve_call_rules validation, the same normalized shapes.
+# and urgent thresholds); WP40 adds the PIN gate's three (the
+# account failure limit, its window and the lockout cooldown) —
+# the mapping is mechanical: the same resolve_call_rules
+# validation, the same normalized shapes.
 _RULE_KEYS = (
     "morning_time",
     "quiet_start",
@@ -128,6 +133,9 @@ _RULE_KEYS = (
     "min_gap_minutes",
     "batch_threshold",
     "urgent_threshold",
+    "pin_failure_limit",
+    "pin_failure_window_minutes",
+    "pin_lockout_minutes",
 )
 
 
@@ -150,6 +158,7 @@ def _normalized_rule_values(updates: Mapping[str, Any]) -> dict[str, Any]:
         "followup_cap": rules.followup_daily_cap,
         "batch_threshold": rules.batch_threshold,
         "urgent_threshold": rules.urgent_threshold,
+        "pin_failure_limit": rules.pin_failure_limit,
     }
     gap_hours = rules.followup_gap.total_seconds() / 3600
     by_key["followup_gap_hours"] = (
@@ -158,6 +167,16 @@ def _normalized_rule_values(updates: Mapping[str, Any]) -> dict[str, Any]:
     gap_minutes = rules.min_call_gap.total_seconds() / 60
     by_key["min_gap_minutes"] = (
         int(gap_minutes) if float(gap_minutes).is_integer() else gap_minutes
+    )
+    window_minutes = rules.pin_failure_window.total_seconds() / 60
+    by_key["pin_failure_window_minutes"] = (
+        int(window_minutes) if float(window_minutes).is_integer() else window_minutes
+    )
+    lockout_minutes = rules.pin_lockout_cooldown.total_seconds() / 60
+    by_key["pin_lockout_minutes"] = (
+        int(lockout_minutes)
+        if float(lockout_minutes).is_integer()
+        else lockout_minutes
     )
     return {key: by_key[key] for key in updates if key in by_key}
 
@@ -415,6 +434,8 @@ class WorkspaceApiService:
         )
         gap_hours = rules.followup_gap.total_seconds() / 3600
         gap_minutes = rules.min_call_gap.total_seconds() / 60
+        pin_window_minutes = rules.pin_failure_window.total_seconds() / 60
+        pin_lockout_minutes = rules.pin_lockout_cooldown.total_seconds() / 60
         return {
             "morning_time": rules.morning_call_time.strftime("%H:%M"),
             "quiet_start": rules.quiet_start.strftime("%H:%M"),
@@ -429,6 +450,17 @@ class WorkspaceApiService:
             ),
             "batch_threshold": rules.batch_threshold,
             "urgent_threshold": rules.urgent_threshold,
+            "pin_failure_limit": rules.pin_failure_limit,
+            "pin_failure_window_minutes": (
+                int(pin_window_minutes)
+                if float(pin_window_minutes).is_integer()
+                else pin_window_minutes
+            ),
+            "pin_lockout_minutes": (
+                int(pin_lockout_minutes)
+                if float(pin_lockout_minutes).is_integer()
+                else pin_lockout_minutes
+            ),
             "assistant_name": resolve_assistant_name(self._env, config),
             "voice": resolve_voice_choice(self._env, config),
         }
@@ -565,9 +597,11 @@ class WorkspaceApiService:
                 "state": state,
             }
         if critical:
-            # No PIN configured: the call path proceeds after the
-            # read-back and puts the gap on the audit record. Mirror
-            # it through the same gate so the record is identical.
+            # No PIN configured: the app is the fallback door
+            # (WP40) — the owner is signed in here, so the approval
+            # proceeds after the read-back attestation and the gap
+            # goes on the audit record through the same gate. A call
+            # refuses the same item and points the owner here.
             gate = self._bridge.make_pin_gate(None)
             gate.record_unconfigured_critical(action_id)
         try:

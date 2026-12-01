@@ -31,13 +31,17 @@ good behaviour:
 * A critical item (foundation risk ``high``) with an owner PIN set adds
   the PIN step on the same road (WP19, pin_gate.py): the clear yes opens
   the step, and the gateway is handed the decision only after the hook
-  verifies the owner's PIN — spoken, or typed on the phone keypad
-  (WP22: DTMF digits never become speech or transcript). Failed
+  verifies the owner's PIN, typed on the phone keypad (WP22: DTMF
+  digits never become speech or transcript; WP40: a spoken PIN never
+  verifies — speech is not a PIN channel). Failed
   attempts persist across calls (WP22): an item whose attempts were
   exhausted on an earlier call is locked, its PIN step does not open,
   and the hold clears only when the owner handles the item in the
-  queue. No PIN configured means the yes proceeds with the gap on the
-  audit record. The LLM's part is only to ask for the
+  queue. No PIN configured means a call cannot approve a critical
+  item at all (WP40): the hook refuses, the refusal is audit-logged,
+  and the item waits for the app, where the owner is signed in. The
+  same refusal applies on a call with no keypad (an in-app call),
+  PIN or not. The LLM's part is only to ask for the
   PIN and wait — verification is worker code, like the yes itself.
 * The system prompt carries the conduct (confirm the owner before sharing
   anything, read back recipient + subject before any send, a clear yes or
@@ -113,10 +117,14 @@ else, it is not a yes: ask again, simply. If they say no, leave the item \
 waiting and move on.
 - Some items are critical (sending an email is one). For those, a clear \
 yes may not be the last step: if the owner has set a call PIN, ask them \
-for their PIN after the yes — they can say the digits or type them on \
-the phone keypad — and wait for it. The \
+to type it on the phone keypad after the yes, and wait for it. A spoken \
+PIN never counts — never ask them to say it, and if they do, ask them \
+to type it instead. The \
 PIN is checked outside your tools, and until it checks out the action \
-is not approved and the execute tool will refuse. Do not argue with a \
+is not approved and the execute tool will refuse. If no call PIN is \
+set, or this call has no keypad, a critical item cannot be approved on \
+the call at all: tell the caller it needs their approval in the app, \
+and leave it waiting. Do not argue with a \
 refusal and do not retry blindly: ask for the PIN, or ask again.
 - After a clear yes, call the execute tool for that action. If the tool \
 says the action is not approved, do not argue and do not retry: tell the \
@@ -168,6 +176,7 @@ class FreeCallState:
         pin_gate: PinGate | None = None,
         caller_verified: bool = True,
         caller_number: str | None = None,
+        keypad_available: bool = True,
     ) -> None:
         self._bridge = bridge
         self.owner_name = owner_name
@@ -176,6 +185,12 @@ class FreeCallState:
         # hook never fires; the caller may only leave a message.
         self.caller_verified = caller_verified
         self._caller_number = caller_number
+        # The keypad check (WP40): a phone call has DTMF; an in-app
+        # call does not, and a spoken PIN never counts — so on a
+        # keypad-less call a critical item cannot be approved here
+        # at all and waits for the app. The worker works out which
+        # channel this is; the default is the phone.
+        self._keypad_available = keypad_available
         self.pending_readback_id: str | None = None
         # The read-back gate (WP22): the pending read-back starts
         # undelivered and becomes delivered only when the conversation
@@ -255,8 +270,11 @@ class FreeCallState:
         ``approved``); otherwise returns None. A clear no clears the
         outstanding read-back and leaves the item waiting. For a
         critical item with a PIN set, the clear yes only opens the PIN
-        step: the id is returned by the later utterance that speaks the
-        correct PIN. An unverified caller (WP22) can never approve
+        step: the id is returned when the correct PIN is typed on the
+        keypad. With no PIN set, or on a call with no keypad, a
+        critical item cannot be approved here at all (WP40): the yes
+        is refused and the item waits for the app. An unverified
+        caller (WP22) can never approve
         anything: the hook returns None before any classification.
         """
         if not self.caller_verified:
@@ -281,23 +299,46 @@ class FreeCallState:
             return None
         gate = self._pin_gate
         if gate is not None and is_critical_risk(self._bridge.risk_level(action_id)):
-            if gate.configured:
-                if gate.is_locked(action_id):
-                    # Held since an earlier call (WP22): the PIN step
-                    # does not open until the owner clears the hold by
-                    # handling the item in the queue. If they already
-                    # have, the hold clears and the ground has moved —
-                    # the gateway will refuse a stale approval anyway.
-                    if self._bridge.action_state(action_id) != "requested":
-                        gate.clear(action_id)
-                    else:
-                        gate.record_hold(action_id)
-                    return None
-                gate.begin(action_id)
-                self._pin_pending_id = action_id
+            if not gate.configured:
+                # No PIN set (WP40): a call cannot approve a critical
+                # item at all. The refusal is on the record, the
+                # read-back is spent, and the item waits for the app,
+                # where the owner is signed in.
+                gate.record_unconfigured_refusal(action_id)
+                self.pending_readback_id = None
+                self._readback_delivered = False
                 return None
-            # No PIN set: the yes proceeds, with the gap on the record.
-            gate.record_unconfigured_critical(action_id)
+            if gate.is_locked(action_id):
+                # Held since an earlier call (WP22): the PIN step
+                # does not open until the owner clears the hold by
+                # handling the item in the queue. If they already
+                # have, the hold clears and the ground has moved —
+                # the gateway will refuse a stale approval anyway.
+                if self._bridge.action_state(action_id) != "requested":
+                    gate.clear(action_id)
+                else:
+                    gate.record_hold(action_id)
+                return None
+            if gate.account_locked():
+                # The account-wide lock (WP40): too many failed PIN
+                # attempts across items. The PIN step does not open;
+                # the lock clears on its own when the cooldown ends.
+                gate.record_account_hold(action_id)
+                self.pending_readback_id = None
+                self._readback_delivered = False
+                return None
+            if not self._keypad_available:
+                # No keypad on this call (an in-app call, WP40):
+                # there is no channel here that may carry a PIN, and
+                # a spoken PIN never counts — the item waits for
+                # the app.
+                gate.record_no_keypad_critical(action_id)
+                self.pending_readback_id = None
+                self._readback_delivered = False
+                return None
+            gate.begin(action_id)
+            self._pin_pending_id = action_id
+            return None
         return self._confirm(action_id)
 
     def _note_pin_utterance(self, action_id: str, text: str) -> str | None:
@@ -305,8 +346,11 @@ class FreeCallState:
 
         Every utterance is a PIN attempt (a clear no declines instead),
         counted by the gate: three failures hold the approval and clear
-        the read-back, so the item simply stays waiting. A verified PIN
-        hands the already-given yes to the gateway.
+        the read-back, so the item simply stays waiting. Since WP40 a
+        spoken attempt can never verify — the gate refuses it and the
+        step stays open for the keypad; only a keypad entry
+        (:meth:`note_pin_entry`) hands the already-given yes to the
+        gateway.
         """
         gate = self._pin_gate
         if gate is None:  # defensive: pin pending implies a gate exists
@@ -434,6 +478,31 @@ class FreeCallState:
                 "until the owner clears the hold in the app. It is "
                 "still waiting, unsent."
             )
+        if gate is not None and is_critical_risk(preview.risk_level):
+            # The WP40 refusals get the same plain treatment at the
+            # read-back: this call cannot approve the item, so there
+            # is no read-back to give — say where it can be approved.
+            if not gate.configured:
+                return (
+                    f"Action {action_id} is critical, and no call PIN "
+                    "is set, so it cannot be approved on a call. It "
+                    "can be approved in the app. It is still waiting, "
+                    "unsent."
+                )
+            if gate.account_locked():
+                return (
+                    f"Action {action_id} cannot be approved right "
+                    "now: call PIN approvals are locked after repeated "
+                    "failed PIN attempts, and the lock clears on its "
+                    "own. It is still waiting, unsent."
+                )
+            if not self._keypad_available:
+                return (
+                    f"Action {action_id} is critical, and this call "
+                    "has no keypad for its PIN, so it cannot be "
+                    "approved here. It can be approved in the app. "
+                    "It is still waiting, unsent."
+                )
         self._register_readback(action_id)
         return (
             "Read this back to the owner and ask for a clear yes:\n"
@@ -447,6 +516,33 @@ class FreeCallState:
         if state is None:
             return f"No such action: {action_id}. Nothing was sent."
         if state != "approved":
+            gate = self._pin_gate
+            if (
+                state == "requested"
+                and gate is not None
+                and is_critical_risk(self._bridge.risk_level(action_id))
+            ):
+                # The WP40 refusals, in the tool's own words, so the
+                # caller hears where the item can actually be approved
+                # instead of being walked into another yes.
+                if not gate.configured:
+                    return (
+                        f"Action {action_id} is critical and no call PIN "
+                        "is set, so it can only be approved in the app. "
+                        "It is still waiting, unsent."
+                    )
+                if gate.account_locked():
+                    return (
+                        f"Action {action_id} is still waiting: call PIN "
+                        "approvals are locked after repeated failed PIN "
+                        "attempts. Nothing was sent."
+                    )
+                if not self._keypad_available:
+                    return (
+                        f"Action {action_id} is critical and this call "
+                        "has no keypad for its PIN, so it can only be "
+                        "approved in the app. It is still waiting, unsent."
+                    )
             return (
                 f"Action {action_id} is {state}, not approved, so nothing "
                 "was sent. Read it back and wait for a clear yes first."

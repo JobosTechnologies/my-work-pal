@@ -813,6 +813,19 @@ def _money_line(detail: Mapping[str, Any]) -> str:
     return ". ".join(parts) + "."
 
 
+def _pin_lock_active(root: Path, now: datetime) -> bool:
+    """Whether the workspace's call PIN approvals are locked (WP40).
+
+    Reads the PIN gate's account state file (``pin_account.json``:
+    failure timestamps and the lock's end, never digits) through
+    the gate module, which owns the file's shape. No file, no lock
+    or an expired lock are all simply False.
+    """
+    from .pin_gate import account_lock_active
+
+    return account_lock_active(root / "pin_account.json", now=now.timestamp())
+
+
 def build_section_lines(
     config: Any,
     root: str | Path,
@@ -880,6 +893,14 @@ def build_section_lines(
         health = "System health: needs attention"
         health += f" ({notes[0]})" if notes else ""
         health += "."
+    if _contained(lambda: _pin_lock_active(root, now), False):
+        # WP40: an active account-wide PIN lock is a health fact the
+        # owner must hear — call approvals are locked, and why.
+        health = (
+            "System health: needs attention (call PIN approvals are "
+            "locked after repeated failed PIN attempts; the lock "
+            "clears on its own)."
+        )
 
     # 2 — today.
     today_line = _today_line(
@@ -1052,6 +1073,23 @@ def enrich_payload(
             knowledge["maintenance_updated"] = notes_updated_on(
                 config, root, today
             )
+    except Exception:
+        pass
+
+    try:
+        # WP40: the owner alert for an account-wide PIN lock rides
+        # the health section — a warning the text render prints and
+        # the app line leads with — while the lock is live.
+        health_panel = sections.get("system_health")
+        if _pin_lock_active(root, now) and isinstance(health_panel, dict):
+            warnings = health_panel.setdefault("warnings", [])
+            if isinstance(warnings, list):
+                warnings.append(
+                    "Call PIN approvals are locked after repeated "
+                    "failed PIN attempts; the lock clears on its own."
+                )
+            if health_panel.get("status") == "ok":
+                health_panel["status"] = "warn"
     except Exception:
         pass
     return payload

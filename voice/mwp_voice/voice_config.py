@@ -774,7 +774,10 @@ def resolve_business_registry(env: Mapping[str, str] | None = None) -> str | Non
 # (a non-negative number of minutes), ``batch_threshold`` and
 # ``urgent_threshold`` (scores in 0..100), and ``urgent_types`` /
 # ``muted_types`` (lists of action-type names the scorer boosts or
-# quiets). Every field is optional; an absent field keeps the
+# quiets). WP40 adds the PIN gate's keys: ``pin_failure_limit``
+# (a count) and ``pin_failure_window_minutes`` / ``pin_lockout_minutes``
+# (minutes), read by the bridge when it builds the PIN gate. Every
+# field is optional; an absent field keeps the
 # default, and an unusable one falls back to the default with a logged
 # warning naming the field — a typo in a config file must never
 # silently change when a live phone rings, and must never crash the
@@ -794,6 +797,14 @@ DEFAULT_FOLLOWUP_DAILY_CAP = 2
 DEFAULT_MIN_CALL_GAP = timedelta(minutes=20)
 DEFAULT_BATCH_THRESHOLD = 20
 DEFAULT_URGENT_THRESHOLD = 40
+# WP40: the PIN gate's account-wide failure limit. Failed PIN
+# attempts (any action, spoken or keypad) inside the window lock
+# call PIN approvals for the cooldown. Read by the bridge when it
+# builds the gate (pin_gate.py carries the same defaults), not by
+# the planner, so they are not part of settings_kwargs either.
+DEFAULT_PIN_FAILURE_LIMIT = 5
+DEFAULT_PIN_FAILURE_WINDOW = timedelta(hours=1)
+DEFAULT_PIN_LOCKOUT_COOLDOWN = timedelta(minutes=30)
 
 
 @dataclass(frozen=True)
@@ -820,6 +831,12 @@ class CallRules:
     # of settings_kwargs.
     urgent_types: tuple[str, ...] = ()
     muted_types: tuple[str, ...] = ()
+    # WP40: the PIN gate's account-wide failure limit (see the
+    # defaults above). Read by the bridge's gate construction, not
+    # by the planner, so not part of settings_kwargs.
+    pin_failure_limit: int = DEFAULT_PIN_FAILURE_LIMIT
+    pin_failure_window: timedelta = DEFAULT_PIN_FAILURE_WINDOW
+    pin_lockout_cooldown: timedelta = DEFAULT_PIN_LOCKOUT_COOLDOWN
 
     def settings_kwargs(self) -> dict[str, Any]:
         """The CallSettings keyword arguments these rules stand for."""
@@ -1061,6 +1078,18 @@ _CALL_RULE_PARSERS = {
     ),
     "urgent_types": (_parse_type_list_value, "not a usable list of action types"),
     "muted_types": (_parse_type_list_value, "not a usable list of action types"),
+    "pin_failure_limit": (
+        _parse_count_value,
+        "not a usable non-negative count",
+    ),
+    "pin_failure_window_minutes": (
+        _parse_minutes_value,
+        "not a usable non-negative number of minutes",
+    ),
+    "pin_lockout_minutes": (
+        _parse_minutes_value,
+        "not a usable non-negative number of minutes",
+    ),
 }
 
 
@@ -1153,5 +1182,20 @@ def resolve_call_rules(
         ),
         muted_types=_type_list_setting(
             fields.get("muted_types"), "call_rules.muted_types"
+        ),
+        pin_failure_limit=_count_setting(
+            fields.get("pin_failure_limit"),
+            "call_rules.pin_failure_limit",
+            DEFAULT_PIN_FAILURE_LIMIT,
+        ),
+        pin_failure_window=_minutes_setting(
+            fields.get("pin_failure_window_minutes"),
+            "call_rules.pin_failure_window_minutes",
+            DEFAULT_PIN_FAILURE_WINDOW,
+        ),
+        pin_lockout_cooldown=_minutes_setting(
+            fields.get("pin_lockout_minutes"),
+            "call_rules.pin_lockout_minutes",
+            DEFAULT_PIN_LOCKOUT_COOLDOWN,
         ),
     )

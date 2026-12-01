@@ -20,8 +20,10 @@ voice/requirements-voice.txt:
   gateway (the human-channel side of the worker); the conversation
   layer never sees it. This module also builds the PIN gate
   (pin_gate.py, WP19) and hands it to both modes: for a critical
-  approval, the gateway is reached only after the owner's spoken PIN
-  verifies — or, with no PIN configured, with that gap audit-logged.
+  approval, the gateway is reached only after the owner's keypad
+  PIN verifies (WP40: a spoken PIN never counts; with no PIN
+  configured, or on a call with no keypad, a critical approval is
+  refused on the call and left for the app).
 * Speech is the latency dial: by default the session uses LiveKit's hosted
   inference speech models (fast, for judging call feel); the local setting
   (faster-whisper + Kokoro) attaches behind the same session shape in a
@@ -701,6 +703,30 @@ def caller_is_verified(
     return phone_numbers_match(caller_number, owner_phone)
 
 
+def call_has_keypad(participants: Any, *, outbound: bool) -> bool:
+    """Whether this call has a phone keypad for PIN entry (WP40).
+
+    Outbound calls are dialled to a phone, so the keypad is there
+    by construction. Inbound, a SIP participant (the phone path)
+    carries ``sip.*`` attributes and a SIP participant kind; an
+    in-app (WebRTC) participant carries neither, and that call has
+    no keypad — a spoken PIN never counts (WP40), so its critical
+    approvals are refused and pointed at the app.
+    """
+    if outbound:
+        return True
+    for participant in list(participants or []):
+        attributes = getattr(participant, "attributes", None) or {}
+        if isinstance(attributes, dict) and any(
+            str(key).startswith("sip.") for key in attributes
+        ):
+            return True
+        kind = getattr(participant, "kind", None)
+        if str(getattr(kind, "name", kind)).upper() == "SIP":
+            return True
+    return False
+
+
 # How long an outbound job waits for the callee to join before the
 # job gives up (WP39). The dial path waits until answered before the
 # participant is created, so a healthy call joins in seconds; the
@@ -1055,7 +1081,8 @@ async def _entrypoint(ctx: Any) -> None:
     # audit road and, on a real workspace, the persistent attempt store,
     # so failed PIN attempts and holds survive across calls (WP22).
     # With no MWP_OWNER_PIN_HASH configured it is the not-configured
-    # gate: approvals proceed on a clear yes, with the gap audit-logged.
+    # gate: critical approvals are refused on the call and left for
+    # the app, with the refusal audit-logged (WP40).
     pin_gate = bridge.make_pin_gate(resolve_owner_pin_hash())
     # The caller check (WP22): outbound jobs ring the owner ourselves
     # (verified by construction); inbound jobs are verified only when
@@ -1065,6 +1092,13 @@ async def _entrypoint(ctx: Any) -> None:
         outbound=is_outbound,
         caller_number=caller_number,
         owner_phone=owner_phone,
+    )
+    # The keypad check (WP40): a phone call (outbound, or inbound
+    # over SIP) has DTMF for the PIN step; an in-app call does not,
+    # and a spoken PIN never counts — so a keypad-less call cannot
+    # approve a critical item at all.
+    keypad_available = call_has_keypad(
+        room_participants, outbound=is_outbound
     )
     # The read-back delivery sink (WP22): whichever conversation layer
     # this call runs, it exposes note_spoken; the hook below feeds it
@@ -1078,6 +1112,7 @@ async def _entrypoint(ctx: Any) -> None:
             pin_gate=pin_gate,
             caller_verified=caller_verified,
             caller_number=caller_number,
+            keypad_available=keypad_available,
         )
         delivery_sink = state
 
@@ -1108,6 +1143,7 @@ async def _entrypoint(ctx: Any) -> None:
             caller_verified=caller_verified,
             caller_number=caller_number,
             morning_call=morning_call,
+            keypad_available=keypad_available,
         )
         delivery_sink = engine
         agent = _EngineAgent.build(bridge, engine)

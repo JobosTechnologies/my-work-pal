@@ -2,8 +2,11 @@
 
 The rule under test: a critical approval (foundation risk ``high`` —
 its execution sends or changes something outside the business) needs
-the owner's spoken PIN after the clear yes, in both conversation modes.
-The gateway still signs; the gate can only delay or hold. Everything
+the owner's PIN after the clear yes, in both conversation modes.
+WP40 narrows the entry: the PIN must be typed on the phone keypad —
+a spoken PIN never counts — and with no PIN set a call cannot
+approve a critical item at all (the app is the door). The gateway
+still signs; the gate can only delay or hold. Everything
 runs against the real engine, bridge, gateway, and guarded execution
 path on sample data, in the shape of tests/test_voice_conversation.py.
 
@@ -66,6 +69,43 @@ def _call(bridge, script, gate):
     )
     record = MockCallDriver(bridge, engine).run(script, owner_confirmed=True)
     return engine, record
+
+
+def _drive(bridge, engine, steps):
+    """Drive the scripted engine like MockCallDriver, with keypad steps.
+
+    A step is a spoken line (``str``) or a ``("keypad", digits)``
+    tuple fed through ``hear_pin`` — the road DTMF takes on a live
+    call (WP40: the only road that can verify a PIN). Mock speech
+    always plays a turn out in full, so every result marks the
+    read-back delivered; a clear-yes decision event is handed to
+    the gateway exactly as the mock driver hands it, and the
+    approval returns through ``on_approved``. Returns every event.
+    """
+    events = []
+
+    def absorb(result):
+        engine.note_readback_delivered()
+        events.extend(result.events)
+        for event in result.events:
+            if event.kind != "decision_made":
+                continue
+            if event.data.get("decision") != "clear_yes":
+                continue
+            approved = bridge.gateway.confirm(
+                event.data["action_id"],
+                "clear_yes",
+                event.data.get("approver", engine.owner_name),
+            )
+            absorb(engine.on_approved(approved["id"]))
+
+    absorb(engine.start(owner_confirmed=True))
+    for step in steps:
+        if isinstance(step, tuple):
+            absorb(engine.hear_pin(step[1]))
+        else:
+            absorb(engine.hear(step))
+    return events
 
 
 def _statuses(bridge, action_id):
@@ -162,8 +202,11 @@ def test_gate_attempts_are_per_action_and_survive_a_fresh_begin():
     # A new begin (a second clear yes) does not buy fresh guesses.
     gate.begin("act-1")
     assert gate.check("act-1", "9999").held
-    # A different action has its own counter, and the right PIN verifies.
-    assert gate.check("act-2", PIN).verified
+    # A different action has its own counter. WP40: the right PIN
+    # spoken aloud still does not verify — only the keypad does.
+    spoken = gate.check("act-2", PIN)
+    assert not spoken.verified and spoken.spoken_refused
+    assert gate.check_digits("act-2", PIN).verified
 
 
 # -- the scripted engine ------------------------------------------------------
@@ -171,9 +214,16 @@ def test_gate_attempts_are_per_action_and_survive_a_fresh_begin():
 
 def test_correct_pin_after_yes_executes_once(workspace):
     action = workspace.seed_follow_up()
-    _engine, record = _call(workspace, ["Yes, go ahead", PIN], _gate(workspace))
-    assert len(record.sent) == 1
-    kinds = [e.kind for e in record.events]
+    engine = ConversationEngine(
+        workspace,
+        assistant_name="Pal",
+        business_name="Sample Co",
+        owner_name="Demo Owner",
+        pin_gate=_gate(workspace),
+    )
+    events = _drive(workspace, engine, ["Yes, go ahead", ("keypad", PIN)])
+    assert len(workspace.sent) == 1
+    kinds = [e.kind for e in events]
     assert "pin_requested" in kinds and "decision_made" in kinds
     assert "executed" in kinds
     statuses = _statuses(workspace, action["id"])
@@ -186,17 +236,30 @@ def test_correct_pin_after_yes_executes_once(workspace):
     assert details and all(PIN not in d for d in details)
 
 
-def test_pin_spoken_as_words_executes(workspace):
-    workspace.seed_follow_up()
+def test_pin_spoken_as_words_never_executes(workspace):
+    # WP40: even the correct PIN, spoken as words, is refused — the
+    # step stays open for the keypad and nothing is decided.
+    action = workspace.seed_follow_up()
     _engine, record = _call(workspace, ["Yes, go ahead", PIN_WORDS], _gate(workspace))
-    assert len(record.sent) == 1
+    assert record.sent == []
+    assert workspace.action_state(action["id"]) == "requested"
+    assert "decision_made" not in [e.kind for e in record.events]
+    transcript = "\n".join(text for _who, text in record.transcript)
+    assert "can't take a spoken PIN" in transcript
 
 
 def test_wrong_pin_then_correct_pin_executes(workspace):
     action = workspace.seed_follow_up()
-    _engine, record = _call(workspace, ["Yes, go ahead", "9999", PIN], _gate(workspace))
-    assert len(record.sent) == 1
-    transcript = "\n".join(text for _who, text in record.transcript)
+    engine = ConversationEngine(
+        workspace,
+        assistant_name="Pal",
+        business_name="Sample Co",
+        owner_name="Demo Owner",
+        pin_gate=_gate(workspace),
+    )
+    _drive(workspace, engine, ["Yes, go ahead", ("keypad", "9999"), ("keypad", PIN)])
+    assert len(workspace.sent) == 1
+    transcript = "\n".join(text for _who, text in engine.transcript)
     assert "did not match" in transcript
     statuses = _statuses(workspace, action["id"])
     assert statuses.index("pin_failed") < statuses.index("pin_verified")
@@ -253,16 +316,23 @@ def test_yes_alone_never_reaches_the_gateway_for_a_critical_item(workspace):
     assert workspace.sent == []
 
 
-def test_no_pin_configured_proceeds_on_the_yes_with_the_gap_on_record(workspace):
+def test_no_pin_configured_refuses_on_a_call_and_points_at_the_app(workspace):
+    # WP40: "no PIN set" means "approve in the app only". The yes is
+    # refused, nothing is signed or sent, the item stays waiting,
+    # and the refusal is on the record.
     action = workspace.seed_follow_up()
     gate = _gate(workspace, pin=None)
     assert not gate.configured
     _engine, record = _call(workspace, ["Yes, go ahead"], gate)
-    assert len(record.sent) == 1
+    assert record.sent == []
+    assert workspace.action_state(action["id"]) == "requested"
     assert "pin_requested" not in [e.kind for e in record.events]
-    decisions = [e for e in record.events if e.kind == "decision_made"]
-    assert decisions[0].data.get("pin") == "not_configured"
-    assert "pin_not_configured" in _statuses(workspace, action["id"])
+    assert [e for e in record.events if e.kind == "decision_made"] == []
+    held = [e for e in record.events if e.kind == "held_open"]
+    assert held and held[0].data["reason"] == "pin_not_configured"
+    transcript = "\n".join(text for _who, text in record.transcript)
+    assert "approve it in the app" in transcript
+    assert "pin_not_configured_refused" in _statuses(workspace, action["id"])
 
 
 def test_no_gate_at_all_keeps_the_plain_yes_path(workspace):
@@ -316,7 +386,7 @@ def _propose(state):
     return state.pending_readback_id
 
 
-def test_free_mode_yes_opens_the_pin_step_and_the_pin_approves(free_call):
+def test_free_mode_spoken_pin_never_approves_but_keypad_does(free_call):
     bridge, state = free_call
     action_id = _propose(state)
     assert state.note_owner_utterance("Yes, go ahead") is None
@@ -324,13 +394,20 @@ def test_free_mode_yes_opens_the_pin_step_and_the_pin_approves(free_call):
     assert bridge.action_state(action_id) == "requested"
     # The execute tool still refuses: nothing is approved yet.
     assert "not approved" in state.execute(action_id)
+    # WP40: spoken digits never verify — a wrong guess fails, and
+    # even the correct PIN spoken as words is refused. The step
+    # stays open for the keypad throughout.
     assert state.note_owner_utterance("9999") is None
     assert bridge.action_state(action_id) == "requested"
-    assert state.note_owner_utterance(PIN_WORDS) == action_id
+    assert state.note_owner_utterance(PIN_WORDS) is None
+    assert state.pin_pending_id == action_id
+    assert bridge.action_state(action_id) == "requested"
+    assert state.note_pin_entry(PIN) == action_id
     assert bridge.action_state(action_id) == "approved"
     assert state.execute(action_id).startswith("Done")
     assert len(bridge.sent) == 1
     statuses = _statuses(bridge, action_id)
+    assert statuses.index("pin_failed") < statuses.index("pin_verified")
     assert statuses.index("pin_verified") < statuses.index("approved")
 
 
@@ -354,7 +431,9 @@ def test_free_mode_three_wrong_pins_hold_the_approval(free_call):
     state.read_back(action_id)
     state.note_readback_delivered()
     state.note_owner_utterance("Yes, go ahead")
-    assert state.note_owner_utterance(PIN) == action_id
+    # WP40: the approving entry is the keypad; the same digits
+    # spoken aloud would be refused.
+    assert state.note_pin_entry(PIN) == action_id
     assert bridge.action_state(action_id) == "approved"
 
 
@@ -368,15 +447,23 @@ def test_free_mode_no_at_the_pin_step_declines(free_call):
     assert bridge.sent == []
 
 
-def test_free_mode_no_pin_configured_approves_on_the_yes_alone(tmp_path, monkeypatch):
+def test_free_mode_no_pin_configured_refuses_and_points_at_the_app(
+    tmp_path, monkeypatch
+):
+    # WP40: no PIN set means the call cannot approve a critical
+    # item at all — the yes is refused, the refusal is on the
+    # record, and the item stays waiting for the app.
     monkeypatch.setenv("CHIEF_OF_STAFF_HERMES_HOME", str(tmp_path / "standin-home"))
     with VoiceBridge.sample(tmp_path / "ws") as bridge:
         gate = _gate(bridge, pin=None)
         state = FreeCallState(bridge, owner_name="Demo Owner", pin_gate=gate)
         action_id = _propose(state)
-        assert state.note_owner_utterance("Yes, go ahead") == action_id
-        assert bridge.action_state(action_id) == "approved"
-        assert "pin_not_configured" in _statuses(bridge, action_id)
+        assert "in the app" in state.read_back(action_id)
+        assert state.note_owner_utterance("Yes, go ahead") is None
+        assert state.pin_pending_id is None
+        assert bridge.action_state(action_id) == "requested"
+        assert "pin_not_configured_refused" in _statuses(bridge, action_id)
+        assert "only be approved in the app" in state.execute(action_id)
 
 
 def test_free_mode_non_critical_item_skips_the_pin(free_call):

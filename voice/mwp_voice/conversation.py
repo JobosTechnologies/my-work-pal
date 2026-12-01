@@ -201,6 +201,7 @@ class ConversationEngine:
         caller_verified: bool = True,
         caller_number: str | None = None,
         morning_call: bool = False,
+        keypad_available: bool = True,
     ) -> None:
         self._bridge = bridge
         self.assistant_name = assistant_name
@@ -217,6 +218,12 @@ class ConversationEngine:
         # power either (test_engine_holds_no_approval_power still holds:
         # there is no gateway or signer here).
         self._pin_gate = pin_gate
+        # The keypad check (WP40): a phone call has DTMF; an in-app
+        # call does not, and a spoken PIN never counts — so on a
+        # keypad-less call a critical item cannot be approved here
+        # at all and waits for the app. The worker works out which
+        # channel this is; the default is the phone.
+        self._keypad_available = keypad_available
         # The morning brief call (docs/morning-call-script.md): the
         # worker sets this from the dispatch's reason. It changes the
         # opening (greeting beat) and the brief's close (the named
@@ -352,10 +359,11 @@ class ConversationEngine:
         """Process a keypad-entered PIN (WP22): digits, never speech.
 
         The worker feeds this from the room's DTMF events while the PIN
-        step is open. The digits are judged exactly like a spoken PIN,
-        but they are never written into the transcript — the record
-        shows only that a keypad entry happened. Outside the PIN step
-        this is a no-op: stray keypad presses decide nothing.
+        step is open. Keypad entry is the only entry that can verify
+        (WP40: a spoken PIN never counts). The digits are never
+        written into the transcript — the record shows only that a
+        keypad entry happened. Outside the PIN step this is a no-op:
+        stray keypad presses decide nothing.
         """
         if self._ended or self.state != "await_pin" or self._pin_action_id is None:
             return TurnResult()
@@ -585,55 +593,111 @@ class ConversationEngine:
             self._decision_attempts = 0
             self._unknown_streak = 0
             if self._pin_gate is not None and is_critical_risk(item.risk_level):
-                if self._pin_gate.configured:
-                    if self._pin_gate.is_locked(item.action_id):
-                        # Held since an earlier call (WP22): the PIN
-                        # step does not open until the owner clears the
-                        # hold by handling the item in the queue.
-                        if self._bridge.action_state(item.action_id) != "requested":
-                            # It was handled: the hold clears, and the
-                            # ground has moved — say so and move on.
-                            self._pin_gate.clear(item.action_id)
-                            result.say = [
-                                "That one is no longer waiting, so there "
-                                "is nothing to approve."
-                            ]
-                            result.say.extend(self._advance_lines())
-                            return result
-                        self._pin_gate.record_hold(item.action_id)
-                        result.say = [
-                            "That one is held from PIN attempts on an "
-                            "earlier call, so I cannot take its PIN today. "
-                            "It stays in your queue, unsent. You can clear "
-                            "the hold in the app."
-                        ]
-                        result.events.append(
-                            Event(
-                                "held_open",
-                                {"action_id": item.action_id, "reason": "pin_hold_locked"},
-                            )
-                        )
-                        result.say.extend(self._advance_lines())
-                        return result
-                    # Critical, and the owner set a PIN: the yes opens
-                    # the PIN step; the decision event waits for it.
-                    self._pin_gate.begin(item.action_id)
-                    self._pin_action_id = item.action_id
-                    self.state = "await_pin"
+                gate = self._pin_gate
+                if not gate.configured:
+                    # No PIN set (WP40): a call cannot approve a
+                    # critical item at all. The refusal is on the
+                    # record; the item waits for the app, where the
+                    # owner is signed in.
+                    gate.record_unconfigured_refusal(item.action_id)
                     result.say = [
-                        "Thank you. This one reaches outside the business, "
-                        "so I need your PIN before it goes out. "
-                        "Please say your PIN digits, or type them on your keypad."
+                        "This one reaches outside the business, and no "
+                        "call PIN is set, so I cannot approve it on a "
+                        "call. It stays in your queue, unsent — you can "
+                        "approve it in the app."
                     ]
                     result.events.append(
-                        Event("pin_requested", {"action_id": item.action_id})
+                        Event(
+                            "held_open",
+                            {"action_id": item.action_id, "reason": "pin_not_configured"},
+                        )
                     )
+                    result.say.extend(self._advance_lines())
                     return result
-                # No PIN set: the yes proceeds on its own, and the gate
-                # puts that on the audit record rather than letting the
-                # gap pass silently.
-                self._pin_gate.record_unconfigured_critical(item.action_id)
-                return self._emit_yes(result, item, pin="not_configured")
+                if gate.is_locked(item.action_id):
+                    # Held since an earlier call (WP22): the PIN
+                    # step does not open until the owner clears the
+                    # hold by handling the item in the queue.
+                    if self._bridge.action_state(item.action_id) != "requested":
+                        # It was handled: the hold clears, and the
+                        # ground has moved — say so and move on.
+                        gate.clear(item.action_id)
+                        result.say = [
+                            "That one is no longer waiting, so there "
+                            "is nothing to approve."
+                        ]
+                        result.say.extend(self._advance_lines())
+                        return result
+                    gate.record_hold(item.action_id)
+                    result.say = [
+                        "That one is held from PIN attempts on an "
+                        "earlier call, so I cannot take its PIN today. "
+                        "It stays in your queue, unsent. You can clear "
+                        "the hold in the app."
+                    ]
+                    result.events.append(
+                        Event(
+                            "held_open",
+                            {"action_id": item.action_id, "reason": "pin_hold_locked"},
+                        )
+                    )
+                    result.say.extend(self._advance_lines())
+                    return result
+                if gate.account_locked():
+                    # The account-wide lock (WP40): too many failed
+                    # PIN attempts across items. The PIN step does
+                    # not open; the lock clears on its own when the
+                    # cooldown ends.
+                    gate.record_account_hold(item.action_id)
+                    result.say = [
+                        "PIN approvals are locked for a while after "
+                        "repeated failed PIN attempts, so I cannot "
+                        "take this one's PIN. It stays in your queue, "
+                        "unsent. The lock clears on its own."
+                    ]
+                    result.events.append(
+                        Event(
+                            "held_open",
+                            {"action_id": item.action_id, "reason": "pin_account_locked"},
+                        )
+                    )
+                    result.say.extend(self._advance_lines())
+                    return result
+                if not self._keypad_available:
+                    # No keypad on this call (an in-app call, WP40):
+                    # there is no channel here that may carry a PIN,
+                    # and a spoken PIN never counts — the item waits
+                    # for the app.
+                    gate.record_no_keypad_critical(item.action_id)
+                    result.say = [
+                        "This one reaches outside the business, and "
+                        "this call has no keypad for its PIN, so I "
+                        "cannot approve it here. It stays in your "
+                        "queue, unsent — you can approve it in the app."
+                    ]
+                    result.events.append(
+                        Event(
+                            "held_open",
+                            {"action_id": item.action_id, "reason": "pin_no_keypad"},
+                        )
+                    )
+                    result.say.extend(self._advance_lines())
+                    return result
+                # Critical, and the owner set a PIN: the yes opens
+                # the PIN step; the decision event waits for it.
+                gate.begin(item.action_id)
+                self._pin_action_id = item.action_id
+                self.state = "await_pin"
+                result.say = [
+                    "Thank you. This one reaches outside the business, "
+                    "so I need your PIN before it goes out. "
+                    "Please type your PIN on your phone keypad, then "
+                    "press #. I cannot take a spoken PIN."
+                ]
+                result.events.append(
+                    Event("pin_requested", {"action_id": item.action_id})
+                )
+                return result
             return self._emit_yes(result, item)
         if decision == "clear_no":
             self._decision_attempts = 0
@@ -684,8 +748,8 @@ class ConversationEngine:
         It is still only an event. The driver hands it to the gateway,
         which signs or refuses; nothing in this layer approves anything.
         ``pin`` records how the PIN gate figured in this decision
-        ("verified", or "not_configured" when a critical item proceeded
-        on the yes alone) for the driver's record.
+        ("verified", when a critical item's keypad PIN checked out)
+        for the driver's record.
         """
         result.say = [say]
         data: dict[str, Any] = {
@@ -746,29 +810,62 @@ class ConversationEngine:
             )
         if check.held:
             self._pin_action_id = None
-            result.say = [
-                "That is three attempts that did not match, so I am "
-                "holding this one. It stays in your queue, unsent, and "
-                "the hold is on the record."
-            ]
+            if check.account_locked:
+                # The account-wide lock tripped (WP40): this is not
+                # the item's own three attempts, and the say line
+                # must not claim it is.
+                result.say = [
+                    "Too many failed PIN attempts, so PIN approvals "
+                    "are locked for a while. This one stays in your "
+                    "queue, unsent, and the lock is on the record."
+                ]
+                reason = "pin_account_locked"
+            else:
+                result.say = [
+                    "That is three attempts that did not match, so I am "
+                    "holding this one. It stays in your queue, unsent, and "
+                    "the hold is on the record."
+                ]
+                reason = "pin_attempts_exceeded"
             result.events.append(
                 Event(
                     "held_open",
-                    {"action_id": item.action_id, "reason": "pin_attempts_exceeded"},
+                    {"action_id": item.action_id, "reason": reason},
                 )
             )
             result.say.extend(self._advance_lines())
             return result
         tries = "attempt" if check.attempts_left == 1 else "attempts"
+        if check.spoken_refused:
+            # WP40: the words were a PIN attempt, but speech is not a
+            # PIN channel. The step stays open for the keypad; the
+            # refusal is the same whether the digits were right or
+            # wrong, so it can never confirm a guess.
+            if check.heard_digits:
+                result.say = [
+                    "I can't take a spoken PIN — it would end up in "
+                    "the call record. Please type your PIN on your "
+                    "phone keypad, then press #. "
+                    f"You have {check.attempts_left} {tries} left."
+                ]
+            else:
+                result.say = [
+                    "I did not hear PIN digits in that, and I can't "
+                    "take a spoken PIN anyway. Please type your PIN "
+                    "on your phone keypad, then press #. "
+                    f"You have {check.attempts_left} {tries} left."
+                ]
+            return result
         if check.heard_digits:
             result.say = [
-                "That PIN did not match. Please say your PIN again. "
+                "That PIN did not match. Please type it on your "
+                "keypad again. "
                 f"You have {check.attempts_left} {tries} left."
             ]
         else:
             result.say = [
-                "I did not hear PIN digits in that. Please say just "
-                "your PIN digits, one at a time. "
+                "I did not hear PIN digits in that. Please type just "
+                "your PIN digits on your keypad. "
                 f"You have {check.attempts_left} {tries} left."
             ]
         return result

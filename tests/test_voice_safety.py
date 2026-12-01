@@ -221,7 +221,9 @@ def test_pin_attempts_persist_across_calls_and_lock(tmp_path):
     # Clearing (the owner handled the item in the queue) reopens it.
     third.clear(action_id)
     assert third.is_locked(action_id) is False
-    assert third.check(action_id, PIN).verified is True
+    # WP40: the reopening entry is the keypad — the same digits
+    # spoken aloud would be refused.
+    assert third.check_digits(action_id, PIN).verified is True
     assert third.attempts_for(action_id) == 0
 
 

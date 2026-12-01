@@ -247,8 +247,10 @@ def test_approve_critical_without_pin_configured_executes(api, bridge):
     assert payload["execution"]["ok"] is True
     assert len(bridge.sent) == 1
     statuses = [e.get("status") for e in bridge.audit_trail(follow_up["id"])]
-    # The pin_not_configured entry is the phone path's own record for
-    # a critical approval with no PIN set — mirrored, not invented.
+    # The pin_not_configured entry is the no-PIN record: with no PIN
+    # set, the app is the fallback door (WP40) — the approval
+    # proceeds here, where the owner is signed in, with the gap on
+    # the record; a call refuses the same item instead.
     assert statuses == [
         "requested",
         "pin_not_configured",

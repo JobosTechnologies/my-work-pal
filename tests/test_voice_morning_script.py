@@ -206,17 +206,30 @@ def test_morning_call_with_nothing_waiting_ends_after_the_brief(workspace):
 def test_morning_critical_item_asks_for_pin_after_the_yes(workspace):
     workspace.seed_follow_up()
     gate = PinGate(hash_pin("4815"), audit=workspace.note_pin_audit)
-    _engine_obj, record = _call(
-        workspace,
-        ["Good, a bit rushed today", "Yes, read it", "Yes, go ahead", PIN_WORDS],
-        pin_gate=gate,
-    )
-    kinds = [e.kind for e in record.events]
-    assert "pin_requested" in kinds
-    assert len(record.sent) == 1
+    engine = _engine(workspace, pin_gate=gate)
+    engine.start(owner_confirmed=True)
+    engine.hear("Good, a bit rushed today")
+    engine.hear("Yes, read it")
+    engine.note_readback_delivered()  # the read-back turn played out
+    asked = engine.hear("Yes, go ahead")
+    assert [e.kind for e in asked.events] == ["pin_requested"]
+    assert engine.state == "await_pin"
+    # WP40: the PIN must be typed on the keypad — the right words
+    # spoken aloud approve nothing.
+    spoken = engine.hear(PIN_WORDS)
+    assert [e.kind for e in spoken.events] == []
+    assert workspace.sent == []
+    result = engine.hear_pin("4815")
+    decisions = [e for e in result.events if e.kind == "decision_made"]
     # The decision was recorded as PIN-verified, not a bare yes.
-    decisions = [e for e in record.events if e.kind == "decision_made"]
     assert decisions and decisions[0].data.get("pin") == "verified"
+    approved = workspace.gateway.confirm(
+        decisions[0].data["action_id"],
+        "clear_yes",
+        decisions[0].data.get("approver", engine.owner_name),
+    )
+    engine.on_approved(approved["id"])
+    assert len(workspace.sent) == 1
 
 
 # -- non-morning calls are untouched -------------------------------------------

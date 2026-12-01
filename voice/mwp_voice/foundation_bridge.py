@@ -37,7 +37,7 @@ import sys
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 _VOICE_DIR = Path(__file__).resolve().parent
 _REPO_ROOT = _VOICE_DIR.parents[1]
@@ -435,23 +435,66 @@ class VoiceBridge:
         return get_action_risk(action_type)
 
     def make_pin_gate(self, stored_hash: str | None) -> Any:
-        """A PIN gate wired to this workspace (WP22).
+        """A PIN gate wired to this workspace (WP22, WP40).
 
         The audit road is the bridge's own, as before. On a real
         workspace the gate also gets the workspace's attempt store
         (``pin_attempts.json`` beside ``state.db``: counts only, never
-        digits), so failed attempts and holds persist across calls.
+        digits), so failed attempts and holds persist across calls,
+        and the account-wide failure store (``pin_account.json``:
+        failure timestamps and the lock, never digits), so the
+        WP40 account lock persists too. The workspace's own
+        call_rules set the account limit, window and cooldown.
         On the throwaway sample workspace the gate stays in-memory,
         like everything else there.
         """
-        from .pin_gate import JsonFilePinAttemptStore, PinGate
+        from .pin_gate import (
+            JsonFilePinAccountStore,
+            JsonFilePinAttemptStore,
+            PinGate,
+        )
 
         store = (
             JsonFilePinAttemptStore(self._root / "pin_attempts.json")
             if self._real
             else None
         )
-        return PinGate(stored_hash, audit=self.note_pin_audit, store=store)
+        account_store = (
+            JsonFilePinAccountStore(self._root / "pin_account.json")
+            if self._real
+            else None
+        )
+        rules = self._call_rules()
+        return PinGate(
+            stored_hash,
+            audit=self.note_pin_audit,
+            store=store,
+            account_store=account_store,
+            account_limit=rules.pin_failure_limit,
+            account_window=rules.pin_failure_window,
+            account_cooldown=rules.pin_lockout_cooldown,
+        )
+
+    def _call_rules(self) -> Any:
+        """The workspace's resolved call rules (WP27's resolution).
+
+        The same section the scheduler driver reads — the
+        ``call_rules`` section of the workspace config, with the
+        morning time's ``delivery.briefing_time`` fallback — resolved
+        here for the PIN gate's account-limit fields (WP40).
+        """
+        from .voice_config import resolve_call_rules
+
+        config = self._config if isinstance(self._config, Mapping) else {}
+        section = config.get("call_rules")
+        delivery = config.get("delivery")
+        briefing = (
+            delivery.get("briefing_time") if isinstance(delivery, Mapping) else None
+        )
+        return resolve_call_rules(
+            section if isinstance(section, Mapping) else None,
+            briefing_time=briefing,
+        )
 
     def note_pin_audit(self, action_id: str, status: str, detail: str = "") -> None:
         """Append one PIN-gate record to the foundation audit log.
