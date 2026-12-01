@@ -170,6 +170,8 @@ header{position:sticky;top:0;z-index:5;background:#f8f6eef5;border-bottom:1px so
 .drop-foot a{font-weight:750}
 .nav-cta{display:flex;gap:16px;align-items:center}
 .login-link{font-size:.88rem;font-weight:650;white-space:nowrap}
+.nav-signout{background:none;border:0;padding:0;cursor:pointer;font-family:inherit;color:inherit}
+.nav-signout-note{font-size:.82rem;font-weight:600;color:#9e2b1e;white-space:nowrap}
 .menu-btn{display:none;background:none;border:1px solid #aeb6a4;border-radius:10px;min-height:42px;padding:6px 13px;font-size:.82rem;font-weight:700;color:var(--deep)}
 @media(max-width:720px){
 .menu-btn{display:inline-flex;align-items:center}
@@ -352,7 +354,7 @@ body.wiz-mode header,body.wiz-mode .site-foot{display:none}
 <header><div class="wrap nav">
 <a class="brand" href="#/"><span class="mark" aria-hidden="true"><i style="--h:8px"></i><i style="--h:17px"></i><i style="--h:12px"></i><i style="--h:7px"></i></span>My Work Pal</a>
 <nav class="navlinks" id="main-nav" aria-label="Main navigation"><a href="#/" data-scroll="day-demo">How it works</a><span class="has-drop" id="hire-drop"><button type="button" class="drop-btn" id="drop-btn" aria-expanded="false" aria-haspopup="true">Hire WorkPal for <span class="chev" aria-hidden="true">&#9662;</span></button><span class="drop" id="drop" hidden><span class="drop-grid"><a href="#/hire/chief-of-staff">Chief of Staff</a><a href="#/hire/inbox-manager">Inbox Manager</a><a href="#/hire/bookkeeper">Bookkeeper</a><a href="#/hire/account-manager">Account Manager</a><a href="#/hire/reporting-analyst">Reporting Analyst</a><a href="#/hire/prospecting-lead">Prospecting Lead</a><a href="#/hire/receptionist">Receptionist</a><a href="#/hire/social-media-manager">Social Media Manager</a><a href="#/hire/seo-and-content-writer">SEO and Content Writer</a><a href="#/hire/data-analyst">Data Analyst</a><a href="#/hire/data-scientist">Data Scientist</a><a href="#/hire/executive-assistant">Executive Assistant</a><a href="#/hire/customer-support">Customer Support</a><a href="#/hire/hr-and-onboarding">HR and Onboarding</a><a href="#/hire/project-manager">Project Manager</a><a href="#/hire/operations-manager">Operations Manager</a></span><span class="drop-foot"><a href="#/hire">See every role &rarr;</a></span></span></span><a href="#/demo">Demo</a><a href="#/" data-scroll="pricing">Pricing</a><a href="#/" data-scroll="faq">FAQ</a><a href="https://github.com/JobosTechnologies/my-work-pal" target="_blank" rel="noopener">Open source</a></nav>
-<div class="nav-cta"><a class="login-link" href="#/login">Log in</a><a class="btn" href="#/signup">Start free</a><button type="button" class="menu-btn" id="menu-btn" aria-expanded="false" aria-controls="main-nav">Menu</button></div>
+<div class="nav-cta"><a class="login-link" href="#/login">Log in</a><button type="button" class="login-link nav-signout" id="nav-sign-out" hidden>Sign out</button><span class="nav-signout-note" id="nav-sign-out-note" role="alert" hidden></span><a class="btn" href="#/signup">Start free</a><button type="button" class="menu-btn" id="menu-btn" aria-expanded="false" aria-controls="main-nav">Menu</button></div>
 </div></header>
 <main id="main"><div class="page" id="page-home" data-title="Home">
 <section class="hero"><div class="wrap">
@@ -1143,5 +1145,37 @@ fetch('/api/me').then(resp => (resp.ok ? resp.json() : null)).then(me => {
 
 route();
 
+</script>
+<script>
+// WP43: the header is the landing page's account surface. Signed in,
+// the Log in link gives way to a working Sign out: it POSTs
+// /auth/logout (the web backend clears the session cookie) and only
+// on success reloads the landing page, signed out. A failed POST
+// says so plainly and keeps the session. Signed out, nothing here
+// engages and the header stands exactly as it was.
+(function(){
+  var btn = document.getElementById('nav-sign-out');
+  if (!btn) return;
+  fetch('/api/me', { credentials: 'same-origin' }).then(function(r){
+    return r.ok ? r.json() : null;
+  }).then(function(me){
+    if (!me || !me.email) return; // signed out: Log in stands
+    var login = document.querySelector('.nav-cta a.login-link');
+    if (login) login.hidden = true;
+    btn.hidden = false;
+    btn.addEventListener('click', function(){
+      var note = document.getElementById('nav-sign-out-note');
+      btn.disabled = true;
+      if (note) { note.hidden = true; note.textContent = ''; }
+      fetch('/auth/logout', { method: 'POST', credentials: 'same-origin' }).then(function(r){
+        if (!r.ok) throw new Error('sign-out failed');
+        window.location.replace('/');
+      }).catch(function(){
+        btn.disabled = false;
+        if (note) { note.textContent = 'Could not sign out. Try again.'; note.hidden = false; }
+      });
+    });
+  }).catch(function(){});
+})();
 </script>
 </body></html>

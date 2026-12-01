@@ -593,6 +593,8 @@ body[data-view="settings"] .settingsview { display: block; }
 .settings-control:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .settings-control--time { flex: 0 1 128px; }
 .settings-saved { margin: var(--space-3) 0 0; min-height: 16px; font: var(--text-caption); color: var(--green-text); }
+.account-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); padding: var(--space-3) 0; }
+.signout-note { margin: var(--space-3) 0 0; min-height: 16px; font: var(--text-caption); color: var(--danger); }
 .billing-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); padding: var(--space-3) 0; }
 .queue-empty {
   margin: 0; padding: var(--space-5); text-align: center;
@@ -2102,6 +2104,15 @@ Sample Co</div>
           <div class="settings-row" id="billing-state-row" hidden><span class="settings-row__label" id="billing-state-label">Trial ends</span><span class="settings-row__value" id="billing-state-value"></span></div>
           <div class="billing-actions" id="billing-actions"></div>
           <p class="settings-saved" id="billing-saved" role="status"></p>
+        </section>
+
+        <section class="settings-section" aria-label="Account" id="account-section" hidden>
+          <h2 class="settings-h2">Account</h2>
+          <div class="settings-row"><span class="settings-row__label">Signed in as</span><span class="settings-row__value" id="account-email"></span></div>
+          <div class="account-actions">
+            <button class="mwp-btn mwp-btn--secondary" type="button" id="sign-out">Sign out</button>
+          </div>
+          <p class="signout-note" id="sign-out-note" role="alert"></p>
         </section>
 
         <div class="settings-foot">
@@ -5651,6 +5662,40 @@ Sample Co</div>
         if (state.wizard_complete) return; // a finished owner: home as usual
         showOwnerState(me);
         window.location.replace(WIZARD_URL);
+      });
+    }).catch(function(){});
+  })();
+</script>
+<script>
+  // WP43: the sign-out control. It lives in the settings view's
+  // Account section, which ships hidden and is only revealed once
+  // /api/me confirms a real session — the logged-out preview never
+  // shows it. Activating it POSTs /auth/logout (the web backend
+  // clears the session cookie) and only on success leaves for the
+  // landing page, signed out. A failed POST says so plainly and
+  // keeps the session: the page never pretends a sign-out happened.
+  (function(){
+    var section = document.getElementById('account-section');
+    var button = document.getElementById('sign-out');
+    if (!section || !button) return;
+    fetch('/api/me', { credentials: 'same-origin' }).then(function(r){
+      return r.ok ? r.json() : null;
+    }).then(function(me){
+      if (!me || !me.email) return; // signed out: no control
+      var email = document.getElementById('account-email');
+      if (email) email.textContent = me.email;
+      section.hidden = false;
+      button.addEventListener('click', function(){
+        var note = document.getElementById('sign-out-note');
+        button.disabled = true;
+        if (note) note.textContent = '';
+        fetch('/auth/logout', { method: 'POST', credentials: 'same-origin' }).then(function(r){
+          if (!r.ok) throw new Error('sign-out failed');
+          window.location.replace('/');
+        }).catch(function(){
+          button.disabled = false;
+          if (note) note.textContent = 'Could not sign out. Try again.';
+        });
       });
     }).catch(function(){});
   })();

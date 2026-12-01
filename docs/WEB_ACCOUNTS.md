@@ -484,6 +484,18 @@ stateless-cookie trade-off. If `MWP_SESSION_SECRET` is unset, an
 ephemeral key is generated at boot: sign-in works, but every restart
 signs everyone out. Production must set it.
 
+### Signing out (WP43)
+
+The Sign out control lives in the app's Settings view, in an Account
+section (after Plan) that shows the signed-in email. The section
+ships hidden and the app reveals it only once `/api/me` confirms a
+session, so the logged-out preview never shows it. Activating it
+POSTs `/auth/logout`; only on success does the browser leave for the
+landing page (`/`), signed out — a failed POST shows "Could not sign
+out. Try again." and keeps the session. The landing page's header
+carries the same control: signed in, its Log in link gives way to
+Sign out, with the same POST and the same failure line.
+
 ## Environment the web service needs
 
 | Variable | Required | Meaning |
