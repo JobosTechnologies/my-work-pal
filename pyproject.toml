@@ -29,3 +29,8 @@ select = ["E4", "E7", "E9", "F"]
 # shared/scripts/ is importable before it imports from it. Moving those imports
 # to the top of the file would break the plugin's flat-script layout.
 ignore = ["E402"]
+
+[tool.ruff.lint.per-file-ignores]
+# google_api.py was ported whole from the original engine's Google
+# Workspace script; its compact one-line statements are style only (WP54).
+"shared/scripts/google_api.py" = ["E702", "E741"]

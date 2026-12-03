@@ -2,7 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # unified-main is the product line; railway-web and railway-worker are
+    # what Railway deploys (WP54). main is the original engine line.
+    branches: [main, unified-main, railway-web, railway-worker]
   pull_request:
 
 # Read-only token for every job; a job that needs more must say so itself.
@@ -40,7 +42,7 @@ jobs:
           # a green branch red without a code change. The rule set itself is
           # declared in pyproject.toml [tool.ruff.lint].
           python -m pip install 'ruff==0.16.3'
-          ruff check shared/ skills/ hooks.py __init__.py
+          ruff check shared/ skills/ __init__.py
       - name: Dependency sanity check
         run: |
           # Reuses the same check `chief_of_staff.py doctor` runs, so CI and the

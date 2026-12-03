@@ -21,7 +21,6 @@ import ipaddress
 import py_compile
 import shutil
 import socket
-import subprocess
 import sys
 import urllib.request
 import urllib.error
