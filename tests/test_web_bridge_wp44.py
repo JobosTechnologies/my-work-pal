@@ -27,6 +27,7 @@ if str(ROOT) not in sys.path:
 
 import serve_web  # noqa: E402
 import web_auth  # noqa: E402
+from _worker_pin import pin_pilot  # noqa: E402
 from web_auth import AuthService, WebAuthConfig, WorkerApiUnreachable  # noqa: E402
 
 GOOGLE_PROFILE = {"sub": "google-sub-1", "email": "ada@example.com", "name": "Ada Lovelace"}
@@ -160,7 +161,9 @@ class RunningServer:
             "GET", f"/auth/{provider}/callback?code=code-1&state={state}"
         )
         assert status == 302
-        return headers["Set-Cookie"].split(";", 1)[0]
+        cookie = headers["Set-Cookie"].split(";", 1)[0]
+        pin_pilot(self.service)  # WP50: the first business plays the pilot
+        return cookie
 
     def put_wizard(self, cookie: str, payload) -> tuple[int, dict]:
         raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
@@ -267,7 +270,7 @@ def test_worker_mapping_resolves_by_business_id_first(tmp_path):
         running.config = make_config(
             tmp_path,
             pilot_business_id=business["business_id"],
-            pilot_business_name="Not The Business Name",
+            pilot_business_name="Not The Business Name",  # ignored since WP50
         )
         running.service = AuthService(
             running.config,
@@ -303,9 +306,9 @@ def test_approve_forwards_the_pin_to_the_worker(tmp_path):
     try:
         cookie = running.login()
         business = running.business()
-        # Name-pin the pilot mapping to this business.
+        # Pin the pilot mapping to this business by its id (WP50).
         running.config = make_config(
-            tmp_path, pilot_business_name=business["business_name"]
+            tmp_path, pilot_business_id=business["business_id"]
         )
         running.service = AuthService(
             running.config,

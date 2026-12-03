@@ -3,8 +3,8 @@
 Runs against the real HTTP server (serve_web) with WP28's faked
 provider seams and a faked worker-API seam. Proven here: the queue
 routes refuse anonymous callers; an unmapped owner gets the honest
-``wired: false`` state; the pilot mapping matches by business name,
-or by being the store's only business when no name is configured;
+``wired: false`` state; the pilot mapping matches only by the immutable
+business id (WP50: never by name, never by being the only business);
 a mapped owner's queue and scan pass through from the worker
 untouched; approve/reject forward the worker's verdicts (including
 the 409 gate reasons); and a silent worker becomes a 502 with
@@ -27,6 +27,7 @@ if str(ROOT) not in sys.path:
 
 import serve_web  # noqa: E402
 import web_auth  # noqa: E402
+from _worker_pin import pin_pilot  # noqa: E402
 from web_auth import AuthService, WebAuthConfig, WorkerApiUnreachable  # noqa: E402
 
 GOOGLE_PROFILE = {"sub": "google-sub-1", "email": "ada@example.com", "name": "Ada Lovelace"}
@@ -166,7 +167,9 @@ class RunningServer:
             "GET", f"/auth/{provider}/callback?code=code-1&state={state}"
         )
         assert status == 302
-        return headers["Set-Cookie"].split(";", 1)[0]
+        cookie = headers["Set-Cookie"].split(";", 1)[0]
+        pin_pilot(self.service)  # WP50: the first business plays the pilot
+        return cookie
 
     def get_json(self, path: str, cookie: str) -> tuple[int, dict]:
         status, _, body = self.request("GET", path, cookie=cookie)
@@ -222,8 +225,16 @@ def test_unconfigured_worker_means_not_wired(tmp_path):
         running.stop()
 
 
-def test_pilot_name_must_match_when_configured(tmp_path):
-    running = RunningServer(tmp_path, pilot_business_name="Some Other Business")
+def test_name_variable_never_maps_an_owner(tmp_path):
+    """WP50: MWP_PILOT_BUSINESS_NAME is ignored, even when it matches.
+
+    Before WP50 a matching name wired the owner, so any account could
+    claim the pilot by renaming its business.
+    """
+    running = RunningServer(
+        tmp_path, pilot_business_name="Ada Lovelace's business"
+    )
+    running.service.no_autopin = True  # no MWP_PILOT_BUSINESS_ID set
     try:
         cookie = running.login("google")  # business: "Ada Lovelace's business"
         status, payload = running.get_json("/api/queue", cookie)
@@ -234,28 +245,106 @@ def test_pilot_name_must_match_when_configured(tmp_path):
         running.stop()
 
 
-def test_pilot_name_match_wires_the_queue(tmp_path):
-    running = RunningServer(
-        tmp_path, pilot_business_name="Ada Lovelace's business"
-    )
+def test_a_lone_business_is_not_wired_without_an_id(tmp_path):
+    """WP50: being the store's only business no longer maps anyone.
+
+    Before WP50 the lone business was wired, and the moment a second
+    owner signed up the pilot silently lost its worker.
+    """
+    running = RunningServer(tmp_path)
+    running.service.no_autopin = True
     try:
         cookie = running.login("google")
         status, payload = running.get_json("/api/queue", cookie)
-        assert status == 200
-        assert payload["wired"] is True
+        assert payload["wired"] is False
+        assert running.worker.calls == []
     finally:
         running.stop()
 
 
-def test_nameless_mapping_serves_only_a_lone_business(server):
+def test_no_business_id_means_nobody_is_wired(tmp_path):
+    """WP50: base URL + token without an id fail closed, loudly."""
+    config = make_config(tmp_path)
+    assert config.worker_mappings() == []
+    assert any("MWP_PILOT_BUSINESS_ID" in line for line in config.mapping_warnings())
+    named = make_config(tmp_path, pilot_business_name="Anything")
+    assert any("MWP_PILOT_BUSINESS_NAME" in line for line in named.mapping_warnings())
+    pinned = make_config(tmp_path, pilot_business_id="biz-1")
+    assert pinned.mapping_warnings() == []
+
+
+def test_rename_attack_on_a_name_pinned_deployment(tmp_path):
+    """WP50: the live pilot's exact shape before WP50 — name pin only.
+
+    A stranger renames its business to the pilot's name. Before WP50
+    that wired the stranger to the pilot's worker (queue, PIN, sends).
+    """
+    running = RunningServer(
+        tmp_path, pilot_business_name="Ada Lovelace's business"
+    )
+    running.service.no_autopin = True  # MWP_PILOT_BUSINESS_ID never set
+    try:
+        running.login("google")  # the pilot: "Ada Lovelace's business"
+        stranger = running.login("microsoft")
+        status, _, _ = running.request(
+            "PUT",
+            "/api/wizard",
+            cookie=stranger,
+            body=json.dumps({"business_name": "Ada Lovelace's business"}).encode(),
+        )
+        assert status == 200
+        status, payload = running.get_json("/api/queue", stranger)
+        assert payload["wired"] is False
+        assert running.worker.calls == []
+    finally:
+        running.stop()
+
+
+def test_an_id_matching_no_record_is_warned_at_boot(tmp_path):
+    running = RunningServer(tmp_path, pilot_business_id="biz_typo")
+    try:
+        running.login("google")
+        lines = running.service.mapping_warnings()
+        assert any("matches no business record" in line for line in lines)
+        assert all("biz_typo" not in line for line in lines)  # never the value
+    finally:
+        running.stop()
+
+
+def test_renaming_to_the_pilots_name_does_not_take_over_the_pilot(server):
+    """WP50: a name-alike account never inherits the pilot's worker."""
+    pilot = server.login("google")  # first business: pinned as the pilot
+    status, payload = server.get_json("/api/queue", pilot)
+    assert payload["wired"] is True
+    pilot_owner = server.service.store.get_owner("google", "google-sub-1")
+    pilot_name = server.service.store.get_business(pilot_owner["id"])["business_name"]
+    stranger = server.login("microsoft")
+    status, _, _ = server.request(
+        "PUT",
+        "/api/wizard",
+        cookie=stranger,
+        body=json.dumps({"business_name": pilot_name}).encode(),
+    )
+    assert status == 200
+    status, payload = server.get_json("/api/queue", stranger)
+    assert payload["wired"] is False
+    calls_before = len(server.worker.calls)
+    status, payload = server.post_json("/api/queue/act-1/approve", stranger, {
+        "readback_confirmed": True,
+    })
+    assert len(server.worker.calls) == calls_before  # nothing reached the worker
+
+
+def test_a_second_signup_does_not_unmap_the_pilot(server):
+    """WP50: the old lone-business fallback cut the pilot off here."""
     first = server.login("google")
     status, payload = server.get_json("/api/queue", first)
-    assert payload["wired"] is True  # the store's only business
+    assert payload["wired"] is True
     second = server.login("microsoft")
     status, payload = server.get_json("/api/queue", second)
-    assert payload["wired"] is False  # two businesses: no silent sharing
+    assert payload["wired"] is False  # a stranger never shares the pilot's data
     status, payload = server.get_json("/api/queue", first)
-    assert payload["wired"] is False
+    assert payload["wired"] is True  # and the pilot keeps its worker
 
 
 # ---------------------------------------------------------------------------

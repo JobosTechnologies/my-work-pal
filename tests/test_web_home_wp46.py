@@ -38,6 +38,7 @@ if str(ROOT) not in sys.path:
 
 import serve_web  # noqa: E402
 import web_auth  # noqa: E402
+from _worker_pin import pin_pilot  # noqa: E402
 from web_auth import AuthService, WebAuthConfig, WorkerApiUnreachable  # noqa: E402
 
 GOOGLE_PROFILE = {"sub": "google-sub-1", "email": "ada@example.com", "name": "Ada Lovelace"}
@@ -183,7 +184,9 @@ class RunningServer:
             "GET", f"/auth/{provider}/callback?code=code-1&state={state}"
         )
         assert status == 302
-        return headers["Set-Cookie"].split(";", 1)[0]
+        cookie = headers["Set-Cookie"].split(";", 1)[0]
+        pin_pilot(self.service)  # WP50: the first business plays the pilot
+        return cookie
 
     def get_json(self, path: str, cookie: str | None = None) -> tuple[int, dict]:
         status, _, body = self.request("GET", path, cookie)

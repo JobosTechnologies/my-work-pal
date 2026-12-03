@@ -162,23 +162,23 @@ class Provider:
 
 @dataclass(frozen=True)
 class WorkerApiMapping:
-    """One business's road to a worker workspace API (WP30).
+    """One road to a worker workspace API (WP30).
 
-    ``business_name`` names the business record this mapping serves;
-    None means "the only business" — the mapping applies when the
-    store holds exactly one business, which is the pilot deployment's
-    shape. The mapping list is built from the environment today (one
-    entry); a per-business map replaces that construction later
-    without changing the matching rule.
+    WP50: a per-business mapping serves exactly the business whose
+    immutable record id equals ``business_id`` — never a business
+    matched by name, and never "whichever business is alone in the
+    store". Business names are owner-editable (the wizard sets
+    them), so matching on a name let any signed-in account claim a
+    mapped business by renaming its own; and the lone-business
+    fallback silently unmapped the pilot the moment a second owner
+    signed up.
 
-    WP44 adds ``business_id``: when set, the mapping serves the
-    business whose immutable record id matches — checked before the
-    name, so a renamed business keeps its worker and a name-alike
-    account never inherits one. The provisioning registry entry the
-    worker writes carries this same id.
+    ``business_id`` is None only for the deployment road
+    (``WebAuthConfig.deployment_mapping``), which provisioning and
+    the token relay use: there the worker identifies the business by
+    the id carried inside the request, so no per-owner match applies.
     """
 
-    business_name: str | None
     base_url: str
     token: str
     business_id: str | None = None
@@ -199,9 +199,11 @@ class WebAuthConfig:
     # WP30: the pilot's worker workspace API (see WorkerApiMapping).
     worker_api_base: str = ""
     worker_api_token: str = ""
+    # WP50: read only so a deployment that still sets
+    # MWP_PILOT_BUSINESS_NAME is told it is ignored. It never maps.
     pilot_business_name: str = ""
-    # WP44: the pilot business's immutable id, when the deployment
-    # pins the mapping by id as well as (or instead of) by name.
+    # WP44/WP50: the pilot business's immutable record id. The only
+    # way an owner is mapped to the worker; unset means nobody is.
     pilot_business_id: str = ""
     # WP44: the shared key for the one-off token relay
     # (POST /api/admin/import-google-token). Empty means the relay
@@ -245,22 +247,58 @@ class WebAuthConfig:
         )
 
     def worker_mappings(self) -> list[WorkerApiMapping]:
-        """The configured business → worker-API mappings (WP30).
+        """The configured business → worker-API mappings (WP30, WP50).
 
-        Today the environment describes at most one: the pilot's.
-        No base URL or no token means no mapping at all — the queue
-        routes then answer ``wired: false`` for every owner.
+        Today the environment describes at most one: the pilot's,
+        keyed by MWP_PILOT_BUSINESS_ID. No base URL, no token, or no
+        business id means no mapping at all — the queue routes then
+        answer ``wired: false`` for every owner (fail closed).
         """
         if not self.worker_api_base or not self.worker_api_token:
             return []
+        if not self.pilot_business_id:
+            return []
         return [
             WorkerApiMapping(
-                business_name=self.pilot_business_name or None,
                 base_url=self.worker_api_base,
                 token=self.worker_api_token,
-                business_id=self.pilot_business_id or None,
+                business_id=self.pilot_business_id,
             )
         ]
+
+    def deployment_mapping(self) -> WorkerApiMapping | None:
+        """The deployment's worker road, independent of any owner.
+
+        Provisioning and the token relay need the worker whichever
+        business asks; the worker decides by the id inside the record.
+        """
+        if not self.worker_api_base or not self.worker_api_token:
+            return None
+        return WorkerApiMapping(
+            base_url=self.worker_api_base, token=self.worker_api_token
+        )
+
+    def mapping_warnings(self) -> list[str]:
+        """Operator-facing lines about the mapping, for the startup log.
+
+        Names variables only, never values, so the lines are safe to
+        print in deploy logs.
+        """
+        warnings_: list[str] = []
+        if self.pilot_business_name:
+            warnings_.append(
+                "MWP_PILOT_BUSINESS_NAME is set but ignored since WP50: owners "
+                "are mapped to the worker only by MWP_PILOT_BUSINESS_ID. "
+                "Remove it."
+            )
+        if self.worker_api_base and self.worker_api_token and not self.pilot_business_id:
+            warnings_.append(
+                "MWP_WORKER_API_BASE and MWP_WORKER_API_TOKEN are set but "
+                "MWP_PILOT_BUSINESS_ID is not: no owner is mapped to the worker, "
+                "so every app shows wired: false. Set MWP_PILOT_BUSINESS_ID to "
+                "the pilot business record's id."
+            )
+        return warnings_
 
     def provider(self, name: str) -> Provider:
         if name == "google":
@@ -1137,36 +1175,52 @@ class AuthService:
     def _worker_for(self, business: dict) -> WorkerApiClient | None:
         """The worker client for this business, or None when unmapped.
 
-        WP44: a mapping carrying a business id serves the business
-        whose record id matches — identity first, before any name
-        comparison. A mapping with a name serves only that business;
-        a nameless mapping serves the store's only business (the
-        pilot shape).
+        WP50: identity only. A mapping serves the business whose
+        immutable record id equals the mapping's id; names and store
+        size never map anyone.
         """
+        business_id = business.get("business_id")
+        if not business_id:
+            return None
         for mapping in self.config.worker_mappings():
-            if mapping.business_id is not None:
-                if business.get("business_id") == mapping.business_id:
-                    return WorkerApiClient(mapping, http_json=self._worker_http)
-                continue
-            if mapping.business_name is not None:
-                if business.get("business_name") == mapping.business_name:
-                    return WorkerApiClient(mapping, http_json=self._worker_http)
-            elif self.store.count_businesses() == 1:
+            if mapping.business_id and business_id == mapping.business_id:
                 return WorkerApiClient(mapping, http_json=self._worker_http)
         return None
+
+    def mapping_warnings(self) -> list[str]:
+        """Boot-time mapping warnings, config plus the store (WP50).
+
+        Adds the case config alone cannot see: an id that is set but
+        matches no business record (a typo, or a truncated paste),
+        which would otherwise leave every app at ``wired: false`` with
+        a clean boot log. Never prints the id's value.
+        """
+        lines = list(self.config.mapping_warnings())
+        wanted = {m.business_id for m in self.config.worker_mappings() if m.business_id}
+        if wanted:
+            with self.store._connect() as conn:
+                rows = conn.execute("SELECT record FROM businesses").fetchall()
+            known = {json.loads(r["record"]).get("business_id") for r in rows}
+            if not wanted & known:
+                lines.append(
+                    "MWP_PILOT_BUSINESS_ID is set but matches no business record in "
+                    "the accounts store: no owner is wired. Check the value against "
+                    "the pilot business record's id."
+                )
+        return lines
 
     def _deployment_worker(self) -> WorkerApiClient | None:
         """The deployment's worker client, whichever business asks.
 
         Provisioning and the token relay are deployment-level roads:
         the worker decides which business a record belongs to (by
-        the id inside it), so these calls use the first configured
-        mapping without the per-business match.
+        the id inside it), so these calls need only the base URL and
+        token, not the per-business mapping.
         """
-        mappings = self.config.worker_mappings()
-        if not mappings:
+        mapping = self.config.deployment_mapping()
+        if mapping is None:
             return None
-        return WorkerApiClient(mappings[0], http_json=self._worker_http)
+        return WorkerApiClient(mapping, http_json=self._worker_http)
 
     @staticmethod
     def _not_wired_queue() -> dict:
