@@ -33,6 +33,7 @@ what a call approves and records is still there on the next call.
 from __future__ import annotations
 
 import json
+import logging
 import sys
 from contextlib import ExitStack
 from dataclasses import dataclass, field
@@ -352,6 +353,11 @@ class VoiceBridge:
         per-source briefing render, so a brief always reaches the call.
         """
         if self._real:
+            from . import owner_brief
+
+            if owner_brief.enabled():
+                brief = self._owner_brief()
+                return owner_brief.text(brief) if brief else owner_brief.UNAVAILABLE
             try:
                 import chief_of_staff
 
@@ -371,6 +377,48 @@ class VoiceBridge:
         import demo_flow
 
         return demo_flow._briefing(self._cfg_path)
+
+    def morning_brief_for_model(self) -> str:
+        """The brief for the free-mode call model (WP57a).
+
+        The full sentences without the greeting: the model greets the
+        owner itself and must also say what waits for their yes and
+        the one thing, which the scripted call adds on its own.
+        Anything else (sample mode, the switch off) is morning_brief.
+        """
+        if self._real:
+            from . import owner_brief
+
+            if owner_brief.enabled():
+                brief = self._owner_brief()
+                return owner_brief.model_text(brief) if brief else owner_brief.UNAVAILABLE
+        return self.morning_brief()
+
+    def _owner_brief(self) -> dict[str, Any] | None:
+        """Build and store the owner brief; None when it cannot be built.
+
+        A failure says one plain sentence on the call: the engine
+        report carries paths and raw provider errors, so it is never
+        the fallback for the owner. Logged by type only.
+        """
+        from . import owner_brief
+
+        try:
+            brief = owner_brief.build_for_workspace(
+                self._config, self._cfg_path, self._root
+            )
+        except Exception as exc:
+            logging.getLogger("mwp_voice.owner_brief").warning(
+                "owner brief: build failed (%s)", type(exc).__name__
+            )
+            return None
+        try:
+            owner_brief.write_today(self._root, brief)
+        except Exception as exc:
+            logging.getLogger("mwp_voice.owner_brief").warning(
+                "owner brief: store failed (%s)", type(exc).__name__
+            )
+        return brief
 
     def queue_items(self) -> list[SpokenPreview]:
         """Review Queue items still waiting for the owner, oldest first."""

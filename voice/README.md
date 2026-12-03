@@ -1306,6 +1306,30 @@ round trip and rejection over HTTP, the web routes' gating,
 validation, forwarding, unmapped and unreachable answers, and
 the app document's Everyday jobs section.
 
+## The owner brief (WP57a)
+
+The morning call speaks the owner's brief in plain sentences, built by
+`mwp_voice/owner_brief.py` from one `daily_briefing.collect` at call
+time plus the workspace's own records: today's meetings (in the
+owner's timezone; a reply owed to someone you meet today rides that
+meeting's line), emails that need a reply (people, not newsletters), money owed both ways, quiet leads, deadlines, tasks
+due today and the one thing. Fixed templates only; nothing invented;
+already-answered, automated and the owner's own mail are left out;
+email bodies are never read. About 110 words spoken; the rest is "in
+your app". The scripted call offers waiting approvals itself right
+after, so its brief does not repeat them; the free-mode call (the
+default) gives the model the full brief without the greeting, waiting
+count and one thing included (`morning_brief_for_model`). The full brief is stored in the
+workspace as `brief_today.json` for the app (WP57b). If the brief
+cannot be built, the call says one plain sentence; it never falls back
+to the engine report (which carries paths and raw errors).
+
+| Worker variable | Required | Meaning |
+|---|---|---|
+| `MWP_OWNER_BRIEF` | no | `off` switches the call back to the engine report without a redeploy. Default on. |
+| `MWP_TIMEZONE` | no | The owner's timezone (also the scheduler's). Should match `delivery.timezone` in company.yaml. |
+| `MWP_OWNER_NAME` | no | First word is used in "Good morning, Sam." |
+
 ## Connection alerts (WP53) and support alerts (WP58)
 
 When the daily run cannot read the owner's email or calendar, the brief

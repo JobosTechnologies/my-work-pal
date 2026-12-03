@@ -258,8 +258,8 @@ def test_free_instructions_carry_the_script_for_a_morning_call():
     )
     assert "The morning call" in prompt
     assert "Good morning, Demo Owner. How are you doing?" in prompt
-    assert "overnight news first" in prompt
-    assert "then today's calendar" in prompt
+    assert "problems first, then today's meetings" in prompt
+    assert "do not greet again" in prompt
     assert "Want me to read it?" in prompt
     assert "unnamed" in prompt
 

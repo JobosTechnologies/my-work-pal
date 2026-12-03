@@ -546,12 +546,16 @@ def test_morning_instructions_follow_the_template_order():
         owner_name="Demo Owner",
         morning_call=True,
     )
+    # WP57a: the tool returns the owner brief already in order; the
+    # prompt names that order so the model keeps it.
     order = [
-        prompt.index("overnight news first"),
-        prompt.index("then today's calendar"),
-        prompt.index("waiting for the owner's yes"),
-        prompt.index("the pipeline line"),
-        prompt.index("the money line"),
-        prompt.index("the one thing"),
+        prompt.index("problems first"),
+        prompt.index("today's meetings"),
+        prompt.index("replies owed"),
+        prompt.index("owed, money,"),
+        prompt.index("quiet leads"),
+        prompt.index(", deadlines, how many"),
+        prompt.index("wait for the owner's yes"),
+        prompt.index("one thing. Keep"),
     ]
     assert order == sorted(order)
