@@ -139,6 +139,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import sys
 import threading
@@ -341,24 +342,81 @@ def _run_had_warnings(engine: SimpleNamespace) -> bool:
 
 
 def _record_connection_health(
-    core: SimpleNamespace | None, root: Path, payload: Any, now: datetime
+    core: SimpleNamespace | None,
+    root: Path,
+    payload: Any,
+    now: datetime,
+    config: Any = None,
 ) -> bool:
     """True when a mail or calendar read failed; records it for the app.
 
     The outcome is judged from the payload itself, so a failed write
-    never hides a failed read. The write is contained and logged.
+    never hides a failed read. WP58: a connection that newly needs
+    reconnecting is reported to support once (when alerts are
+    configured); the record remembers it until the connection reads
+    again. Every step is contained and logged.
     """
     if core is None or not hasattr(core, "connection_problems"):
         return False
     try:
-        failed = bool(core.connection_problems(payload))
+        problems = dict(core.connection_problems(payload) or {})
     except Exception:
-        failed = False
+        problems = {}
+    stamp_of = getattr(core, "connection_health_stamp", None)
+    before = _contained_stamp(stamp_of, root)
+    alerted: list[str] = []
+    reader = getattr(core, "recorded_support_alerts", None)
+    if reader is not None:
+        try:
+            alerted = list(reader(root))
+        except Exception:
+            alerted = []
+    reconnect = [k for k in ("email", "calendar") if problems.get(k) == "reconnect"]
+    alerted = [k for k in alerted if k in reconnect]
+    new = [k for k in reconnect if k not in alerted]
+    alert = getattr(core, "send_reconnect_alert", None)
+    if new and alert is not None:
+        try:
+            if alert(
+                business=_business_name(config),
+                workspace=root.name,
+                broken=new,
+                checked_at=now.isoformat(),
+            ):
+                alerted.extend(new)
+        except Exception:
+            logger.exception("daily loop: support alert failed")
+    if stamp_of is not None and _contained_stamp(stamp_of, root) != before:
+        # The record changed while this run was reading or sending —
+        # a token import renewed the connection. That record is newer
+        # than this run's view; keep it.
+        logger.info("daily loop: connection record changed mid-run; kept")
+        return bool(problems)
     try:
-        core.write_connection_health(root, payload, now=now)
+        core.write_connection_health(
+            root, payload, now=now, support_alerted=alerted
+        )
     except Exception:
         logger.exception("daily loop: connection health write failed")
-    return failed
+    return bool(problems)
+
+
+def _contained_stamp(stamp_of: Any, root: Path) -> Any:
+    if stamp_of is None:
+        return None
+    try:
+        return stamp_of(root)
+    except Exception:
+        return None
+
+
+def _business_name(config: Any) -> str:
+    """The business's name for support's eyes: config, then env."""
+    company = config.get("company") if isinstance(config, Mapping) else None
+    name = company.get("name") if isinstance(company, Mapping) else None
+    if isinstance(name, str) and name.strip():
+        return name.strip()
+    return (os.environ.get("MWP_BUSINESS_NAME") or "").strip() or "unnamed business"
 
 
 # An intake takes the workspace root and the loaded config and returns
@@ -379,13 +437,16 @@ def _production_intake(root: Path, config: Any) -> Mapping[str, Any]:
 # step scores. Tests inject fakes; production composes the real
 # module.
 def _load_core() -> SimpleNamespace:
-    from . import core_five
+    from . import core_five, support_alert
 
     return SimpleNamespace(
         collect_deadlines_detail=core_five.collect_deadlines_detail,
         collect_queue_candidates=core_five.collect_queue_candidates,
         connection_problems=core_five.connection_problems,
         write_connection_health=core_five.write_connection_health,
+        recorded_support_alerts=core_five.recorded_support_alerts,
+        connection_health_stamp=core_five.connection_health_stamp,
+        send_reconnect_alert=support_alert.send_reconnect_alert,
     )
 
 
@@ -602,7 +663,7 @@ def run_daily_once(
             outcome = "degraded"
         # WP53: a mail or calendar read that failed makes the run
         # degraded, and its status is recorded for the app.
-        if _record_connection_health(core, root, payload, now):
+        if _record_connection_health(core, root, payload, now, config):
             outcome = "degraded"
     except Exception as exc:
         outcome = "failed"

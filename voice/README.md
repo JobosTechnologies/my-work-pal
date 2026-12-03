@@ -1306,6 +1306,31 @@ round trip and rejection over HTTP, the web routes' gating,
 validation, forwarding, unmapped and unreachable answers, and
 the app document's Everyday jobs section.
 
+## Connection alerts (WP53) and support alerts (WP58)
+
+When the daily run cannot read the owner's email or calendar, the brief
+and the call say so ("I couldn't read your email today…") instead of
+reporting "0 mail". An expired, revoked or under-scoped token is
+**reconnect**; a timeout or outage is **retry** ("I'll try again
+tomorrow"). The run is marked degraded and the statuses (never the
+provider's error text) land in `connection_health.json` in the
+workspace; `/internal/scan` → `/api/scan` carries them as
+`connections`, and the app shows a row on the home card. A successful
+Google token import (`/internal/google-token`) clears the record.
+
+WP58: the first time a connection needs reconnecting, the worker emails
+support through Resend, once per break, and the owner hears "Our
+support team has been told and will reconnect it within one business
+day." The mail carries the business name, workspace folder, which
+connection and when — nothing from the owner's mail, no error text.
+It is WorkPal's own operational mail, not mail on the owner's behalf.
+
+| Worker variable | Required | Meaning |
+|---|---|---|
+| `RESEND_API_KEY` | no (secret) | Turns support alerts on. Unset: no alert; the owner is asked to email support instead. |
+| `MWP_ALERT_FROM` | no | Sender, default `WorkPal <notifications@jobos.us>`. Its domain must be verified in Resend (SPF/DKIM DNS records on jobos.us). |
+| `MWP_SUPPORT_EMAIL` | no | Recipient, default `support@jobos.us`. |
+
 ## Run the proof
 
 From the repo root, with the foundation venv:

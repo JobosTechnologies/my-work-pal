@@ -284,9 +284,9 @@ def test_alert_line_says_who_fixes_it_without_reading_an_address():
 
 def test_clear_connection_health(tmp_path):
     core_five.write_connection_health(tmp_path, _payload("unavailable"), now=NOW)
-    core_five.clear_connection_health(tmp_path)
-    assert core_five.read_connection_health(tmp_path) is None
-    core_five.clear_connection_health(tmp_path)  # already gone: no error
+    core_five.clear_connection_health(tmp_path, now=NOW)
+    assert core_five.read_connection_health(tmp_path)["problems"] == {}
+    core_five.clear_connection_health(tmp_path)  # again: no error
 
 
 def test_enrich_payload_puts_the_alert_first_in_health(tmp_path):
@@ -325,6 +325,7 @@ def test_health_file_holds_statuses_only(tmp_path):
     assert core_five.read_connection_health(tmp_path) == {
         "checked_at": NOW.isoformat(),
         "problems": {"email": "reconnect"},
+        "support_alerted": [],
     }
     lines = core_five.build_section_lines({}, tmp_path, now=NOW)
     assert "I couldn't read your email" in lines["health"]
