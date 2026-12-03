@@ -1280,6 +1280,7 @@ class AuthService:
             "reachable": True,
             "scan": payload.get("scan"),
             "brief": payload.get("brief"),
+            "connections": payload.get("connections"),
         }
 
     def approve_for(

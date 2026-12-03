@@ -395,3 +395,43 @@ def test_background_start_serves_the_queue(bridge, monkeypatch):
     status, payload = call(free_port, "GET", "/internal/queue")
     assert status == 200
     assert payload["counts"]["waiting"] == 1
+
+
+def test_scan_carries_connection_health_statuses_only(api, bridge):
+    # WP53: no daily run has read yet -> null; after one -> statuses.
+    status, payload = call(api, "GET", "/internal/scan")
+    assert status == 200 and payload["connections"] is None
+    (bridge.root / "connection_health.json").write_text(
+        json.dumps({"checked_at": "2026-12-03T08:00:00+00:00",
+                    "problems": {"email": "reconnect"}})
+    )
+    status, payload = call(api, "GET", "/internal/scan")
+    assert payload["connections"] == {
+        "checked_at": "2026-12-03T08:00:00+00:00",
+        "problems": {"email": "reconnect"},
+    }
+    assert "System health: needs attention. I couldn't read your email" in (
+        payload["brief"]["health"]
+    )
+
+
+class _FakeProvisioner:
+    def __init__(self, status):
+        self.status = status
+
+    def import_google_token(self, body):
+        return self.status, {"ok": self.status == 200}
+
+
+@pytest.mark.parametrize("status,cleared", [(200, True), (400, False)])
+def test_token_import_clears_connection_health(bridge, status, cleared):
+    # WP53: support's token re-import is the reconnect; the app row
+    # clears at once. A refused import leaves the record standing.
+    health = bridge.root / "connection_health.json"
+    health.write_text(json.dumps({"problems": {"email": "reconnect"}}))
+    service = WorkspaceApiService(
+        bridge, pin_configured=False, provisioner=_FakeProvisioner(status)
+    )
+    got, _ = service.import_google_token({})
+    assert got == status
+    assert health.exists() is not cleared

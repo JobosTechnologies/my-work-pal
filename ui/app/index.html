@@ -6175,7 +6175,7 @@ Sample Co</div>
       r.appendChild(main);
       var btn = make('button', 'mwp-btn mwp-btn--secondary mwp-btn--pill mwp-btn--sm', actionLabel);
       btn.type = 'button';
-      btn.addEventListener('click', onAction);
+      if (onAction) btn.addEventListener('click', onAction);
       r.appendChild(btn);
       return r;
     }
@@ -6229,7 +6229,36 @@ Sample Co</div>
           return r.ok ? r.json() : null;
         }).catch(function(){ return null; }).then(function(scanPayload){
           var scan = scanPayload && scanPayload.scan ? scanPayload.scan : null;
-          if (emailState(settings, scan) === 'missing'){
+          // WP53: the last daily run could not read a connected
+          // account (expired or revoked access). Only "reconnect"
+          // gets a row; a passing failure retries tomorrow and is
+          // said in the brief. No self-serve reconnect yet: support
+          // renews the access, so the row is a real mailto link.
+          var conn = scanPayload && scanPayload.connections && scanPayload.connections.problems
+            ? scanPayload.connections.problems : {};
+          var reconnect = ['email', 'calendar'].filter(function(k){ return conn[k] === 'reconnect'; });
+          if (reconnect.length){
+            var what = reconnect.join(' or ');
+            var them = reconnect.length > 1 ? 'them' : 'it';
+            var r = row(
+              'Reconnect your ' + what,
+              'Your last brief couldn’t read your ' + what + '. Email support@jobos.us and we’ll reconnect ' + them + ' within one business day.',
+              'Email support',
+              null
+            );
+            var oldBtn = r.querySelector('button');
+            var link = make('a', oldBtn.className, 'Email support');
+            link.href = 'mailto:support@jobos.us?subject=' +
+              encodeURIComponent('Reconnect my ' + what + ' - WorkPal') +
+              '&body=' + encodeURIComponent('Please reconnect my ' + what + ' for WorkPal. My sign-in: ' + me.email);
+            link.setAttribute('aria-label', 'Email support to reconnect your ' + what);
+            r.replaceChild(link, oldBtn);
+            rows.unshift(r);
+            var title = card.querySelector('.mwp-card__title');
+            if (title) title.textContent = 'Needs your attention';
+            card.setAttribute('aria-label', 'Needs your attention');
+          }
+          if (!reconnect.length && emailState(settings, scan) === 'missing'){
             rows.push(row(
               'Connect your email',
               'WorkPal reads your inbox to write your brief and draft your replies. Nothing sends without your yes.',

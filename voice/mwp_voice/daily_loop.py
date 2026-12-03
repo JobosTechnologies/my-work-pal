@@ -340,6 +340,27 @@ def _run_had_warnings(engine: SimpleNamespace) -> bool:
         return False
 
 
+def _record_connection_health(
+    core: SimpleNamespace | None, root: Path, payload: Any, now: datetime
+) -> bool:
+    """True when a mail or calendar read failed; records it for the app.
+
+    The outcome is judged from the payload itself, so a failed write
+    never hides a failed read. The write is contained and logged.
+    """
+    if core is None or not hasattr(core, "connection_problems"):
+        return False
+    try:
+        failed = bool(core.connection_problems(payload))
+    except Exception:
+        failed = False
+    try:
+        core.write_connection_health(root, payload, now=now)
+    except Exception:
+        logger.exception("daily loop: connection health write failed")
+    return failed
+
+
 # An intake takes the workspace root and the loaded config and returns
 # the intake's result mapping (meeting_notes.run_intake's shape). Tests
 # inject fakes; production composes the real intake.
@@ -363,6 +384,8 @@ def _load_core() -> SimpleNamespace:
     return SimpleNamespace(
         collect_deadlines_detail=core_five.collect_deadlines_detail,
         collect_queue_candidates=core_five.collect_queue_candidates,
+        connection_problems=core_five.connection_problems,
+        write_connection_health=core_five.write_connection_health,
     )
 
 
@@ -576,6 +599,10 @@ def run_daily_once(
             config, str(config_path)
         )
         if _run_had_warnings(engine):
+            outcome = "degraded"
+        # WP53: a mail or calendar read that failed makes the run
+        # degraded, and its status is recorded for the app.
+        if _record_connection_health(core, root, payload, now):
             outcome = "degraded"
     except Exception as exc:
         outcome = "failed"

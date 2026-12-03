@@ -384,6 +384,7 @@ def collect_gmail(config: Any, project_root: Path) -> list[dict[str, Any]] | dic
     items: list[dict[str, Any]] = []
     dropped_constraints: list[str] = []
     raw_results: list[tuple[dict[str, Any], str, list[Any]]] = []
+    mail_errors: list[str] = []
     for query in queries:
         if not isinstance(query, dict):
             continue
@@ -394,6 +395,12 @@ def collect_gmail(config: Any, project_root: Path) -> list[dict[str, Any]] | dic
         if _re.search(r'\{[a-z_]+\}', q):
             continue
         result = client.mail_search(q, max_results=int(query.get("max", 10)))
+        # WP53: a failed search is not an empty one. Keep the reason;
+        # if every search failed the section reports the failure.
+        mail_error = _read_error(client, "last_mail_error")
+        if mail_error and not result:
+            mail_errors.append(mail_error)
+            continue
         # Outlook-backed providers may drop text-search terms; surface that
         # honesty so the Gmail section is not reported as a clean success.
         meta = getattr(client, "last_mail_search_meta", None) or {}
@@ -404,6 +411,10 @@ def collect_gmail(config: Any, project_root: Path) -> list[dict[str, Any]] | dic
         if not isinstance(result, list):
             result = []
         raw_results.append((query, q, result))
+
+    if mail_errors and not raw_results:
+        error = mail_errors[0]
+        return {"status": read_failure_status(error), "items": [], "error": error}
 
     # One sent-mail fetch → suppress inbound hits the operator already answered.
     lookback_days, sent_max = _reply_scan_limits(config)
@@ -438,7 +449,11 @@ def collect_gmail(config: Any, project_root: Path) -> list[dict[str, Any]] | dic
         notes.append(
             f"suppressed {total_suppressed} message(s) already replied in-thread"
         )
+    if mail_errors:
+        notes.append(f"{len(mail_errors)} search(es) failed: {mail_errors[0]}")
     if notes:
+        # A partly failed search set stays "ok" so the good items still
+        # render; the note says how many searches failed (WP53).
         status = "degraded" if dropped_constraints else "ok"
         out: dict[str, Any] = {
             "status": status,
@@ -505,12 +520,51 @@ def _messages_to_gmail_items(
     return [entry]
 
 
-def collect_calendar(config: Any, project_root: Path) -> list[dict[str, Any]]:
+# WP53: markers that mean the owner must reconnect the account (token
+# expired or revoked, scope missing, credentials rejected), as opposed
+# to a transient failure the next run may clear.
+_RECONNECT_MARKERS = (
+    "NOT_AUTHENTICATED",
+    "SCOPE_NOT_GRANTED",
+    "Graph API 401",
+    "credentials rejected",
+    "invalid_grant",
+    "invalid_client",
+    "AADSTS",
+    "Failed to acquire Microsoft Graph token",
+    "Microsoft 365 is not connected",
+)
+
+
+def read_failure_status(error: str) -> str:
+    """"unavailable" when the account needs reconnecting, else "failed"."""
+    return "unavailable" if any(m in error for m in _RECONNECT_MARKERS) else "failed"
+
+
+def _read_error(client: Any, attr: str) -> str:
+    """A provider's last read-failure text; only a real string counts."""
+    value = getattr(client, attr, None)
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _calendar_read_failure(client: Any) -> dict[str, Any] | None:
+    """The failure envelope when the last calendar read failed, else None."""
+    error = _read_error(client, "last_calendar_error")
+    if not error:
+        return None
+    return {"status": read_failure_status(error), "items": [], "error": error}
+
+
+def collect_calendar(config: Any, project_root: Path) -> list[dict[str, Any]] | dict[str, Any]:
     ensure_workspace_config(config)
     client = _get_workspace_client(config)
     start = date.today().isoformat()
     end = (date.today() + timedelta(days=2)).isoformat()
     loaded = client.calendar_list(start, end)
+    if not loaded:
+        failure = _calendar_read_failure(client)
+        if failure:
+            return failure
     return loaded if isinstance(loaded, list) else [loaded]
 
 
@@ -535,8 +589,7 @@ def collect_drive(config: Any, project_root: Path) -> list[dict[str, Any]] | dic
     if not files:
         error = str(getattr(client, "last_files_error", "") or "")
         if error:
-            status = "unavailable" if ("SCOPE_NOT_GRANTED" in error or "NOT_AUTHENTICATED" in error) else "failed"
-            return {"status": status, "items": [], "error": error}
+            return {"status": read_failure_status(error), "items": [], "error": error}
         return []
     # Providers shape file records in their own spelling (google_api:
     # modifiedTime/mimeType/webViewLink; m365: modified/mime_type/link).
@@ -589,6 +642,10 @@ def collect_meetings(config: Any, project_root: Path) -> list[dict[str, Any]] | 
     start = date.today().isoformat()
     end = (date.today() + timedelta(days=2)).isoformat()
     loaded = client.calendar_list(start, end)
+    if not loaded:
+        failure = _calendar_read_failure(client)
+        if failure:
+            return failure
     events = loaded if isinstance(loaded, list) else [loaded]
     meetings = detect_meetings(events)
 

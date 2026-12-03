@@ -307,6 +307,10 @@ class M365GraphClient(WorkspaceClient):
         self.config = config
         self._provider_name = "m365"
         self.base_url = GRAPH_BASE
+        # WP53: the last mail/calendar read failure, so the brief can say
+        # a read failed instead of reporting an empty inbox or day.
+        self.last_mail_error: str | None = None
+        self.last_calendar_error: str | None = None
 
         m365 = config.get("m365", {}) if isinstance(config, Mapping) else {}
         if not isinstance(m365, Mapping):
@@ -1039,8 +1043,10 @@ class M365GraphClient(WorkspaceClient):
                 "GET", path, params=params, max_items=max_results,
                 context="mail_search",
             )
+            self.last_mail_error = None
             return [self._normalize_message(m) for m in value if isinstance(m, Mapping)]
         except Exception as exc:  # noqa: BLE001
+            self.last_mail_error = str(exc) or "mail_search failed"
             warnings.warn(f"m365 mail_search failed: {exc}")
             return []
 
@@ -1216,8 +1222,10 @@ class M365GraphClient(WorkspaceClient):
                 "GET", f"{self._user_base()}/calendarView", params=params,
                 max_items=MAX_ITEMS, context="calendar_list",
             )
+            self.last_calendar_error = None
             return [self._normalize_event(e) for e in value if isinstance(e, Mapping)]
         except Exception as exc:  # noqa: BLE001
+            self.last_calendar_error = str(exc) or "calendar_list failed"
             warnings.warn(f"m365 calendar_list failed: {exc}")
             return []
 

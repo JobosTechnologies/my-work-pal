@@ -45,6 +45,8 @@ status lives in the docs (the wiring audit), not in the brief.
 """
 from __future__ import annotations
 
+import json
+import os
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -826,6 +828,137 @@ def _pin_lock_active(root: Path, now: datetime) -> bool:
     return account_lock_active(root / "pin_account.json", now=now.timestamp())
 
 
+# -- connection health (WP53) ---------------------------------------------------
+# A failed mail or calendar read used to come back as an empty list, so
+# an expired token read as "0 mail, nothing new". The daily briefing
+# now marks such a source "unavailable" (the account needs
+# reconnecting) or "failed" (a passing failure). These helpers turn
+# that into one owner line and a small status file the app reads. The
+# file holds statuses only, never the provider's error text.
+
+CONNECTION_HEALTH_FILE = "connection_health.json"
+_CONNECTION_SOURCES = (("gmail", "email"), ("calendar", "calendar"))
+RECONNECT = "reconnect"
+RETRY = "retry"
+
+
+def connection_problems(payload: Mapping[str, Any] | None) -> dict[str, str]:
+    """{"email"|"calendar": "reconnect"|"retry"} for each source whose
+    read failed in this payload's live briefing. Empty when all read."""
+    sections = payload.get("sections") if isinstance(payload, Mapping) else None
+    briefing = sections.get("briefing") if isinstance(sections, Mapping) else None
+    live = briefing.get("live") if isinstance(briefing, Mapping) else None
+    if not isinstance(live, Mapping) or not live.get("available"):
+        return {}
+    sources = live.get("sources")
+    if not isinstance(sources, Mapping):
+        return {}
+    out: dict[str, str] = {}
+    for name, label in _CONNECTION_SOURCES:
+        src = sources.get(name)
+        if not isinstance(src, Mapping):
+            continue
+        status = src.get("status")
+        if status == "unavailable":
+            out[label] = RECONNECT
+        elif status == "failed":
+            out[label] = RETRY
+    return out
+
+
+def connection_alert_line(problems: Mapping[str, str]) -> str | None:
+    """One owner sentence for the failed reads, or None when none failed.
+
+    The same text is spoken on the call and shown in the brief, so it
+    never reads out an address: the app's row carries the support
+    email, one tap away.
+    """
+    if not problems:
+        return None
+    reconnect = [k for k in ("email", "calendar") if problems.get(k) == RECONNECT]
+    retry = [k for k in ("email", "calendar") if problems.get(k) == RETRY]
+    parts: list[str] = []
+    if reconnect:
+        # There is no self-serve reconnect yet: support re-imports the
+        # account's access, so the line says who fixes it.
+        if len(reconnect) > 1:
+            parts.append(
+                "I couldn't read your email or calendar today, so I've left "
+                "them out. Both connections have stopped working. Open the "
+                "app and tap Email support, and we'll reconnect them within "
+                "one business day."
+            )
+        else:
+            parts.append(
+                f"I couldn't read your {reconnect[0]} today, so I've left it "
+                "out. The connection has stopped working. Open the app and "
+                "tap Email support, and we'll reconnect it within one "
+                "business day."
+            )
+    if retry:
+        what = " or ".join(retry)
+        parts.append(
+            f"I couldn't reach your {what} today, so this brief may be "
+            "missing items. I'll try again tomorrow."
+        )
+    return " ".join(parts)
+
+
+def clear_connection_health(root: str | Path) -> None:
+    """Forget the recorded problems (after support reconnects)."""
+    try:
+        (Path(root) / CONNECTION_HEALTH_FILE).unlink()
+    except FileNotFoundError:
+        pass
+
+
+def write_connection_health(
+    root: str | Path,
+    payload: Mapping[str, Any] | None,
+    *,
+    now: datetime | None = None,
+) -> dict[str, str] | None:
+    """Record this run's connection statuses for the app, atomically.
+
+    Only written when the payload carries a live briefing, so a run
+    that never tried to read leaves the last record standing.
+    """
+    sections = payload.get("sections") if isinstance(payload, Mapping) else None
+    briefing = sections.get("briefing") if isinstance(sections, Mapping) else None
+    live = briefing.get("live") if isinstance(briefing, Mapping) else None
+    if not isinstance(live, Mapping) or not live.get("available"):
+        return None
+    problems = connection_problems(payload)
+    now = now or datetime.now(timezone.utc)
+    record = {"checked_at": now.isoformat(), "problems": problems}
+    path = Path(root) / CONNECTION_HEALTH_FILE
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, path)
+    return problems
+
+
+def read_connection_health(root: str | Path) -> dict[str, Any] | None:
+    """The last recorded connection statuses, or None when unknown."""
+    try:
+        record = json.loads(
+            (Path(root) / CONNECTION_HEALTH_FILE).read_text(encoding="utf-8")
+        )
+    except Exception:
+        return None
+    if not isinstance(record, Mapping):
+        return None
+    problems = record.get("problems")
+    if not isinstance(problems, Mapping):
+        return None
+    clean = {
+        str(k): str(v)
+        for k, v in problems.items()
+        if k in ("email", "calendar") and v in (RECONNECT, RETRY)
+    }
+    return {"checked_at": record.get("checked_at"), "problems": clean}
+
+
 def build_section_lines(
     config: Any,
     root: str | Path,
@@ -893,6 +1026,18 @@ def build_section_lines(
         health = "System health: needs attention"
         health += f" ({notes[0]})" if notes else ""
         health += "."
+    if isinstance(payload, Mapping):
+        problems = _contained(lambda: connection_problems(payload), {})
+    else:
+        record = _contained(lambda: read_connection_health(root), None)
+        problems = record["problems"] if record else {}
+    alert = connection_alert_line(problems)
+    if alert:
+        # WP53: a failed mail or calendar read is a health fact.
+        # Added to the line, never replacing another health problem.
+        if health == "System health: ok.":
+            health = "System health: needs attention."
+        health = f"{health} {alert}"
     if _contained(lambda: _pin_lock_active(root, now), False):
         # WP40: an active account-wide PIN lock is a health fact the
         # owner must hear — call approvals are locked, and why.
@@ -901,6 +1046,8 @@ def build_section_lines(
             "locked after repeated failed PIN attempts; the lock "
             "clears on its own)."
         )
+        if alert:
+            health += f" {alert}"
 
     # 2 — today.
     today_line = _today_line(
@@ -955,6 +1102,7 @@ def build_section_lines(
         "notes": notes,
         "backup": backup,
         "one_thing": one_thing,
+        "connections": problems,
         "one_thing_line": (
             f"The one thing: {one_thing['label']}."
             if one_thing
@@ -978,7 +1126,12 @@ def _today_line(
             for name, label in (("gmail", "mail"), ("calendar", "calendar")):
                 src = sources.get(name)
                 if isinstance(src, Mapping):
-                    parts.append(f"{int(src.get('count') or 0)} {label}")
+                    if src.get("status") in ("unavailable", "failed"):
+                        label = "email" if name == "gmail" else label
+                        # WP53: a failed read is not zero items.
+                        parts.append(f"{label} not checked")
+                    else:
+                        parts.append(f"{int(src.get('count') or 0)} {label}")
             overdue_n = len(deadlines_detail.get("overdue") or [])
             urgent = int(live.get("urgent_count") or 0) + overdue_n
             parts.append(f"{urgent} urgent")
@@ -1073,6 +1226,20 @@ def enrich_payload(
             knowledge["maintenance_updated"] = notes_updated_on(
                 config, root, today
             )
+    except Exception:
+        pass
+
+    try:
+        # WP53: a failed mail or calendar read rides the health
+        # section the same way, so the brief and the call say it.
+        alert = connection_alert_line(connection_problems(payload))
+        health_panel = sections.get("system_health")
+        if alert and isinstance(health_panel, dict):
+            warnings = health_panel.setdefault("warnings", [])
+            if isinstance(warnings, list):
+                warnings.insert(0, alert)
+            if health_panel.get("status") == "ok":
+                health_panel["status"] = "warn"
     except Exception:
         pass
 

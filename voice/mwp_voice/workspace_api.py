@@ -26,7 +26,10 @@ Endpoints (all require ``Authorization: Bearer <token>``):
   money, notes, backup, one_thing) built live from the workspace's
   own records by ``core_five.build_section_lines`` — the same lines,
   in the same order, the morning call speaks — or null when they
-  cannot be built. The ``scan`` field's shape is unchanged.
+  cannot be built. The ``scan`` field's shape is unchanged. WP53
+  adds ``connections``: the last daily run's failed mail/calendar
+  reads as ``{"checked_at", "problems": {"email"|"calendar":
+  "reconnect"|"retry"}}``, or null before any run has read them.
 * ``POST /internal/queue/<id>/approve`` — approve one item through
   the SAME door a call uses: the bridge's :class:`ApprovalGateway`
   signs a clear yes, then the bridge executes through the
@@ -504,7 +507,22 @@ class WorkspaceApiService:
         return 200, {
             "scan": latest_daily_run(self._bridge.root),
             "brief": self._brief_lines(),
+            "connections": self._connection_health(),
         }
+
+    def _connection_health(self) -> dict[str, Any] | None:
+        """WP53: the last run's mail/calendar read statuses, or None.
+
+        Statuses only ("reconnect" / "retry" per failed source), never
+        the provider's error text. Contained like the brief lines.
+        """
+        try:
+            from . import core_five
+
+            return core_five.read_connection_health(self._bridge.root)
+        except Exception:
+            logger.exception("workspace api: connection health failed to read")
+            return None
 
     def _brief_lines(self) -> dict[str, Any] | None:
         """The WP38 section lines for the app home, or None.
@@ -922,7 +940,18 @@ class WorkspaceApiService:
         if self._provisioner is None:
             return 503, {"error": "provisioning_not_configured"}
         with self._mutation_lock:
-            return self._provisioner.import_google_token(body)
+            status, payload = self._provisioner.import_google_token(body)
+        if status == 200:
+            # WP53: a fresh Google token is the reconnect; drop the
+            # recorded read failures so the app's row clears now, not
+            # after tomorrow's run. The next run re-checks either way.
+            try:
+                from . import core_five
+
+                core_five.clear_connection_health(self._bridge.root)
+            except Exception:
+                logger.exception("workspace api: connection health clear failed")
+        return status, payload
 
 
 # -- the HTTP adapter -------------------------------------------------------------
