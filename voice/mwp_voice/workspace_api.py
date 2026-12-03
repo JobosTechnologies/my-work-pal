@@ -819,16 +819,17 @@ class WorkspaceApiService:
             pin_hash = body.get("pin_hash")
             if not is_pin_hash(pin_hash):
                 return 400, {"error": "invalid_pin_hash"}
+            if resolve_effective_pin_hash(self._env, {}) is not None:
+                # An operator override (MWP_OWNER_PIN_HASH) outranks
+                # the workspace hash: a reset here would never be the
+                # PIN judged. Refuse before writing anything, so a PIN
+                # the owner was told failed can't quietly go live when
+                # the override is later removed.
+                logger.warning("workspace api: PIN reset refused: environment override set")
+                return 409, {"error": "pin_overridden"}
             status, payload = self._write_pin_hash(pin_hash)
             if status != 200:
                 return status, payload
-            if self._pin_hash != pin_hash:
-                # An operator override (MWP_OWNER_PIN_HASH) outranks
-                # the workspace hash: the new PIN would never be the
-                # one judged. Say so rather than report a reset that
-                # did not take effect; nothing is cleared.
-                logger.warning("workspace api: PIN reset written but overridden by the environment")
-                return 409, {"error": "pin_overridden"}
             self._bridge.make_pin_gate(self._pin_hash).reset_after_reauth()
             return status, payload
 

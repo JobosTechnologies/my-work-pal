@@ -737,24 +737,23 @@ class PinGate:
         )
 
     def reset_after_reauth(self) -> None:
-        """Clear every PIN lockout after a re-sign-in reset (WP56).
+        """Clear the account-wide lock after a re-sign-in reset (WP56).
 
-        The owner proved who they are by signing in again with their
-        own account and set a new PIN, so the old PIN's failure
-        history — per-item holds and the account-wide lock — no
-        longer guards anything. Cleared under the same lock as every
-        judge, and put on the record.
+        The owner signed in again with their own account and set a new
+        PIN, so the account lock — the pause on every PIN approval —
+        is lifted. Per-item holds stay: an item held because someone
+        guessed at it is still suspect, and the owner clears it the
+        way the app says (reject it, ask again). Under the same lock
+        as every judge, and on the record.
         """
         with _STORE_LOCK:
-            self._attempts = {}
-            self._held_on_arrival = {}
-            self._persist()
+            self._refresh()
             self._account = _empty_account_state()
             self._persist_account()
         self._record(
             PIN_CHANGE_SUBJECT,
             "pin_reset",
-            "PIN reset after the owner signed in again; PIN lockouts cleared",
+            "PIN reset after the owner signed in again; account lock cleared",
         )
 
     def record_unconfigured_app_refusal(self, action_id: str) -> None:

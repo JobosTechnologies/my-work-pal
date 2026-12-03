@@ -742,9 +742,42 @@ class StateStore:
             return None
         return {"purpose": purpose, "owner_id": owner_id}
 
+    def purpose_of(self, state: str | None) -> str | None:
+        """The purpose of a live state without spending it (WP56).
+
+        Lets the callback route a reset's failures (a cancel at the
+        provider arrives with no code) back into the app, instead of
+        a plain error page.
+        """
+        if not state:
+            return None
+        with self._lock:
+            entry = self._states.get(state)
+        return entry[2] if entry else None
+
+    def discard(self, state: str | None) -> None:
+        if state:
+            with self._lock:
+                self._states.pop(state, None)
+
     def consume(self, state: str | None, provider_name: str) -> bool:
         entry = self.consume_entry(state, provider_name)
         return entry is not None and entry["purpose"] == "sign_in"
+
+
+class PinResetRefused(AuthError):
+    """WP56: a PIN-reset round trip that did not prove the owner.
+
+    ``why`` is a short machine reason the app turns into the owner's
+    words: ``account`` (a different account signed in), ``cancelled``
+    (the owner backed out at the provider), ``expired`` (the round
+    trip's state was stale or already used), ``session`` (this browser
+    is no longer signed in as the owner who started it).
+    """
+
+    def __init__(self, why: str) -> None:
+        super().__init__(f"PIN reset refused: {why}")
+        self.why = why
 
 
 PIN_RESET_COOKIE = "mwp_pin_reset"
@@ -1004,9 +1037,7 @@ class AuthService:
         if entry["purpose"] == "pin_reset":
             owner = self.store.get_owner(provider_name, profile["subject"])
             if owner is None or owner["id"] != entry["owner_id"]:
-                raise AuthError(
-                    "you signed in with a different account, so your PIN was not reset"
-                )
+                raise PinResetRefused("account")
             return "pin_reset", owner
         if entry["purpose"] != "sign_in":
             raise AuthError("this sign-in link has expired or was already used")
@@ -2114,8 +2145,8 @@ _PIN_CHANGE_WORDS = {
     "current_pin_required": "Enter your current PIN to change it.",
     "current_pin_incorrect": "That is not your current PIN, so your PIN has not changed.",
     "pin_locked": (
-        "Too many wrong PINs, so PIN changes and approvals are paused. "
-        "Your PIN is unchanged. Try again in 30 minutes, or tap Forgot your PIN."
+        "Too many wrong PINs, so PIN changes and approvals are paused for 30 "
+        "minutes. Your PIN is unchanged. Forgot it? Tap Forgot your PIN."
     ),
 }
 

@@ -57,6 +57,7 @@ from pathlib import Path
 from web_auth import (
     PIN_RESET_COOKIE,
     PIN_RESET_TTL_SECONDS,
+    PinResetRefused,
     SESSION_COOKIE,
     SESSION_TTL_SECONDS,
     AuthError,
@@ -171,9 +172,7 @@ class Handler(SimpleHTTPRequestHandler):
         # The browser finishing the round trip must still be signed in
         # as the owner who started it: the grant is for that session.
         if self._session_owner_id() != owner["id"]:
-            self._send_text(
-                400, "PIN reset did not complete: sign in to WorkPal, then try again."
-            )
+            self._pin_reset_failed("session")
             return
         grant = self._auth.pin_reset_grants.issue(owner["id"])
         cookie = self._cookie_header(
@@ -181,6 +180,9 @@ class Handler(SimpleHTTPRequestHandler):
             name=PIN_RESET_COOKIE, path=_PIN_RESET_PATH,
         )
         self._redirect("/app/#pin-reset", [("Set-Cookie", cookie)])
+
+    def _pin_reset_failed(self, why: str) -> None:
+        self._redirect(f"/app/#pin-reset-failed={why}")
 
     def _api_settings_pin_reset_put(self) -> None:
         owner_id = self._session_owner_id()
@@ -218,12 +220,26 @@ class Handler(SimpleHTTPRequestHandler):
     def _auth_callback(self, provider: str, query: dict) -> None:
         code = (query.get("code") or [""])[0]
         state = (query.get("state") or [None])[0]
+        # WP56: a reset's failures go back into the app, not to a
+        # plain error page. A cancel at the provider comes back with
+        # no code, so the purpose is read before the state is spent.
+        resetting = self._auth.states.purpose_of(state) == "pin_reset"
+        if resetting and not code:
+            self._auth.states.discard(state)
+            self._pin_reset_failed("cancelled")
+            return
         try:
             purpose, owner = self._auth.complete_callback(provider, code, state)
         except NotConfigured as exc:
             self._send_text(503, str(exc))
             return
+        except PinResetRefused as exc:
+            self._pin_reset_failed(exc.why)
+            return
         except AuthError as exc:
+            if resetting:
+                self._pin_reset_failed("expired")
+                return
             self._send_text(400, f"Sign-in did not complete: {exc}")
             return
         if purpose == "pin_reset":

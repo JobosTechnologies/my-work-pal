@@ -35,7 +35,7 @@ def test_reset_sets_the_hash_without_the_current_pin(bridge):
     assert "pin_reset" in _statuses(bridge, PIN_CHANGE_SUBJECT)
 
 
-def test_reset_clears_the_account_lock_and_item_holds(bridge):
+def test_reset_clears_the_account_lock_but_not_item_holds(bridge):
     service = WorkspaceApiService(bridge, pin_hash=PIN_HASH, env={})
     held = bridge.seed_follow_up()
     for _ in range(3):
@@ -48,9 +48,13 @@ def test_reset_clears_the_account_lock_and_item_holds(bridge):
     assert service.reset_pin({"pin_hash": NEWER_HASH})[0] == 200
     gate = bridge.make_pin_gate(NEWER_HASH)
     assert gate.account_locked() is False
-    assert gate.attempts_for(held["id"]) == 0
-    # The once-held item now goes with the new PIN.
+    # An item someone guessed at stays held: the owner rejects it and
+    # asks again, as the app says. The reset is not a way around that.
     status, payload = service.approve(held["id"], {**OK, "pin": NEWER})
+    assert (payload["error"], payload["scope"]) == ("pin_locked", "item")
+    # Everything else goes with the new PIN.
+    fresh = bridge.seed_follow_up()
+    status, payload = service.approve(fresh["id"], {**OK, "pin": NEWER})
     assert status == 200 and payload["state"] == "executed"
 
 
@@ -70,8 +74,12 @@ def test_reset_under_an_operator_override_says_so_and_clears_nothing(bridge):
     )
     item = bridge.seed_follow_up()
     service.approve(item["id"], {**OK, "pin": WRONG})
+    before = (bridge.root / "company.yaml").read_bytes()
     status, payload = service.reset_pin({"pin_hash": NEWER_HASH})
     assert (status, payload["error"]) == (409, "pin_overridden")
+    # Refused before writing: the new PIN can't go live later, when
+    # the override is removed.
+    assert (bridge.root / "company.yaml").read_bytes() == before
     assert bridge.make_pin_gate(PIN_HASH).attempts_for(item["id"]) == 1
     assert "pin_reset" not in _statuses(bridge, PIN_CHANGE_SUBJECT)
 

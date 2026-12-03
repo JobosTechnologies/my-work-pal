@@ -180,11 +180,12 @@ def test_a_different_account_gets_no_grant(unmapped, owner):
     unmapped.service._http_get = lambda url, token: {
         "sub": "google-sub-someone-else", "email": "eve@example.com", "name": "Eve",
     }
-    status, headers, text = unmapped.request(
+    status, headers, _ = unmapped.request(
         "GET", f"/auth/google/callback?code=code-2&state={state}", owner
     )
-    assert status == 400
-    assert "different account" in text
+    # Back into the app with the reason, not a plain error page.
+    assert status == 302
+    assert headers["Location"] == "/app/#pin-reset-failed=account"
     assert "Set-Cookie" not in headers
     # And no owner was created for the other account.
     assert unmapped.service.store.get_owner("google", "google-sub-someone-else") is None
@@ -199,8 +200,61 @@ def test_the_round_trip_must_finish_in_the_same_session(unmapped, owner):
     status, headers, _ = unmapped.request(
         "GET", f"/auth/google/callback?code=code-2&state={state}", None
     )
+    assert status == 302
+    assert headers["Location"] == "/app/#pin-reset-failed=session"
+    assert "Set-Cookie" not in headers
+
+
+def _reset_state(running, cookie):
+    _, headers = _start(running, cookie)
+    return urllib.parse.parse_qs(
+        urllib.parse.urlsplit(headers["Location"]).query
+    )["state"][0]
+
+
+def test_a_cancel_at_the_provider_lands_back_in_the_app(unmapped, owner):
+    state = _reset_state(unmapped, owner)
+    status, headers, _ = unmapped.request(
+        "GET", f"/auth/google/callback?error=access_denied&state={state}", owner
+    )
+    assert status == 302
+    assert headers["Location"] == "/app/#pin-reset-failed=cancelled"
+    assert "Set-Cookie" not in headers
+    # The state is spent: replaying it is an unknown state, refused.
+    status, headers, _ = unmapped.request(
+        "GET", f"/auth/google/callback?code=code-2&state={state}", owner
+    )
     assert status == 400
     assert "Set-Cookie" not in headers
+
+
+def test_a_reset_state_replayed_on_the_other_provider_is_refused(unmapped, owner):
+    state = _reset_state(unmapped, owner)
+    status, headers, _ = unmapped.request(
+        "GET", f"/auth/microsoft/callback?code=code-2&state={state}", owner
+    )
+    assert status == 302
+    assert headers["Location"] == "/app/#pin-reset-failed=expired"
+    assert "Set-Cookie" not in headers
+
+
+def test_microsoft_round_trip_reprompts_and_grants(tmp_path):
+    running = RunningServer(tmp_path, worker_api_base="", worker_api_token="")
+    try:
+        cookie = running.login("microsoft")
+        status, headers = _start(running, cookie)
+        url = urllib.parse.urlsplit(headers["Location"])
+        assert url.netloc == "login.microsoftonline.com"
+        query = urllib.parse.parse_qs(url.query)
+        assert query["prompt"] == ["login"]
+        state = query["state"][0]
+        status, headers, _ = running.request(
+            "GET", f"/auth/microsoft/callback?code=code-2&state={state}", cookie
+        )
+        assert headers["Location"] == "/app/#pin-reset"
+        assert _reset(running, cookie, _grant_cookie(headers))[0] == 200
+    finally:
+        running.stop()
 
 
 def test_a_reset_state_is_never_a_sign_in(unmapped, owner):
