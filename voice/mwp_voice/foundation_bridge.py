@@ -492,11 +492,14 @@ class VoiceBridge:
             risk_level = get_action_risk(action_type)
             calendar_extra: dict[str, Any] = {}
             if action_type == calendar_invite.CALENDAR_CREATE:
+                tz = self.owner_timezone()
                 calendar_extra = {
                     "kind": "calendar",
-                    "calendar_readback": calendar_invite.readback(payload, now),
-                    "calendar": calendar_invite.card_fields(payload),
-                    "calendar_marks": tuple(calendar_invite.readback_marks(payload)),
+                    "calendar_readback": calendar_invite.readback(
+                        payload, now, tz, self.calendar_vendor()
+                    ),
+                    "calendar": calendar_invite.card_fields(payload, tz),
+                    "calendar_marks": tuple(calendar_invite.readback_marks(payload, tz)),
                 }
             items.append(
                 SpokenPreview(
@@ -771,6 +774,28 @@ class VoiceBridge:
             return calendar_invite.payload_problem(action.get("payload") or {})
         return None
 
+    def calendar_vendor(self) -> str:
+        """Who emails the invitations: Google, or Outlook on Microsoft 365."""
+        return "Outlook" if self._provider == "m365" else "Google"
+
+    def owner_addresses(self) -> list[str]:
+        """The owner's own addresses, never offered as a guest match."""
+        found: list[str] = []
+        cfg = self._config if isinstance(self._config, Mapping) else {}
+        for section, key in (("user", "email"), ("delivery", "email"), ("google", "delegate_email")):
+            block = cfg.get(section)
+            if isinstance(block, Mapping) and block.get(key):
+                found.append(str(block[key]))
+        identity = getattr(self._mailbox, "acting_identity", None)
+        if identity is not None:
+            try:
+                mine = identity("mail")
+            except Exception:  # noqa: BLE001
+                mine = None
+            if mine:
+                found.append(str(mine))
+        return [a.strip().lower() for a in found if "@" in a]
+
     def owner_timezone(self) -> Any:
         from . import owner_brief
 
@@ -797,16 +822,9 @@ class VoiceBridge:
             messages = search(query, max_results=25) or []
         except Exception:  # noqa: BLE001 - a failed read is "no match"
             return []
-        own: list[str] = []
-        identity = getattr(self._mailbox, "acting_identity", None)
-        if identity is not None:
-            try:
-                mine = identity("mail")
-            except Exception:  # noqa: BLE001
-                mine = None
-            if mine:
-                own.append(str(mine))
-        return calendar_invite.find_guests(query, messages, exclude=own)[:limit]
+        return calendar_invite.find_guests(
+            query, messages, exclude=self.owner_addresses()
+        )[:limit]
 
     def propose_calendar_invite(
         self,
@@ -840,6 +858,9 @@ class VoiceBridge:
             description=description,
             tz=self.owner_timezone(),
             now=now or datetime.now(_tz.utc),
+            vendor=self.calendar_vendor(),
+            # Only the Google path can attach a Meet link.
+            video=self.calendar_vendor() == "Google",
         )
         return state_db.create_pending_action(
             self._config,
@@ -920,7 +941,8 @@ class VoiceBridge:
             ] or [str(a) for a in payload.get("attendees") or []]
             message = "Done. It's on your calendar"
             if guests:
-                message += ", and Google sent " + _join_names(guests) + " the invite"
+                vendor = str(payload.get("vendor") or self.calendar_vendor())
+                message += f", and {vendor} sent " + _join_names(guests) + " the invite"
             return ExecutionOutcome(True, "executed", message + ".", data.get("id"))
         return ExecutionOutcome(
             True, "executed", "Sent through the guarded path.", data.get("message_id")

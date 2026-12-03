@@ -834,24 +834,26 @@ class GoogleWorkspaceClient(WorkspaceClient):
         NOT_AUTHENTICATED to the reconnect check.
         """
         attendee_emails = [str(a).strip() for a in attendees or [] if str(a).strip()]
+        # --flag=value keeps a title or note that starts with "-" from
+        # being read by argparse as another flag.
         cmd = self._build_cmd(
             "calendar", "create",
-            "--summary", title,
-            "--start", start,
-            "--end", end,
-            "--send-updates", "all" if attendee_emails else "none",
+            f"--summary={title}",
+            f"--start={start}",
+            f"--end={end}",
+            "--send-updates=" + ("all" if attendee_emails else "none"),
         )
         place = (location or "").strip()
         if place:
-            cmd.extend(["--location", place])
+            cmd.append(f"--location={place}")
         elif attendee_emails:
             cmd.append("--meet")
         if attendee_emails:
-            cmd.extend(["--attendees", ",".join(attendee_emails)])
+            cmd.append("--attendees=" + ",".join(attendee_emails))
         if description:
-            cmd.extend(["--description", description])
+            cmd.append(f"--description={description}")
         if timezone:
-            cmd.extend(["--timezone", timezone])
+            cmd.append(f"--timezone={timezone}")
         rc, out, err = self._run(cmd)
         if rc != 0:
             raise CalendarInsertError(

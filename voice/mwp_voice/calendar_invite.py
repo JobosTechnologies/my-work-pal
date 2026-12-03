@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, tzinfo
+from datetime import datetime, timedelta, timezone, tzinfo
 from email.utils import getaddresses
 from typing import Any, Iterable, Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -35,6 +35,8 @@ MAX_GUESTS = 10
 MAX_DAYS_AHEAD = 90
 MAX_HOURS = 8
 MAX_TITLE = 120
+# The invite note is read aloud in full before any yes, so it stays short.
+MAX_NOTE = 300
 
 _ADDRESS = re.compile(r"^[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
 _AUTOMATED = re.compile(
@@ -74,10 +76,14 @@ class InvitePlan:
     guests: list[Guest] = field(default_factory=list)
     location: str = ""
     description: str = ""
+    vendor: str = "Google"
+    video: bool = True
 
     @property
     def meet(self) -> bool:
-        return bool(self.guests) and not self.location
+        # A Meet link only on Google, only with guests, only when no
+        # place was named (an on-site meeting must not carry one).
+        return self.video and bool(self.guests) and not self.location
 
     def payload(self) -> dict[str, Any]:
         return {
@@ -90,6 +96,7 @@ class InvitePlan:
             "location": self.location,
             "description": self.description,
             "meet": self.meet,
+            "vendor": self.vendor,
         }
 
     def summary(self) -> str:
@@ -148,7 +155,15 @@ def parse_local(value: Any, tz: tzinfo) -> datetime:
             "I didn't catch the time. Say the day and the time again."
         ) from exc
     if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=tz)
+        local = moment.replace(tzinfo=tz)
+        # A time skipped when the clocks go forward does not survive the
+        # round trip through UTC; booking it would land an hour off.
+        if local.astimezone(timezone.utc).astimezone(tz).replace(tzinfo=None) != moment:
+            raise InviteRefused(
+                "That time doesn't exist that day because the clocks change. "
+                "Pick another time."
+            )
+        moment = local
     return moment.astimezone(tz)
 
 
@@ -163,6 +178,8 @@ def plan_invite(
     description: Any = "",
     tz: tzinfo,
     now: datetime,
+    vendor: str = "Google",
+    video: bool = True,
 ) -> InvitePlan:
     """Check one proposed invite; raise :class:`InviteRefused` to speak."""
     clean_title = " ".join(str(title or "").split())[:MAX_TITLE]
@@ -208,6 +225,12 @@ def plan_invite(
     if len(clean) > MAX_GUESTS:
         raise InviteRefused(f"I can invite at most {MAX_GUESTS} people to one meeting.")
 
+    clean_note = " ".join(str(description or "").split())
+    if len(clean_note) > MAX_NOTE:
+        raise InviteRefused(
+            "That note is too long to read back on a call. Keep it to a "
+            "sentence or two, or add it in the app."
+        )
     zone_name = getattr(tz, "key", None) or str(tz)
     return InvitePlan(
         title=clean_title,
@@ -216,7 +239,9 @@ def plan_invite(
         timezone=zone_name,
         guests=clean,
         location=" ".join(str(location or "").split())[:200],
-        description=str(description or "").strip()[:2000],
+        description=clean_note,
+        vendor=vendor,
+        video=video,
     )
 
 
@@ -283,10 +308,15 @@ def spoken_when(start: datetime, end: datetime, now: datetime) -> str:
     return f"{day}, {span}"
 
 
-def _stored_times(payload: Mapping[str, Any]) -> tuple[datetime, datetime] | None:
+def _stored_times(
+    payload: Mapping[str, Any], tz: tzinfo | None = None
+) -> tuple[datetime, datetime] | None:
+    """The payload's times in its own zone, else the owner's zone the
+    caller passes, else UTC (named as such on the card) — never the
+    server's local zone."""
     if payload_problem(payload) is not None:
         return None
-    tz = _zone(str(payload.get("timezone") or ""), datetime.now().astimezone().tzinfo)
+    tz = _zone(str(payload.get("timezone") or ""), tz or timezone.utc)
     start = datetime.fromisoformat(str(payload["start"]).replace("Z", "+00:00")).astimezone(tz)
     end = datetime.fromisoformat(str(payload["end"]).replace("Z", "+00:00")).astimezone(tz)
     return start, end
@@ -304,10 +334,21 @@ def _guests(payload: Mapping[str, Any]) -> list[Guest]:
     ]
 
 
-def readback(payload: Mapping[str, Any], now: datetime) -> str:
-    """The hard read-back line for one calendar.create payload."""
+def _vendor(payload: Mapping[str, Any], vendor: str | None) -> str:
+    return str(payload.get("vendor") or vendor or "Google")
+
+
+def readback(
+    payload: Mapping[str, Any],
+    now: datetime,
+    tz: tzinfo | None = None,
+    vendor: str | None = None,
+) -> str:
+    """The hard read-back line for one calendar.create payload: title,
+    day and time, place, video, the note in full, and every guest
+    address spelled out. Nothing goes to a guest that was not said."""
     title = str(payload.get("title") or payload.get("summary") or "").strip()
-    times = _stored_times(payload)
+    times = _stored_times(payload, tz)
     if times is None:
         problem = payload_problem(payload) or "it is incomplete"
         return (
@@ -316,20 +357,25 @@ def readback(payload: Mapping[str, Any], now: datetime) -> str:
         )
     start, end = times
     location = str(payload.get("location") or "").strip()
-    place = f", at {location}" if location else (
-        ", with a Google Meet link" if payload.get("meet") else ""
-    )
+    place = f", at {location}" if location else ""
+    if payload.get("meet"):
+        place += ", with a Google Meet link"
     line = (
         f"To confirm: I'll put '{title}' on your calendar "
         f"{spoken_when(start, end, now)}{place}."
     )
+    note = str(payload.get("description") or "").strip()
+    if note:
+        line += f" The note on the invite says: {note}"
+        if note[-1] not in ".!?":
+            line += '.'
     guests = _guests(payload)
     if guests:
         spoken = [
             f"{g.name}: {spell_address(g.address)}" if g.name else spell_address(g.address)
             for g in guests
         ]
-        line += " Google will email an invite to " + "; and ".join(spoken) + "."
+        line += f" {_vendor(payload, vendor)} will email an invite to " + "; and ".join(spoken) + "."
     else:
         line += " No one else is invited."
     return line + " Say yes to go ahead."
@@ -339,17 +385,23 @@ def _span(start: datetime, end: datetime) -> str:
     return spoken_when(start, end, start).split(", from ", 1)[-1]
 
 
-def readback_marks(payload: Mapping[str, Any]) -> list[str]:
+def readback_marks(payload: Mapping[str, Any], tz: tzinfo | None = None) -> list[str]:
     """What a spoken turn must carry to count as this invite's read-back:
-    the title, the time span, and every guest address as spelled out.
-    An item that cannot run has no marks, so it can never be approved
-    on a call."""
-    times = _stored_times(payload)
+    the title, the date, the time span, the place, the note, and every
+    guest address as spelled out. An item that cannot run has no marks,
+    so it can never be approved on a call."""
+    times = _stored_times(payload, tz)
     if times is None:
         return []
     title = str(payload.get("title") or payload.get("summary") or "").strip()
     start, end = times
-    marks = [title, "from " + _span(start, end)]
+    marks = [
+        title,
+        f"{start.strftime('%B')} {start.day},",
+        "from " + _span(start, end),
+        str(payload.get("location") or "").strip(),
+        str(payload.get("description") or "").strip().rstrip(".!?"),
+    ]
     marks.extend(spell_address(g.address) for g in _guests(payload))
     return [m for m in marks if m]
 
@@ -363,9 +415,9 @@ def marks_spoken(marks: Iterable[str], text: str) -> bool:
     return all(" ".join(m.lower().split()) in spoken for m in marks)
 
 
-def when_label(payload: Mapping[str, Any]) -> str:
+def when_label(payload: Mapping[str, Any], tz: tzinfo | None = None) -> str:
     """'Thu, Dec 4 · 2:00–2:30 PM ET' for the app card, '' if unreadable."""
-    times = _stored_times(payload)
+    times = _stored_times(payload, tz)
     if times is None:
         return ""
     start, end = times
@@ -378,7 +430,9 @@ def when_label(payload: Mapping[str, Any]) -> str:
     else:
         span = f"{clock(start)} {_meridiem(start)}–{clock(end)} {_meridiem(end)}"
     zone = start.strftime("%Z")
-    if zone[:1] in ("+", "-"):
+    if zone in ("UTC", "+00", "-00"):
+        zone = "UTC"
+    elif zone[:1] in ("+", "-"):
         # Zones with no letter abbreviation (Asia/Singapore is "+08").
         sign, digits = zone[0], zone[1:]
         hours, minutes = int(digits[:2] or 0), digits[2:4]
@@ -389,12 +443,12 @@ def when_label(payload: Mapping[str, Any]) -> str:
     return f"{day} · {span} {zone}".strip()
 
 
-def card_fields(payload: Mapping[str, Any]) -> dict[str, Any]:
+def card_fields(payload: Mapping[str, Any], tz: tzinfo | None = None) -> dict[str, Any]:
     """What the app's approval card shows for a calendar item."""
     problem = payload_problem(payload)
     return {
         "kind": "calendar",
-        "when": when_label(payload),
+        "when": when_label(payload, tz),
         "guests": [g.as_dict() for g in _guests(payload)],
         "location": str(payload.get("location") or ""),
         "description": str(payload.get("description") or ""),
@@ -413,7 +467,8 @@ def _name_tokens(name: str) -> list[str]:
 def safe_query_name(name: Any) -> str:
     """Letters, spaces, apostrophes and hyphens only: no search operators."""
     cleaned = re.sub(r"[^A-Za-z' -]+", " ", str(name or ""))
-    return " ".join(cleaned.split())[:40]
+    words = [w.strip("-'") for w in cleaned.split()]
+    return " ".join(w for w in words if w)[:40]
 
 
 def find_guests(

@@ -254,10 +254,10 @@ def test_oauth_path_without_service_account_sends_invites_with_meet(oauth_client
             attendees=["dana@x.example"], timezone="America/New_York",
         )
     cmd = run.call_args.args[0]
-    assert cmd[cmd.index("--send-updates") + 1] == "all"
+    assert "--send-updates=all" in cmd
     assert "--meet" in cmd
-    assert cmd[cmd.index("--attendees") + 1] == "dana@x.example"
-    assert cmd[cmd.index("--timezone") + 1] == "America/New_York"
+    assert "--attendees=dana@x.example" in cmd
+    assert "--timezone=America/New_York" in cmd
     assert result["success"] is True
     assert result["data"]["id"] == "evt1"
     assert result["data"]["invite_sent_to"] == ["dana@x.example"]
@@ -271,8 +271,8 @@ def test_oauth_path_with_a_place_has_no_meet_and_no_guests_sends_nothing(oauth_c
         )
     cmd = run.call_args.args[0]
     assert "--meet" not in cmd
-    assert cmd[cmd.index("--location") + 1] == "Elm St"
-    assert cmd[cmd.index("--send-updates") + 1] == "none"
+    assert "--location=Elm St" in cmd
+    assert "--send-updates=none" in cmd
 
 
 def test_oauth_insert_failure_raises_with_the_reason(oauth_client):
@@ -452,3 +452,99 @@ def test_app_refuses_to_approve_an_invite_that_can_never_run(call):
     status, data = api.queue()
     legacy = next(i for i in data["items"] if i["id"] == action["id"])
     assert legacy["kind"] == "calendar" and legacy["problem"] == "it has no time set"
+
+
+# -- code review fixes --------------------------------------------------------
+
+
+def test_the_note_is_read_back_in_full_and_must_be_spoken():
+    payload = _plan(
+        guests=["dana@ruizbuilders.com"],
+        description="Agenda: confirm the price and the Friday start",
+    ).payload()
+    text = ci.readback(payload, NOW)
+    assert "The note on the invite says: Agenda: confirm the price and the Friday start." in text
+    marks = ci.readback_marks(payload)
+    assert ci.marks_spoken(marks, text)
+    assert not ci.marks_spoken(marks, text.replace("confirm the price and ", ""))
+
+
+def test_a_long_note_is_refused_on_the_call():
+    with pytest.raises(ci.InviteRefused) as exc:
+        _plan(description="x " * 200)
+    assert "too long to read back" in str(exc.value)
+
+
+def test_the_day_and_the_place_must_be_spoken():
+    payload = _plan(location="the Elm St site").payload()
+    text = ci.readback(payload, NOW)
+    marks = ci.readback_marks(payload)
+    assert ci.marks_spoken(marks, text)
+    assert not ci.marks_spoken(marks, text.replace("December 4", "December 5"))
+    assert not ci.marks_spoken(marks, text.replace(", at the Elm St site", ""))
+
+
+def test_a_payload_without_a_zone_reads_in_the_owner_zone_not_the_server_zone():
+    payload = _plan().payload()
+    payload.pop("timezone")
+    assert "from 2 to 2:30 PM" in ci.readback(payload, NOW, tz=NY)
+    assert ci.when_label(payload, NY).endswith("PM ET")
+    assert ci.when_label(payload).endswith("PM UTC")  # never the server's local zone
+
+
+def test_outlook_has_no_meet_and_names_outlook():
+    plan = _plan(guests=["dana@x.example"], vendor="Outlook", video=False)
+    payload = plan.payload()
+    assert payload["meet"] is False and payload["vendor"] == "Outlook"
+    text = ci.readback(payload, NOW)
+    assert "Google" not in text and "Outlook will email an invite" in text
+
+
+def test_a_time_skipped_by_the_clock_change_is_refused():
+    with pytest.raises(ci.InviteRefused) as exc:
+        ci.plan_invite(title="Q", start="2027-03-14T02:30", tz=NY,
+                       now=datetime(2027, 3, 1, tzinfo=timezone.utc))
+    assert "clocks change" in str(exc.value)
+
+
+def test_leading_dash_cannot_become_a_search_exclusion():
+    assert ci.safe_query_name("-Dana") == "Dana"
+
+
+def test_a_title_starting_with_a_dash_is_not_read_as_a_flag(oauth_client):
+    with patch.object(oauth_client, "_run", return_value=(0, _event_json(), "")) as run:
+        oauth_client.calendar_create("-urgent", "2026-12-04T14:00:00-05:00", "2026-12-04T14:30:00-05:00")
+    assert "--summary=-urgent" in run.call_args.args[0]
+
+
+def test_google_cli_parses_equals_form_with_a_dash_value():
+    import google_api
+
+    args = google_api.build_parser().parse_args([
+        "calendar", "create", "--summary=-urgent", "--start=a", "--end=b",
+        "--send-updates=all", "--description=-x",
+    ])
+    assert (args.summary, args.description, args.send_updates) == ("-urgent", "-x", "all")
+
+
+def test_owner_addresses_are_never_offered_as_guests(call):
+    bridge, _ = call
+    bridge._config.setdefault("user", {})["email"] = "Owner@Biz.example"
+    mail = [{"from": "Owner Name <owner@biz.example>", "to": "Dana <dana@x.example>"}]
+    with patch.object(bridge._mailbox, "mail_search", create=True, return_value=mail):
+        assert bridge.find_guests("Owner") == []
+        assert [m.address for m in bridge.find_guests("Dana")] == ["dana@x.example"]
+
+
+def test_scripted_engine_does_not_call_an_invite_an_email(call):
+    from mwp_voice.conversation import ConversationEngine
+
+    bridge, state = call
+    state.propose_calendar_invite("Q", _tomorrow_2pm(bridge), 30, "Dana <dana@x.example>")
+    action_id = state.pending_readback_id
+    engine = ConversationEngine(bridge, owner_name="Demo Owner")
+    item = next(i for i in bridge.queue_items() if i.action_id == action_id)
+    bridge.gateway.confirm(action_id, "clear_yes", "owner")
+    engine._current = lambda: item
+    said = " ".join(engine.on_approved(action_id).say)
+    assert "email" not in said.lower() and "on your calendar" in said
