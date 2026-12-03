@@ -866,7 +866,9 @@ def connection_problems(payload: Mapping[str, Any] | None) -> dict[str, str]:
     return out
 
 
-def connection_alert_line(problems: Mapping[str, str]) -> str | None:
+def connection_alert_line(
+    problems: Mapping[str, str], alerted: Sequence[str] = ()
+) -> str | None:
     """One owner sentence for the failed reads, or None when none failed.
 
     The same text is spoken on the call and shown in the brief, so it
@@ -880,8 +882,19 @@ def connection_alert_line(problems: Mapping[str, str]) -> str | None:
     parts: list[str] = []
     if reconnect:
         # There is no self-serve reconnect yet: support re-imports the
-        # account's access, so the line says who fixes it.
-        if len(reconnect) > 1:
+        # account's access, so the line says who fixes it. Once WP58
+        # has told support, the owner has nothing to do.
+        told = all(k in alerted for k in reconnect)
+        if told:
+            what = " or ".join(reconnect)
+            them = "them" if len(reconnect) > 1 else "it"
+            conns = "Both connections have" if len(reconnect) > 1 else "The connection has"
+            parts.append(
+                f"I couldn't read your {what} today, so I've left {them} "
+                f"out. {conns} stopped working. Our support team has been "
+                f"told and will reconnect {them} within one business day."
+            )
+        elif len(reconnect) > 1:
             parts.append(
                 "I couldn't read your email or calendar today, so I've left "
                 "them out. Both connections have stopped working. Open the "
@@ -904,12 +917,36 @@ def connection_alert_line(problems: Mapping[str, str]) -> str | None:
     return " ".join(parts)
 
 
-def clear_connection_health(root: str | Path) -> None:
-    """Forget the recorded problems (after support reconnects)."""
+def clear_connection_health(
+    root: str | Path, *, now: datetime | None = None
+) -> None:
+    """Record that the connections were just renewed (support re-import).
+
+    Written as a fresh, empty record rather than deleting the file, so
+    a daily run that read the old record before the import can see the
+    record changed and leave it alone (see connection_health_stamp).
+    """
+    now = now or datetime.now(timezone.utc)
+    _write_record(
+        root,
+        {"checked_at": now.isoformat(), "problems": {}, "support_alerted": [],
+         "cleared": True},
+    )
+
+
+def connection_health_stamp(root: str | Path) -> bytes | None:
+    """The record's exact bytes, or None: to notice a change mid-run."""
     try:
-        (Path(root) / CONNECTION_HEALTH_FILE).unlink()
-    except FileNotFoundError:
-        pass
+        return (Path(root) / CONNECTION_HEALTH_FILE).read_bytes()
+    except OSError:
+        return None
+
+
+def _write_record(root: str | Path, record: Mapping[str, Any]) -> None:
+    path = Path(root) / CONNECTION_HEALTH_FILE
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def write_connection_health(
@@ -917,6 +954,7 @@ def write_connection_health(
     payload: Mapping[str, Any] | None,
     *,
     now: datetime | None = None,
+    support_alerted: Sequence[str] = (),
 ) -> dict[str, str] | None:
     """Record this run's connection statuses for the app, atomically.
 
@@ -930,11 +968,17 @@ def write_connection_health(
         return None
     problems = connection_problems(payload)
     now = now or datetime.now(timezone.utc)
-    record = {"checked_at": now.isoformat(), "problems": problems}
-    path = Path(root) / CONNECTION_HEALTH_FILE
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
-    os.replace(tmp, path)
+    # WP58: support was told about these breaks; kept only while the
+    # connection is still broken, so a new break alerts again.
+    alerted = sorted(
+        k for k in set(support_alerted) if problems.get(k) == RECONNECT
+    )
+    record = {
+        "checked_at": now.isoformat(),
+        "problems": problems,
+        "support_alerted": alerted,
+    }
+    _write_record(root, record)
     return problems
 
 
@@ -956,7 +1000,23 @@ def read_connection_health(root: str | Path) -> dict[str, Any] | None:
         for k, v in problems.items()
         if k in ("email", "calendar") and v in (RECONNECT, RETRY)
     }
-    return {"checked_at": record.get("checked_at"), "problems": clean}
+    raw_alerted = record.get("support_alerted")
+    alerted = sorted(
+        str(k)
+        for k in (raw_alerted if isinstance(raw_alerted, list) else [])
+        if clean.get(str(k)) == RECONNECT
+    )
+    return {
+        "checked_at": record.get("checked_at"),
+        "problems": clean,
+        "support_alerted": alerted,
+    }
+
+
+def recorded_support_alerts(root: str | Path) -> list[str]:
+    """The connections support has already been told about (WP58)."""
+    record = read_connection_health(root)
+    return list(record["support_alerted"]) if record else []
 
 
 def build_section_lines(
@@ -1026,12 +1086,13 @@ def build_section_lines(
         health = "System health: needs attention"
         health += f" ({notes[0]})" if notes else ""
         health += "."
+    alerted = _contained(lambda: recorded_support_alerts(root), [])
     if isinstance(payload, Mapping):
         problems = _contained(lambda: connection_problems(payload), {})
     else:
         record = _contained(lambda: read_connection_health(root), None)
         problems = record["problems"] if record else {}
-    alert = connection_alert_line(problems)
+    alert = connection_alert_line(problems, alerted)
     if alert:
         # WP53: a failed mail or calendar read is a health fact.
         # Added to the line, never replacing another health problem.
@@ -1232,7 +1293,9 @@ def enrich_payload(
     try:
         # WP53: a failed mail or calendar read rides the health
         # section the same way, so the brief and the call say it.
-        alert = connection_alert_line(connection_problems(payload))
+        alert = connection_alert_line(
+            connection_problems(payload), recorded_support_alerts(root)
+        )
         health_panel = sections.get("system_health")
         if alert and isinstance(health_panel, dict):
             warnings = health_panel.setdefault("warnings", [])

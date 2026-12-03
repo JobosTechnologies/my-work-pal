@@ -6315,9 +6315,15 @@ Sample Co</div>
           if (reconnect.length){
             var what = reconnect.join(' or ');
             var them = reconnect.length > 1 ? 'them' : 'it';
+            // WP58: when support was already told, the owner has
+            // nothing to do; the link stays for questions.
+            var alerted = scanPayload.connections.support_alerted || [];
+            var told = reconnect.every(function(k){ return alerted.indexOf(k) !== -1; });
             var r = row(
-              'Reconnect your ' + what,
-              'Your last brief couldn’t read your ' + what + '. Email support@jobos.us and we’ll reconnect ' + them + ' within one business day.',
+              told ? 'We’re reconnecting your ' + what : 'Reconnect your ' + what,
+              told
+                ? 'Your last brief couldn’t read your ' + what + '. Our support team has been told and will reconnect ' + them + ' within one business day. Nothing to do on your side.'
+                : 'Your last brief couldn’t read your ' + what + '. Email support@jobos.us and we’ll reconnect ' + them + ' within one business day.',
               'Email support',
               null
             );

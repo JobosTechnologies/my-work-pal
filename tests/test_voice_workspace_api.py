@@ -406,6 +406,7 @@ def test_scan_carries_connection_health_statuses_only(api, bridge):
     assert payload["connections"] == {
         "checked_at": "2026-12-03T08:00:00+00:00",
         "problems": {"email": "reconnect"},
+        "support_alerted": [],
     }
     assert "System health: needs attention. I couldn't read your email" in (
         payload["brief"]["health"]
@@ -431,4 +432,5 @@ def test_token_import_clears_connection_health(bridge, status, cleared):
     )
     got, _ = service.import_google_token({})
     assert got == status
-    assert health.exists() is not cleared
+    problems = json.loads(health.read_text())["problems"]
+    assert (problems == {}) is cleared
