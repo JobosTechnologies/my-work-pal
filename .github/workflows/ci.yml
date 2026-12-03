@@ -36,6 +36,10 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
           python -m pip install pytest
+          # The voice worker's LiveKit surface (WP54). Only livekit-agents, at
+          # the worker's pin: the speech extras in voice/requirements-voice.txt
+          # (faster-whisper, kokoro) stay out of the foundation suite.
+          python -m pip install 'livekit-agents==1.9.0'
       - name: Lint (ruff)
         run: |
           # Pinned: an unpinned ruff picks up new rules on release day and turns

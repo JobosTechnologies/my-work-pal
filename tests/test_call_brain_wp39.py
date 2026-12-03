@@ -541,6 +541,10 @@ def test_human_and_unavailable_detectors_leave_the_call_alone():
     assert unknown == "unknown" and said == [] and recorded == []
 
 
+@pytest.mark.skipif(
+    importlib.util.find_spec("livekit") is None,
+    reason="livekit-agents is not installed in this environment",
+)
 def test_livekit_detector_maps_categories_and_never_composes_a_message(monkeypatch):
     import livekit.agents
 

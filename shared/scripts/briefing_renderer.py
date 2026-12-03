@@ -1037,10 +1037,21 @@ def render_html(briefing: dict[str, Any], title: str | None = None) -> str:
 
     pl = sections.get("pipeline", {})
     if pl:
-        stale = pl.get("stale_deals", [])
-        if stale:
+        # briefing_sources emits stale_deals as a count (the text renderer
+        # agrees); a list is still accepted for older callers (WP54).
+        stale = pl.get("stale_deals") or 0
+        if isinstance(stale, list) and stale:
             sections_html.append(_html_section("Pipeline", _html_table(
                 stale, [("client_name", "Client"), ("stage", "Stage"), ("stale_days", "Days idle")])))
+        elif stale:
+            parts = [f"<p><strong>Stale deals:</strong> {_esc(str(stale))}</p>"]
+            if pl.get("oldest_stale_id"):
+                parts.append(
+                    f"<p>Oldest stale: {_esc(str(pl['oldest_stale_id']))} — "
+                    f"{_esc(str(pl.get('oldest_stale_stage', '?')))}, "
+                    f"{_esc(str(pl.get('oldest_stale_days', 0)))} days inactive</p>"
+                )
+            sections_html.append(_html_section("Pipeline", "".join(parts)))
         else:
             sections_html.append(_html_section("Pipeline", '<p class="muted">No stale deals.</p>'))
 
