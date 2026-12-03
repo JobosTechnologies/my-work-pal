@@ -177,6 +177,13 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 from urllib.parse import unquote, urlparse
 
+from .app_voice import (
+    AGENT_NAME,
+    VoiceNotConfigured,
+    close_room,
+    mint_app_session,
+    workspace_id,
+)
 from .daily_loop import DAILY_COMMAND
 from .foundation_bridge import ApprovalRefused, VoiceBridge
 from .jobs import JOB_KINDS, JobsStore
@@ -487,6 +494,77 @@ class WorkspaceApiService:
         # assistant's name and voice, WP31). None means os.environ.
         self._env = env
         self._mutation_lock = threading.Lock()
+        # WP61: the one live app voice room this worker handed out;
+        # a new session closes it, so one owner never runs two
+        # agents at once.
+        self._voice_lock = threading.Lock()
+        self._voice_room: str | None = None
+        self._mint = mint_app_session
+        self._close_room = close_room
+
+    # -- in-app voice (WP61) -------------------------------------------
+
+    def _voice_env(self) -> Mapping[str, str]:
+        return os.environ if self._env is None else self._env
+
+    def _app_business_id(self, requested: Any) -> str | None:
+        """The business id to stamp on the app dispatch, if any.
+
+        Only a registry deployment routes calls by business id. There
+        the id is accepted only when its registered workspace is the
+        one this API serves; anything else is ignored, and the call
+        is routed as this worker's own business.
+        """
+        env = self._voice_env()
+        registry_path = resolve_business_registry(env)
+        if not registry_path or not isinstance(requested, str) or not requested:
+            return None
+        try:
+            from .business_registry import FileBusinessRegistry
+
+            record = FileBusinessRegistry(registry_path).by_id(requested)
+            served = resolve_workspace_dir(env)
+            if record is None or not served:
+                return None
+            if Path(record.workspace_root).resolve() != Path(served).resolve():
+                return None
+            return record.business_id
+        except Exception:  # noqa: BLE001 - an unreadable registry stamps nothing
+            logger.warning("app session: registry check failed", exc_info=True)
+            return None
+
+    def voice_session(self, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """A fresh in-app call room for the owner, with the agent in it.
+
+        The answer carries the room's join token: the web service
+        hands it to the signed-in owner's browser and nobody logs it.
+        A missing LiveKit setup is a 503 ``voice_not_configured``.
+        """
+        env = self._voice_env()
+        business_id = self._app_business_id(body.get("business_id"))
+        # The call is stamped with this workspace's own id; the worker
+        # that answers accepts it only for the same workspace.
+        workspace = workspace_id(resolve_workspace_dir(env))
+        with self._voice_lock:
+            try:
+                session = self._mint(
+                    env,
+                    agent_name=AGENT_NAME,
+                    workspace=workspace or "",
+                    business_id=business_id,
+                )
+            except VoiceNotConfigured:
+                return 503, {"error": "voice_not_configured"}
+            previous, self._voice_room = self._voice_room, session["room"]
+        if previous and previous != session["room"]:
+            self._close_room(env, previous)
+        logger.info("app session: room %s issued", session["room"])
+        return 200, {
+            "url": session["url"],
+            "token": session["token"],
+            "room": session["room"],
+            "expires_in": session["expires_in"],
+        }
 
     # -- reads ---------------------------------------------------------
 
@@ -1157,6 +1235,11 @@ def make_handler(service: WorkspaceApiService, token: str) -> type[BaseHTTPReque
                         status, payload = 400, {"error": "bad_json"}
                     else:
                         status, payload = service.provision(body)
+                elif method == "POST" and path == "/internal/voice-session":
+                    if body is None:
+                        status, payload = 400, {"error": "bad_json"}
+                    else:
+                        status, payload = service.voice_session(body)
                 elif method == "POST" and path == "/internal/google-token":
                     if body is None:
                         status, payload = 400, {"error": "bad_json"}

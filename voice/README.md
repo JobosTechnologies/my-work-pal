@@ -1355,6 +1355,120 @@ It is WorkPal's own operational mail, not mail on the owner's behalf.
 | `MWP_ALERT_FROM` | no | Sender, default `WorkPal <notifications@jobos.us>`. Its domain must be verified in Resend (SPF/DKIM DNS records on jobos.us). |
 | `MWP_SUPPORT_EMAIL` | no | Recipient, default `support@jobos.us`. |
 
+## Calling WorkPal from the app (WP61)
+
+An in-app call is an internet call to WorkPal from the app, with no
+phone number. The owner taps once and the line stays open until either
+side hangs up, like a phone call. It is the same agent, data and tools
+as the phone line. It matters at launch because Telnyx blocks outbound
+calls and the free plan has no number of its own.
+
+**The road.** The app's first tap posts `/api/voice/session` to the
+web service. The web service needs a signed-in session and a mapped
+worker. It forwards to the worker's `POST /internal/voice-session`,
+behind the shared token. The worker mints the call in
+`mwp_voice/app_voice.py`:
+
+- one fresh room (`mwp-app-<hex>`);
+- a token for the identity `owner` only, valid 2 minutes to join;
+- grants: join that room, publish the microphone only, and subscribe.
+  No data publishing, admin, record, create, list or hidden grants;
+- the token's own room configuration dispatches the `my-work-pal`
+  agent, with metadata `{"channel": "app", "participant": "owner",
+  "workspace": <id>}`;
+- at most two participants, and the room closes shortly after the
+  owner leaves.
+
+`workspace` is the served workspace's own id, kept in
+`.mwp-workspace-id` at the workspace root. The id names the workspace,
+not its path.
+
+The LiveKit secret stays on the worker. The web service holds none and
+never logs the token; every JSON answer is `no-store`.
+
+A new call closes the worker's previous app room, so one owner never
+runs two agents. The web service allows 6 starts per owner in 10
+minutes (429 `voice_rate_limited`). A worker without LiveKit, an
+unmapped owner, or a worker older than this route all give one soft
+503 `voice_not_ready`, so deploying in the wrong order fails
+gracefully.
+
+**Who may be answered.** A worker accepts an app call only when all of
+these hold (`app_session_refusal`):
+
+- the metadata says `app`;
+- its `workspace` id is the id of the workspace this worker opens for
+  the call;
+- the room's single `owner` participant is not a SIP leg.
+
+The workspace check matters when several workers share one LiveKit
+project and the agent name. Without it, one business's owner could be
+answered, verified, from another business's workspace. Any refusal
+closes the room, with no limited-mode fallback.
+
+An accepted app call:
+
+- is verified, because the sign-in proved who the owner is;
+- is not outbound, so there is no answering-machine check and no
+  morning script;
+- has no keypad. A critical item's yes is refused by voice with the
+  in-app line ("…It's on your screen now. Tap Approve and enter your
+  PIN…"). The call view renders the queue's own cards under the orb, so
+  that line is true.
+
+Turns work exactly as on the phone: voice activity detection, and the
+owner can talk over WorkPal. The read-back gate is unchanged.
+
+The call ends when:
+
+- the owner leaves (End call, a closed tab);
+- the quiet-call wrap-up below fires;
+- the 30-minute safety cap is reached (a spoken warning at 29 minutes).
+
+The worker logs `call opened: channel=app verified=True keypad=False`,
+and never the token.
+
+**Quiet calls (all calls; `mwp_voice/idle_watch.py`).** This follows the
+owner's requirement in `docs/idle-call-handling.md`.
+
+1. After 20 seconds in which neither side spoke (LiveKit's
+   `user_away_timeout`), WorkPal asks "Are you still there?".
+2. If the caller still says nothing for 15 more seconds, WorkPal says
+   goodbye and hangs up.
+3. The workspace audit log records `call.ended` with the reason
+   `no_response_after_reminder`.
+
+Any speech cancels the wrap-up. While WorkPal is speaking or working,
+the caller is never "away". The lengths are `MWP_IDLE_REMINDER_SECONDS`
+and `MWP_IDLE_WRAPUP_SECONDS` (optional; 5–600 seconds, otherwise the
+default). The requirement asks for them to become owner settings later.
+
+**The app.** A signed-in owner taps the orb to call. During the call the
+orb, and the floating mini call, mute and unmute. Captions come from the
+agent's `lk.transcription` text streams. The call keeps going while the
+owner moves around the app: the mini call floats, as the sample always
+showed. The screen is kept awake during a call where the browser allows
+it.
+
+The client is the vendored `ui/app/vendor/livekit-client-2.26.2.umd.js`
+(Apache-2.0). It loads with Subresource Integrity when a signed-in owner
+opens the call view, so the tap itself can unlock audio on iPhone.
+Signed out, the sample call stands and nothing is fetched.
+
+**Limits, stated plainly.**
+
+- No live LiveKit call was run while building this; the tests fake
+  LiveKit. The proof is the owner's first real call.
+- A browser call cannot be promised to survive leaving the browser for
+  another app. iPhone Safari pauses the microphone when the page goes
+  to the background; Android Chrome usually keeps it. A call that
+  floats over the phone's home screen, like a native calling app,
+  needs a native app (CallKit / picture-in-picture).
+- App minutes are not yet in the usage summary (WP48 has no call
+  durations for phone calls either).
+
+Proof: `tests/test_app_voice_wp61.py`.
+
 ## Run the proof
 
 From the repo root, with the foundation venv:

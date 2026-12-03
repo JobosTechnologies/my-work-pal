@@ -521,6 +521,11 @@ class WorkerApiClient:
         """WP47: the workspace's most recent starter jobs."""
         return self._call("GET", "/internal/jobs")
 
+    def voice_session(self, business_id: str | None) -> tuple[int, dict]:
+        """An in-app call room for the owner (WP61). Never logged."""
+        body = {"business_id": business_id} if business_id else {}
+        return self._call("POST", "/internal/voice-session", body)
+
     def usage(self) -> tuple[int, dict]:
         """WP48: the workspace's usage summary, from its own records."""
         return self._call("GET", "/internal/usage")
@@ -983,6 +988,39 @@ delivery:
 """
 
 
+# WP61: how often one owner may start an in-app voice session. Each
+# start opens a LiveKit room and an agent; a tight loop (a stuck tab, a
+# script) must not run up speech minutes. In memory, so it resets on a
+# deploy, which is fine for the pilot.
+VOICE_SESSION_LIMIT = 6
+VOICE_SESSION_WINDOW_SECONDS = 10 * 60
+
+
+class VoiceRateLimit:
+    """At most ``limit`` starts per owner in a sliding window."""
+
+    def __init__(
+        self,
+        limit: int = VOICE_SESSION_LIMIT,
+        window: float = VOICE_SESSION_WINDOW_SECONDS,
+    ) -> None:
+        self._limit = limit
+        self._window = window
+        self._starts: dict[str, list[float]] = {}
+        self._lock = threading.Lock()
+
+    def allow(self, owner_id: str, now: float | None = None) -> bool:
+        now = time.time() if now is None else now
+        with self._lock:
+            recent = [t for t in self._starts.get(owner_id, []) if now - t < self._window]
+            if len(recent) >= self._limit:
+                self._starts[owner_id] = recent
+                return False
+            recent.append(now)
+            self._starts[owner_id] = recent
+            return True
+
+
 class AuthService:
     """The WP28 sign-in flow, independent of the HTTP layer."""
 
@@ -1002,6 +1040,7 @@ class AuthService:
         self._http_post = http_post or http_post_form
         self._http_get = http_get or http_get_json
         self._worker_http = worker_http
+        self.voice_limit = VoiceRateLimit()
         # WP32: Stripe billing over the same store (web_billing.py).
         self.billing = BillingService(
             secret_key=config.stripe_secret_key,
@@ -1796,6 +1835,35 @@ class AuthService:
             "reachable": True,
             "jobs": payload.get("jobs", []),
         }
+
+    def voice_session_for(self, owner_id: str) -> tuple[int, dict]:
+        """(status, payload) for POST /api/voice/session (WP61).
+
+        The worker mints the room and its join token; this service
+        holds no LiveKit secret and only passes the answer through to
+        the signed-in owner. Voice that cannot be had here (no worker
+        mapped, a worker without LiveKit, a worker older than this
+        route) is one honest 503 ``voice_not_ready``, so a deploy in
+        the wrong order fails soft. Too many starts is a 429.
+        """
+        business = self._business_or_raise(owner_id)
+        client = self._worker_for(business)
+        if client is None:
+            return 503, {"error": "voice_not_ready"}
+        if not self.voice_limit.allow(owner_id):
+            return 429, {"error": "voice_rate_limited"}
+        try:
+            status, payload = client.voice_session(business.get("business_id"))
+        except WorkerApiUnreachable:
+            return 502, {"error": "voice_unreachable"}
+        if status in (404, 503):
+            return 503, {"error": "voice_not_ready"}
+        if status != 200:
+            return 502, {"error": "voice_unreachable"}
+        url, token, room = payload.get("url"), payload.get("token"), payload.get("room")
+        if not all(isinstance(v, str) and v for v in (url, token, room)):
+            return 502, {"error": "voice_unreachable"}
+        return 200, {"url": url, "token": token, "room": room}
 
     def usage_for(self, owner_id: str) -> tuple[int, dict]:
         """(status, payload) for GET /api/usage (WP48).

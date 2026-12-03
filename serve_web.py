@@ -23,6 +23,7 @@ handful of routes before the file server sees them:
     POST /api/jobs                                   start a starter job (WP47)
     GET  /api/jobs                                   the workspace's starter jobs (WP47)
     GET  /api/usage                                  the workspace's usage summary (WP48)
+    POST /api/voice/session                          an in-app call room (WP61)
     GET  /api/everyday-jobs                          the everyday-jobs switches (WP49)
     PUT  /api/everyday-jobs                          save the everyday-jobs switches (WP49)
     GET  /api/billing                                plan + billing state (WP32)
@@ -457,6 +458,22 @@ class Handler(SimpleHTTPRequestHandler):
             return
         self._send_json(status, payload)
 
+    # -- WP61 routes ------------------------------------------------------
+
+    def _api_voice_session(self) -> None:
+        # The answer carries a room join token: no-store (as every
+        # JSON answer here), and the request log never sees bodies.
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        try:
+            status, payload = self._auth.voice_session_for(owner_id)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, payload)
+
     # -- WP48 routes ------------------------------------------------------
 
     def _api_usage(self) -> None:
@@ -657,6 +674,9 @@ class Handler(SimpleHTTPRequestHandler):
         parts = urllib.parse.urlsplit(self.path)
         if parts.path == "/auth/logout":
             self._logout()
+            return
+        if parts.path == "/api/voice/session":
+            self._api_voice_session()
             return
         if parts.path == "/api/jobs":
             self._api_jobs_post()

@@ -120,6 +120,21 @@ from typing import Any
 
 logger = logging.getLogger("mwp_voice.livekit_worker")
 
+from .app_voice import (
+    AGENT_NAME as APP_AGENT_NAME,
+    APP_IDENTITY,
+    CAP_END_LINE,
+    CAP_WARNING_LINE,
+    OWNER_JOIN_TIMEOUT_SECONDS,
+    SESSION_CAP_SECONDS,
+    SESSION_WARNING_SECONDS,
+    app_greeting,
+    app_session_metadata,
+    app_session_refusal,
+    claim_app_room,
+    workspace_id,
+)
+from .idle_watch import IdleWatch, resolve_idle_timing
 from .business_registry import (
     BusinessRecord,
     FileBusinessRegistry,
@@ -446,7 +461,11 @@ class _EngineAgent:
                 self._mwp_consumed: str | None = None
 
             async def on_enter(self) -> None:
-                result = self._mwp_engine.start(owner_confirmed=False)
+                # WP61: an in-app owner is verified by their sign-in,
+                # so the engine skips the "am I speaking with" step.
+                result = self._mwp_engine.start(
+                    owner_confirmed=bool(getattr(self._mwp_engine, "_in_app", False))
+                )
                 for line in result.say:
                     await self.session.say(line, allow_interruptions=True)
 
@@ -490,6 +509,7 @@ class _FreeAgent:
         llm: Any,
         caller_verified: bool = True,
         morning_call: bool = False,
+        in_app: bool = False,
     ) -> Any:
         from livekit.agents import Agent, function_tool
 
@@ -512,12 +532,20 @@ class _FreeAgent:
                         caller_verified=caller_verified,
                         morning_call=morning_call,
                         tz=_owner_tz(state),
+                        in_app=in_app,
                     ),
                     llm=llm,
                 )
                 self._mwp_state = state
 
             async def on_enter(self) -> None:
+                if in_app and caller_verified:
+                    # WP61: the owner opened the app and tapped to
+                    # talk; they are verified by their sign-in.
+                    await self.session.say(
+                        app_greeting(assistant_name), allow_interruptions=True
+                    )
+                    return
                 if morning_call and caller_verified:
                     # The morning brief call (docs/morning-call-script.md):
                     # we rang the owner's own number, so the call opens
@@ -803,6 +831,99 @@ async def _await_callee(ctx: Any) -> bool:
     return True
 
 
+def _app_job_workspaces(metadata: Any) -> set[str]:
+    """The workspace ids this worker would open for an app job."""
+    meta = app_session_metadata(metadata) or {}
+    ids: set[str] = set()
+    registry = _business_registry()
+    if registry is not None:
+        record = registry.by_id(meta.get("business_id")) if meta.get("business_id") else None
+        if record is not None:
+            found = workspace_id(record.workspace_root)
+            if found:
+                ids.add(found)
+        return ids
+    found = workspace_id(resolve_workspace_dir())
+    if found:
+        ids.add(found)
+    return ids
+
+
+async def _request_fnc(req: Any) -> None:
+    """Accept a job, unless it is an app call this worker must not answer.
+
+    An app call minted for another workspace is rejected here, before
+    the job starts, so LiveKit offers it to another worker. Several
+    workers can share one LiveKit project and agent name, and only the
+    one holding that workspace may answer. A room already answered once
+    is rejected too: a join token replayed after the call ended would
+    otherwise start a second call from the same room.
+    Every other job is accepted exactly as before.
+    """
+    job = getattr(req, "job", None)
+    metadata = getattr(job, "metadata", None)
+    meta = app_session_metadata(metadata)
+    if meta is not None:
+        room = str(getattr(getattr(job, "room", None), "name", "") or "")
+        if meta.get("workspace") not in _app_job_workspaces(metadata):
+            logger.info("app call offered to the wrong worker; passing it on")
+            await req.reject()
+            return
+        if not claim_app_room(room):
+            logger.warning("app call room %s already answered; refused", room)
+            await req.reject()
+            return
+    await req.accept()
+
+
+async def _await_app_owner(ctx: Any) -> bool:
+    """Wait for the app session's owner to join (WP61); False on timeout."""
+    try:
+        await asyncio.wait_for(
+            ctx.wait_for_participant(identity=APP_IDENTITY),
+            timeout=OWNER_JOIN_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        logger.warning("app session: the owner did not join; closing the room")
+        return False
+    return True
+
+
+async def _app_session_cap(
+    ctx: Any,
+    session: Any,
+    *,
+    warn_after: float = SESSION_WARNING_SECONDS,
+    end_after: float = SESSION_CAP_SECONDS,
+    sleep: Any = None,
+    before_line: Any = None,
+) -> None:
+    """The thirty-minute safety cap on an app call (WP61).
+
+    A spoken warning a minute before, then the closing line and the
+    room is deleted. The cap keeps an app tab left open from running
+    an agent (and its speech minutes) indefinitely.
+    """
+    sleep = sleep or asyncio.sleep
+    await sleep(warn_after)
+    if callable(before_line):
+        before_line()
+    try:
+        await session.say(CAP_WARNING_LINE, allow_interruptions=True)
+    except Exception:  # noqa: BLE001 - the session may already be gone
+        return
+    await sleep(max(0.0, end_after - warn_after))
+    try:
+        handle = session.say(CAP_END_LINE, allow_interruptions=False)
+        if hasattr(handle, "wait_for_playout"):
+            await handle.wait_for_playout()
+        elif asyncio.iscoroutine(handle) or isinstance(handle, asyncio.Future):
+            await handle
+    except Exception:  # noqa: BLE001 - end the call regardless
+        pass
+    await _hang_up(ctx)
+
+
 def call_context(metadata: str | None) -> dict[str, str]:
     """The dispatch metadata as a flat string dict (WP39).
 
@@ -1023,11 +1144,21 @@ async def _entrypoint(ctx: Any) -> None:
     from livekit.agents import AgentSession
 
     session_kwargs: dict[str, Any] = {}
+    # WP61: an in-app call is known from its dispatch metadata. It is
+    # an open line like a phone call, so it shares the phone's turn
+    # handling; what differs is who it is (verified by sign-in) and
+    # that it has no keypad.
+    app_meta = app_session_metadata(getattr(ctx.job, "metadata", None))
     # Turn timing (WP19): how long the session waits before answering,
     # and how quickly it yields when the owner speaks. The framework
     # defaults were the robotic pause and the talking-over of the live
     # tests; the tuned values live in voice_config.resolve_turn_timing.
     session_kwargs["turn_handling"] = resolve_turn_timing().session_turn_handling()
+    # Quiet calls (docs/idle-call-handling.md): the session marks the
+    # caller away after this much silence on both sides; the IdleWatch
+    # below turns that into a reminder, then a wrap-up.
+    idle_timing = resolve_idle_timing()
+    session_kwargs["user_away_timeout"] = idle_timing.reminder_after
     # Hosted inference speech (the dial's fast setting) when configured.
     if os.environ.get("MWP_STT_MODEL"):
         session_kwargs["stt"] = os.environ["MWP_STT_MODEL"]
@@ -1053,7 +1184,15 @@ async def _entrypoint(ctx: Any) -> None:
         pass  # VAD is an enhancement; the session still runs without it.
     session = AgentSession(**session_kwargs)
     await ctx.connect()
-    if not await _await_callee(ctx):
+    if app_meta is not None:
+        # WP61: wait for the signed-in owner (the token's identity)
+        # to be in the room, then check the room really is theirs.
+        # Anything else closes the room: no limited-mode fallback,
+        # because nobody but the owner can hold an app token.
+        if not await _await_app_owner(ctx):
+            await _hang_up(ctx)
+            return
+    elif not await _await_callee(ctx):
         return  # the callee never joined; nobody to talk to
     job_metadata = getattr(ctx.job, "metadata", None)
     is_outbound = outbound_wait_target(job_metadata) is not None
@@ -1067,7 +1206,9 @@ async def _entrypoint(ctx: Any) -> None:
             (getattr(room, "remote_participants", None) or {}).values()
         )
     caller_number = (
-        None if is_outbound else inbound_caller_number(room_participants)
+        None
+        if (is_outbound or app_meta is not None)
+        else inbound_caller_number(room_participants)
     )
     # Routing (WP23): with a business registry configured, this call
     # belongs to the business whose number was dialled (inbound) or
@@ -1092,8 +1233,28 @@ async def _entrypoint(ctx: Any) -> None:
                 caller_number=caller_number,
             )
             if business is None:
+                if app_meta is not None:
+                    await _hang_up(ctx)
+                    return
                 await _speak_not_in_service(ctx, session)
                 return
+    # WP61: an app call is accepted only when it was minted for the
+    # workspace this worker opens for it, and the room's owner is the
+    # app participant (not a phone leg). Anything else closes the
+    # room: no limited-mode fallback, because no caller is on a phone.
+    in_app = False
+    if app_meta is not None:
+        own_root = (
+            business.workspace_root if business is not None else resolve_workspace_dir()
+        )
+        refusal = app_session_refusal(
+            job_metadata, room_participants, own_workspace=workspace_id(own_root)
+        )
+        if refusal is not None:
+            logger.warning("app call refused: %s", refusal)
+            await _hang_up(ctx)
+            return
+        in_app = True
     if business is not None:
         bridge = _bridge_for_business(business)
         assistant_name = business.assistant_name or "Pal"
@@ -1127,7 +1288,7 @@ async def _entrypoint(ctx: Any) -> None:
     # (verified by construction); inbound jobs are verified only when
     # the SIP caller's number matches the owner number — in registry
     # mode, the routed business's owner number.
-    caller_verified = caller_is_verified(
+    caller_verified = in_app or caller_is_verified(
         outbound=is_outbound,
         caller_number=caller_number,
         owner_phone=owner_phone,
@@ -1136,8 +1297,14 @@ async def _entrypoint(ctx: Any) -> None:
     # over SIP) has DTMF for the PIN step; an in-app call does not,
     # and a spoken PIN never counts — so a keypad-less call cannot
     # approve a critical item at all.
-    keypad_available = call_has_keypad(
+    keypad_available = False if in_app else call_has_keypad(
         room_participants, outbound=is_outbound
+    )
+    logger.info(
+        "call opened: channel=%s verified=%s keypad=%s",
+        "app" if in_app else ("outbound" if is_outbound else "phone"),
+        caller_verified,
+        keypad_available,
     )
     # The read-back delivery sink (WP22): whichever conversation layer
     # this call runs, it exposes note_spoken; the hook below feeds it
@@ -1152,6 +1319,7 @@ async def _entrypoint(ctx: Any) -> None:
             caller_verified=caller_verified,
             caller_number=caller_number,
             keypad_available=keypad_available,
+            in_app=in_app,
         )
         delivery_sink = state
 
@@ -1171,6 +1339,7 @@ async def _entrypoint(ctx: Any) -> None:
             llm=resolve_llm_model(),
             caller_verified=caller_verified,
             morning_call=morning_call,
+            in_app=in_app,
         )
     else:
         engine = ConversationEngine(
@@ -1183,6 +1352,7 @@ async def _entrypoint(ctx: Any) -> None:
             caller_number=caller_number,
             morning_call=morning_call,
             keypad_available=keypad_available,
+            in_app=in_app,
         )
         delivery_sink = engine
         agent = _EngineAgent.build(bridge, engine)
@@ -1239,6 +1409,10 @@ async def _entrypoint(ctx: Any) -> None:
         digit = getattr(dtmf, "digit", "") or ""
         if not digit or delivery_sink is None:
             return
+        # Typing the PIN is the caller at work, not a quiet line.
+        reset = getattr(session, "reset_away_timer", None)
+        if callable(reset):
+            reset()
         if isinstance(delivery_sink, FreeCallState):
             if delivery_sink.pin_pending_id is None:
                 return
@@ -1255,7 +1429,78 @@ async def _entrypoint(ctx: Any) -> None:
                 )
 
     ctx.room.on("sip_dtmf_received", _on_dtmf)
+
+    # Quiet calls, every channel: a reminder after the silence, then a
+    # polite wrap-up, recorded in the audit trail, and the call ends.
+    channel = "app" if in_app else ("outbound" if is_outbound else "phone")
+
+    def _void_readback() -> None:
+        # The reminder (and the cap warning) is a question of its own: a
+        # yes after it must never approve the item read back before it.
+        forget = getattr(delivery_sink, "forget_readback_delivery", None)
+        if callable(forget):
+            forget()
+
+    async def _say_and_wait(line: str) -> None:
+        _void_readback()
+        handle = session.say(line, allow_interruptions=True)
+        wait = getattr(handle, "wait_for_playout", None)
+        if callable(wait):
+            await wait()
+
+    idle = IdleWatch(
+        say=_say_and_wait,
+        record=lambda reason: bridge.note_call_event(channel, reason),
+        hang_up=lambda: _hang_up(ctx),
+        timing=idle_timing,
+    )
+
+    def _on_user_state(event: Any) -> None:
+        idle.on_user_state(str(getattr(event, "new_state", "") or ""))
+
+    session.on("user_state_changed", _on_user_state)
+    background: list[Any] = []
+
+    async def _stop_background(*_: Any) -> None:
+        idle.cancel()
+        for task in background:
+            if not task.done():
+                task.cancel()
+
+    add_shutdown = getattr(ctx, "add_shutdown_callback", None)
+    if callable(add_shutdown):
+        add_shutdown(_stop_background)
+    if in_app:
+        # WP61: the call ends when the owner leaves the room (End
+        # call, a closed tab), and at the safety cap.
+        def _on_participant_left(participant: Any) -> None:
+            if str(getattr(participant, "identity", "") or "") == APP_IDENTITY:
+                asyncio.ensure_future(_hang_up(ctx))
+
+        ctx.room.on("participant_disconnected", _on_participant_left)
+
+        # A muted owner is not a quiet line: they muted on purpose
+        # (talking to a customer, say), so the silence does not count.
+        def _owner_mic(muted: bool) -> Any:
+            def _handler(participant: Any, publication: Any) -> None:
+                if str(getattr(participant, "identity", "") or "") == APP_IDENTITY:
+                    idle.set_paused(muted)
+                    reset = getattr(session, "reset_away_timer", None)
+                    if not muted and callable(reset):
+                        # Back from mute: the quiet stretch starts now.
+                        reset()
+
+            return _handler
+
+        ctx.room.on("track_muted", _owner_mic(True))
+        ctx.room.on("track_unmuted", _owner_mic(False))
     await session.start(agent, room=ctx.room)
+    if in_app:
+        background.append(
+            asyncio.ensure_future(
+                _app_session_cap(ctx, session, before_line=_void_readback)
+            )
+        )
     if is_outbound:
         # WP39: answering-machine detection, before the conversation
         # gets going. On a machine verdict the generic voicemail is
@@ -1287,7 +1532,7 @@ async def _entrypoint(ctx: Any) -> None:
 # place_outbound_call when it consumes a "place" decision.
 # ---------------------------------------------------------------------------
 
-AGENT_NAME = "my-work-pal"
+AGENT_NAME = APP_AGENT_NAME  # defined once, in app_voice (WP61)
 
 NOT_PROVISIONED_MESSAGE = (
     "outbound telephony is not provisioned: set MWP_OUTBOUND_TRUNK_ID, "
@@ -1629,7 +1874,11 @@ def main(argv: list[str] | None = None) -> int:
         if start_meeting_bot_in_background() is not None:
             print("Meeting bot driver: running (bots join meetings when auto-join is on).")
     agents.cli.run_app(
-        agents.WorkerOptions(entrypoint_fnc=_entrypoint, agent_name=AGENT_NAME)
+        agents.WorkerOptions(
+            entrypoint_fnc=_entrypoint,
+            request_fnc=_request_fnc,
+            agent_name=AGENT_NAME,
+        )
     )
     return 0
 
