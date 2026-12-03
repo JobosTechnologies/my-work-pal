@@ -15,7 +15,8 @@ docs/wiring-audit-2026-11-30.md. It adds:
   the owner, set a signed session cookie, and redirect to ``/app/``.
 * ``GET /api/me`` — the signed-in owner's email, name, business name
   and plan as JSON, or 401.
-* ``POST /auth/logout`` — clears the session cookie.
+* ``POST /auth/logout`` — ends the owner's sessions on every device
+  (WP52: bumps the server-side session version) and clears the cookie.
 * ``GET /api/wizard`` and ``PUT /api/wizard`` (WP29) — the setup
   wizard's state, read and merged per signed-in owner. The wizard's
   step 6 PIN is accepted only here, hashed on arrival with the
@@ -619,9 +620,20 @@ class AccountStore:
             # signed out by the upgrade.
             columns = {row["name"] for row in conn.execute("PRAGMA table_info(owners)")}
             if "session_version" not in columns:
-                conn.execute(
-                    "ALTER TABLE owners ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0"
-                )
+                try:
+                    conn.execute(
+                        "ALTER TABLE owners ADD COLUMN session_version "
+                        "INTEGER NOT NULL DEFAULT 0"
+                    )
+                except sqlite3.OperationalError:
+                    # Another process (an overlapping deploy, a CLI)
+                    # added it first; only a still-missing column is
+                    # a real failure.
+                    columns = {
+                        row["name"] for row in conn.execute("PRAGMA table_info(owners)")
+                    }
+                    if "session_version" not in columns:
+                        raise
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=10)

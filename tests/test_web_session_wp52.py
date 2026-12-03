@@ -96,6 +96,16 @@ def test_a_forged_or_stale_cookie_signs_nobody_out(server):
     assert server.request("GET", "/api/me", cookie=cookie)[0] == 200
 
 
+def test_a_stale_version_cookie_signs_nobody_out(server):
+    # Validly signed but from before a sign-out: it must not end the
+    # owner's newer sessions.
+    old = server.login("google")
+    server.request("POST", "/auth/logout", cookie=old)
+    fresh = server.login("google")
+    assert server.request("POST", "/auth/logout", cookie=old)[0] == 200
+    assert server.request("GET", "/api/me", cookie=fresh)[0] == 200
+
+
 def test_the_version_is_signed_and_cannot_be_edited(server):
     cookie = server.login("google")
     server.request("POST", "/auth/logout", cookie=cookie)
@@ -149,6 +159,7 @@ def test_success_and_redirects_are_not_logged(server, capsys):
     text = capsys.readouterr().err
     assert "SECRETCODE" not in text
     assert "/auth/google/start" not in text
+    assert '"GET / ' not in text
 
 
 def test_errors_are_logged_without_their_query(server, capsys):
@@ -163,4 +174,7 @@ def test_errors_are_logged_without_their_query(server, capsys):
 def test_redaction_covers_every_argument():
     assert serve_web._redact_query('"GET /a?b=c HTTP/1.1"') == '"GET /a?[redacted] HTTP/1.1"'
     assert serve_web._redact_query("no query here") == "no query here"
+    # A raw quote in the query does not end the redaction early.
+    line = 'GET /auth/google/callback?x"&code=SECRET HTTP/1.1'
+    assert "SECRET" not in serve_web._redact_query(line)
     assert serve_web._redact_query(404) == 404

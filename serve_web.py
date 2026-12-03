@@ -30,7 +30,7 @@ handful of routes before the file server sees them:
     POST /api/billing/portal                         Stripe billing portal (WP32)
     POST /api/billing/webhook                        Stripe webhooks (WP32)
     POST /api/admin/import-google-token              token relay (WP44)
-    POST /auth/logout                                clear the cookie
+    POST /auth/logout                                end sessions everywhere (WP52)
 
 WP41 adds the onboarding gate on top: a sign-in callback sends a
 wizard-incomplete owner to the setup wizard (/#/welcome/1) instead
@@ -793,7 +793,7 @@ class Handler(SimpleHTTPRequestHandler):
         super().log_message(fmt, *(_redact_query(a) for a in args))
 
 
-_QUERY = re.compile(r"\?[^\s\"]*")
+_QUERY = re.compile(r"\?\S*")
 
 
 def _redact_query(value):
