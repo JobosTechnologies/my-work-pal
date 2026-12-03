@@ -515,6 +515,11 @@ class GoogleWorkspaceClient(WorkspaceClient):
         # line from google_api.py), so surfaces like the daily brief can
         # show WHY Drive is quiet instead of a silent empty list.
         self.last_files_error: str | None = None
+        # WP53: the same for mail and calendar reads. An expired token
+        # must not look like a quiet inbox, so the brief can say the
+        # read failed instead of reporting "nothing new".
+        self.last_mail_error: str | None = None
+        self.last_calendar_error: str | None = None
 
     def acting_identity(self, family: str) -> str | None:
         """Domain-wide delegation impersonates delegate_email; that is who acts."""
@@ -554,8 +559,10 @@ class GoogleWorkspaceClient(WorkspaceClient):
         cmd = self._build_cmd("gmail", "search", query, "--max", str(max_results))
         rc, out, err = self._run(cmd)
         if rc != 0:
-            warnings.warn(f"mail_search failed: {err.strip() or out.strip()}")
+            self.last_mail_error = (err.strip() or out.strip()) or "mail_search failed"
+            warnings.warn(f"mail_search failed: {self.last_mail_error}")
             return []
+        self.last_mail_error = None
         result = self._parse_json(out)
         return result if isinstance(result, list) else []
 
@@ -568,8 +575,10 @@ class GoogleWorkspaceClient(WorkspaceClient):
         cmd = self._build_cmd("calendar", "list", "--start", start, "--end", end)
         rc, out, err = self._run(cmd)
         if rc != 0:
-            warnings.warn(f"calendar_list failed: {err.strip() or out.strip()}")
+            self.last_calendar_error = (err.strip() or out.strip()) or "calendar_list failed"
+            warnings.warn(f"calendar_list failed: {self.last_calendar_error}")
             return []
+        self.last_calendar_error = None
         result = self._parse_json(out)
         return result if isinstance(result, list) else []
 

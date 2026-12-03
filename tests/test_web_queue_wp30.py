@@ -433,3 +433,14 @@ def test_worker_error_status_is_502_not_data(server):
     assert status == 502
     assert payload["error"] == "workspace_api_error"
     assert "items" not in payload
+
+
+def test_scan_passes_connection_health_through(server):
+    # WP53: the worker's connection statuses reach the app unchanged.
+    connections = {"checked_at": "2026-12-03T08:00:00+00:00",
+                   "problems": {"email": "reconnect"}}
+    server.worker.scan_result = (200, {**WORKER_SCAN, "connections": connections})
+    cookie = server.login("google")
+    status, payload = server.get_json("/api/scan", cookie)
+    assert status == 200
+    assert payload["connections"] == connections
