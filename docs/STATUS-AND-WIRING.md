@@ -185,9 +185,12 @@ first two groups.
 Facts about Lindy and MyCo are from `docs/competitor-teardown-lindy-myco-2026-12-01.md`
 (firsthand trial-account evidence plus their published pricing). Wajo AI
 facts are from the owner's screenshots of its Facebook ad and comments,
-2026-12-02. The "$20 assistant" column means the general chat assistants
-people already pay ~$20/month for (Meta AI / Muse class), which
-commenters on the Wajo ad named as the alternative.
+2026-12-02. Nomadian, Meta Muse and Grok were added 2026-12-03 from
+their official sites and cited coverage. The full competitor write-up,
+one section per rival with sources, is `docs/COMPETITORS.md`. The "$20
+assistant" column means the general chat assistants people already pay
+~$20/month for (Meta AI / Muse class), which commenters on the Wajo ad
+named as the alternative.
 
 | Capability area | WorkPal vs the field | Why (one line) |
 |---|---|---|
@@ -207,6 +210,11 @@ commenters on the Wajo ad named as the alternative.
 | Data practices | AHEAD | WorkPal is open source and shares nothing with advertising partners; Wajo's privacy notice shares data with ad partners (per its own notice, via the Dec 2 screenshots) |
 | Team / multi-user | BEHIND | Lindy has members, roles, and per-seat plans today; WorkPal is single-owner |
 | Mobile | BEHIND | MyCo works by text on any phone today; WorkPal's mobile app is not built |
+| AI teammates as the product story | BEHIND | Nomadian sells twelve named role specialists led by a team lead who checks their work; WorkPal presents one assistant whose skills an owner cannot see as a team |
+| Finished documents as deliverables | BEHIND | Nomadian results open as editable docs, sheets and slides; WorkPal delivers briefs, drafts and queued actions, mostly as text |
+| Live web and social awareness | BEHIND | Grok answers from live web and X search with citations; WorkPal answers from the owner's own data, with no live lookup wired for owner questions |
+| Acting in a visible browser | BEHIND | Meta Muse completes web tasks in a browser window the user watches; WorkPal acts through APIs and its approval gateway, with no user-watched browser surface |
+| Launch demand engine | BEHIND | Nomadian is filling 30,000 beta seats behind a $500K prize leaderboard before launch; WorkPal has no waitlist campaign, and the referral loop is not built |
 
 Net read: WorkPal is ahead exactly where its design says it should be
 (enforced approvals, published price, open code) and behind on reach and
@@ -392,6 +400,9 @@ is a regression you introduced.
   provisioning gap WP44 was built to close.
 - `docs/competitor-teardown-lindy-myco-2026-12-01.md` — the competitor
   evidence behind section 3, including what not to copy.
+- `docs/COMPETITORS.md`: the full competitive field in one document:
+  Lindy, MyCo, Wajo AI, Nomadian, Meta Muse and Grok, each with pricing,
+  channels, strongest moves, and what WorkPal must match or can beat.
 - `docs/go-live-checklist.md` — the worker go-live sitting, step by step
   with proof lines.
 - `docs/morning-call-script.md` — the target script for the morning call.
