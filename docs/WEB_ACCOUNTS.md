@@ -213,11 +213,11 @@ deliberate dismissal, so it settles.)
 ### Which owner is mapped
 
 `MWP_WORKER_API_BASE` + `MWP_WORKER_API_TOKEN` configure one mapping:
-the pilot's. It serves the business whose record name equals
-`MWP_PILOT_BUSINESS_NAME`; when that variable is unset, it serves the
-store's *only* business — and stops serving anyone the moment a
-second business exists, so the pilot queue can never leak to a later
-signup. The matching rule is shaped as a mapping list
+the pilot's. Since WP50 it serves only the business whose immutable
+record id equals `MWP_PILOT_BUSINESS_ID`; with that variable unset it
+serves nobody (and the web service warns at boot). Business names
+never map an owner: names are owner-editable in the wizard, so a name
+match let any account claim the pilot by renaming its business. The matching rule is shaped as a mapping list
 (`WebAuthConfig.worker_mappings()`), so a per-business map can
 replace the environment construction later without touching the
 routes. An unmapped owner gets `{"wired": false}` and the app keeps
@@ -259,7 +259,7 @@ Web service (`my-work-pal-web`):
 | --- | --- | --- |
 | `MWP_WORKER_API_BASE` | yes, for WP30 | Base URL of the worker's internal API, over Railway private networking: `http://my-work-pal.railway.internal:8765` (the worker service's internal hostname, port matching `MWP_WORKSPACE_API_PORT`). |
 | `MWP_WORKER_API_TOKEN` | yes, for WP30 | The same shared secret as the worker's `MWP_WORKSPACE_API_TOKEN`. |
-| `MWP_PILOT_BUSINESS_NAME` | no | The business record name the mapping serves. Unset means "the store's only business" (the pilot deployment's shape today). |
+| `MWP_PILOT_BUSINESS_NAME` | no — ignored since WP50 | No longer read for mapping; if set, the web service warns at boot. Remove it. The pilot is mapped by `MWP_PILOT_BUSINESS_ID`. |
 
 Private networking note: Railway's service-to-service network is
 IPv6, so the worker's API server binds the IPv6 wildcard (dual-stack
@@ -350,7 +350,7 @@ exactly the WP29-era preview: localStorage only.
 None. WP31 rides the WP30 variables on both services
 (`MWP_WORKSPACE_API_TOKEN` / `MWP_WORKSPACE_API_PORT` on the
 worker; `MWP_WORKER_API_BASE` / `MWP_WORKER_API_TOKEN` /
-`MWP_PILOT_BUSINESS_NAME` on the web). No new variable is read or
+`MWP_PILOT_BUSINESS_ID` on the web since WP50). No new variable is read or
 required by either side.
 
 ## Billing (WP32)
@@ -506,9 +506,8 @@ siblings of the pilot workspace (`MWP_BUSINESS_REGISTRY` and
 
 **Worker mapping by identity.** A deployment mapping may carry the
 web business id (`MWP_PILOT_BUSINESS_ID`); `_worker_for` resolves
-by that id first, and a mapping with an id set serves only that
-business. The `MWP_PILOT_BUSINESS_NAME` pin keeps working when no
-id is configured.
+by that id only (WP50: the name pin and the lone-business fallback
+are gone).
 
 **PIN resolution order.** Both approval doors judge a business's
 PIN the same way: `MWP_OWNER_PIN_HASH` (the pilot's env override)
@@ -590,7 +589,7 @@ unmapped one. That flag is what the card opens on ("Set" / "Not
 set").
 
 **Pilot note.** The pilot workspace is hand-placed and its web
-account is name-pinned to it (`MWP_PILOT_BUSINESS_NAME`), so once
+account is pinned to it by id (`MWP_PILOT_BUSINESS_ID`, WP50), so once
 Ibrahim's account maps to the pilot workspace he sets his pilot
 PIN through this card like any owner: it lands in the pilot
 workspace's `owner.pin_hash` and both doors pick it up. The env
@@ -875,7 +874,7 @@ Sign out, with the same POST and the same failure line.
 | `STRIPE_WEBHOOK_SECRET` | no (WP32) | The signing secret of the Stripe webhook endpoint. |
 | `STRIPE_PRICE_WORKPAL` | no (WP32) | The Price id of the $79/mo WorkPal price. |
 | `STRIPE_PRICE_TEAM` | no (WP32) | The Price id of the $149/mo WorkPal Team price. |
-| `MWP_PILOT_BUSINESS_ID` | no (WP44) | The web business id the deployment's worker mapping serves, matched before the business name. |
+| `MWP_PILOT_BUSINESS_ID` | **yes, for the worker mapping** (WP44, required since WP50) | The pilot business record's id (`biz_…`). The only way an owner is mapped to the worker; unset or unmatched, nobody is wired and the web service warns at boot. |
 | `MWP_IMPORT_KEY` | no (WP44) | Gates the one-delivery token relay. Unset, the relay answers 503. Set it for a delivery, then remove it. Never in code or git. |
 
 ## Redirect URIs to register

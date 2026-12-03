@@ -273,6 +273,44 @@ def test_no_business_id_means_nobody_is_wired(tmp_path):
     assert pinned.mapping_warnings() == []
 
 
+def test_rename_attack_on_a_name_pinned_deployment(tmp_path):
+    """WP50: the live pilot's exact shape before WP50 — name pin only.
+
+    A stranger renames its business to the pilot's name. Before WP50
+    that wired the stranger to the pilot's worker (queue, PIN, sends).
+    """
+    running = RunningServer(
+        tmp_path, pilot_business_name="Ada Lovelace's business"
+    )
+    running.service.no_autopin = True  # MWP_PILOT_BUSINESS_ID never set
+    try:
+        running.login("google")  # the pilot: "Ada Lovelace's business"
+        stranger = running.login("microsoft")
+        status, _, _ = running.request(
+            "PUT",
+            "/api/wizard",
+            cookie=stranger,
+            body=json.dumps({"business_name": "Ada Lovelace's business"}).encode(),
+        )
+        assert status == 200
+        status, payload = running.get_json("/api/queue", stranger)
+        assert payload["wired"] is False
+        assert running.worker.calls == []
+    finally:
+        running.stop()
+
+
+def test_an_id_matching_no_record_is_warned_at_boot(tmp_path):
+    running = RunningServer(tmp_path, pilot_business_id="biz_typo")
+    try:
+        running.login("google")
+        lines = running.service.mapping_warnings()
+        assert any("matches no business record" in line for line in lines)
+        assert all("biz_typo" not in line for line in lines)  # never the value
+    finally:
+        running.stop()
+
+
 def test_renaming_to_the_pilots_name_does_not_take_over_the_pilot(server):
     """WP50: a name-alike account never inherits the pilot's worker."""
     pilot = server.login("google")  # first business: pinned as the pilot

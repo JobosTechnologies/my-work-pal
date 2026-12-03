@@ -691,6 +691,6 @@ if __name__ == "__main__":
     port = int(os.environ.get("PORT", "8080"))
     server = make_server(port)
     # WP50: say plainly, at boot, when no owner can reach the worker.
-    for line in server.auth_service.config.mapping_warnings():  # type: ignore[attr-defined]
+    for line in server.auth_service.mapping_warnings():  # type: ignore[attr-defined]
         print(f"WARNING worker mapping: {line}", file=sys.stderr, flush=True)
     server.serve_forever()

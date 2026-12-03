@@ -1187,6 +1187,28 @@ class AuthService:
                 return WorkerApiClient(mapping, http_json=self._worker_http)
         return None
 
+    def mapping_warnings(self) -> list[str]:
+        """Boot-time mapping warnings, config plus the store (WP50).
+
+        Adds the case config alone cannot see: an id that is set but
+        matches no business record (a typo, or a truncated paste),
+        which would otherwise leave every app at ``wired: false`` with
+        a clean boot log. Never prints the id's value.
+        """
+        lines = list(self.config.mapping_warnings())
+        wanted = {m.business_id for m in self.config.worker_mappings() if m.business_id}
+        if wanted:
+            with self.store._connect() as conn:
+                rows = conn.execute("SELECT record FROM businesses").fetchall()
+            known = {json.loads(r["record"]).get("business_id") for r in rows}
+            if not wanted & known:
+                lines.append(
+                    "MWP_PILOT_BUSINESS_ID is set but matches no business record in "
+                    "the accounts store: no owner is wired. Check the value against "
+                    "the pilot business record's id."
+                )
+        return lines
+
     def _deployment_worker(self) -> WorkerApiClient | None:
         """The deployment's worker client, whichever business asks.
 
