@@ -974,6 +974,11 @@ class M365GraphClient(WorkspaceClient):
     def _normalize_event(e: Mapping[str, Any]) -> dict[str, Any]:
         start = (e.get("start", {}) or {}).get("dateTime")
         end = (e.get("end", {}) or {}).get("dateTime")
+        if e.get("isAllDay") and start:
+            # An all-day event is a date, not midnight UTC: shifted to
+            # the owner's timezone it would land on the day before.
+            start = str(start)[:10]
+            end = str(end)[:10] if end else end
         attendees = []
         for a in e.get("attendees", []) or []:
             addr = ((a.get("emailAddress", {}) or {}).get("address")) if isinstance(a, Mapping) else None

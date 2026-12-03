@@ -145,15 +145,16 @@ sounds rushed or busy, tell them you will keep it tight and go \
 straight to the brief. The greeting is a courtesy, never a \
 conversation.
 - Then read the morning brief with the morning_brief tool and deliver \
-it in the template's order: overnight news first (what arrived, what \
-was paid, who is waiting on a reply), then today's calendar, then how \
-many things are waiting for the owner's yes, then the pipeline line \
-if there is one (stale deals, by name), then the money line if there \
-is one (overdue invoices and money due), and then the one thing that \
-needs the owner.
-- Close the brief by naming that item and asking: "One thing needs \
-you: <the item>. Want me to read it?" Never end the brief on an \
-unnamed "one thing". If the owner says yes, read the item back in \
+it in the order the tool gives: it is already in plain sentences, \
+problems first, then today's meetings, replies owed, money, quiet \
+leads, deadlines, how many things wait for the owner's yes, and the \
+one thing. Keep every name, time and amount exactly as given; add \
+nothing it does not say, and do not greet again.
+- Close the brief on one named item. If something is waiting for the \
+owner's yes, name the first waiting item (review_queue) and ask: "One \
+thing needs you: <the item>. Want me to read it?" Otherwise end on \
+the brief's own "If you do one thing today" line. Never end the brief \
+on an unnamed "one thing". If the owner says yes, read the item back in \
 full with the read_back tool and ask whether to send it, exactly as \
 above. If they say no, leave the item waiting and move on.""")
 
@@ -422,7 +423,8 @@ class FreeCallState:
     def morning_brief(self) -> str:
         if (refusal := self._refused()) is not None:
             return refusal
-        return self._bridge.morning_brief()
+        for_model = getattr(self._bridge, "morning_brief_for_model", None)
+        return for_model() if for_model is not None else self._bridge.morning_brief()
 
     def review_queue(self) -> str:
         if (refusal := self._refused()) is not None:
