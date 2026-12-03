@@ -323,4 +323,13 @@ def test_mapped_reset_reports_an_operator_override(mapped):
     _, headers = _round_trip(mapped, cookie)
     status, payload = _reset(mapped, cookie, _grant_cookie(headers))
     assert (status, payload["code"]) == (409, "pin_overridden")
-    assert "support" in payload["error"]
+    assert "support@jobos.us" in payload["error"]
+    assert "one business day" in payload["error"]
+
+
+def test_the_pin_card_shows_the_support_contact():
+    html = (ROOT / "ui" / "app" / "index.html").read_text(encoding="utf-8")
+    section = html[html.index('id="pin-section"'):]
+    section = section[:section.index("</section>")]
+    assert 'href="mailto:support@jobos.us"' in section
+    assert "one business day" in section

@@ -780,6 +780,10 @@ class PinResetRefused(AuthError):
         self.why = why
 
 
+# The support contact the app shows (CEO, 2026-12-03): one address and
+# a one-business-day reply.
+SUPPORT_EMAIL = "support@jobos.us"
+
 PIN_RESET_COOKIE = "mwp_pin_reset"
 PIN_RESET_TTL_SECONDS = 10 * 60
 
@@ -1644,7 +1648,8 @@ class AuthService:
         if status == 409 and result.get("error") == "pin_overridden":
             return 409, {
                 "error": "Your PIN is managed by WorkPal support on this workspace, "
-                         "so it could not be reset here. Contact support.",
+                         "so it could not be reset here. Email " + SUPPORT_EMAIL
+                         + " and we’ll reply within one business day.",
                 "code": "pin_overridden", "wired": True, "reachable": True,
             }
         if status != 200:
