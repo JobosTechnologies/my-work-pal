@@ -503,6 +503,15 @@ class WorkerApiClient:
             body["current_pin"] = current_pin
         return self._call("POST", "/internal/pin", body)
 
+    def reset_pin_hash(self, pin_hash: str) -> tuple[int, dict]:
+        """WP56: set a new PIN hash after a re-sign-in reset.
+
+        The worker trusts the web tier's re-sign-in (this API is
+        reached only with the shared bearer token), sets the hash with
+        no current PIN, and clears the PIN lockouts.
+        """
+        return self._call("POST", "/internal/pin/reset", {"pin_hash": pin_hash})
+
     def create_job(self, kind: str) -> tuple[int, dict]:
         """WP47: record a starter job on the worker for this workspace."""
         return self._call("POST", "/internal/jobs", {"kind": kind})
@@ -699,27 +708,80 @@ class AccountStore:
 
 
 class StateStore:
-    """Single-use OAuth state tokens, ten-minute life, in memory."""
+    """Single-use OAuth state tokens, ten-minute life, in memory.
+
+    WP56: a state carries its purpose — an ordinary sign-in, or a PIN
+    reset bound to the signed-in owner who started it — so a reset
+    round trip can never be replayed as a sign-in, or the other way.
+    """
 
     def __init__(self) -> None:
-        self._states: dict[str, tuple[str, float]] = {}
+        self._states: dict[str, tuple[str, float, str, str | None]] = {}
         self._lock = threading.Lock()
 
-    def issue(self, provider_name: str) -> str:
+    def issue(
+        self, provider_name: str, purpose: str = "sign_in", owner_id: str | None = None
+    ) -> str:
         state = secrets.token_urlsafe(32)
         with self._lock:
-            self._states[state] = (provider_name, time.time() + STATE_TTL_SECONDS)
+            self._states[state] = (
+                provider_name, time.time() + STATE_TTL_SECONDS, purpose, owner_id
+            )
         return state
 
-    def consume(self, state: str | None, provider_name: str) -> bool:
+    def consume_entry(self, state: str | None, provider_name: str) -> dict | None:
+        """The state's purpose and owner, once; None if unknown or stale."""
         if not state:
-            return False
+            return None
         with self._lock:
             entry = self._states.pop(state, None)
         if entry is None:
+            return None
+        provider, expires, purpose, owner_id = entry
+        if provider != provider_name or time.time() > expires:
+            return None
+        return {"purpose": purpose, "owner_id": owner_id}
+
+    def consume(self, state: str | None, provider_name: str) -> bool:
+        entry = self.consume_entry(state, provider_name)
+        return entry is not None and entry["purpose"] == "sign_in"
+
+
+PIN_RESET_COOKIE = "mwp_pin_reset"
+PIN_RESET_TTL_SECONDS = 10 * 60
+
+
+class PinResetGrants:
+    """WP56: single-use PIN-reset grants, ten-minute life, in memory.
+
+    A grant is issued only after the owner has signed in again with
+    the same provider account (see AuthService.complete_callback); it
+    is bound to that owner and lets exactly one new PIN be set without
+    the old one. It rides an HttpOnly cookie scoped to the reset route,
+    never a URL. A restart drops every grant — the owner signs in again.
+    """
+
+    def __init__(self) -> None:
+        self._grants: dict[str, tuple[str, float]] = {}
+        self._lock = threading.Lock()
+
+    def issue(self, owner_id: str, now: float | None = None) -> str:
+        grant = secrets.token_urlsafe(32)
+        now = time.time() if now is None else now
+        with self._lock:
+            self._grants[grant] = (owner_id, now + PIN_RESET_TTL_SECONDS)
+        return grant
+
+    def consume(self, grant: str | None, owner_id: str, now: float | None = None) -> bool:
+        if not grant:
             return False
-        provider, expires = entry
-        return provider == provider_name and time.time() <= expires
+        now = time.time() if now is None else now
+        with self._lock:
+            entry = self._grants.pop(grant, None)
+        if entry is None:
+            return False
+        bound, expires = entry
+        return hmac.compare_digest(bound, owner_id) and now <= expires
 
 
 def _b64encode(raw: bytes) -> str:
@@ -827,6 +889,7 @@ class AuthService:
         self.config = config
         self.store = AccountStore(config.accounts_db)
         self.states = StateStore()
+        self.pin_reset_grants = PinResetGrants()
         self._http_post = http_post or http_post_form
         self._http_get = http_get or http_get_json
         self._worker_http = worker_http
@@ -863,8 +926,55 @@ class AuthService:
         }
         return f"{provider.authorize_url}?{urllib.parse.urlencode(params)}"
 
+    def pin_reset_url(self, owner_id: str) -> str:
+        """WP56: the provider sign-in that proves a PIN reset.
+
+        The owner signs in again with the account they signed up with
+        (same provider; ``login_hint`` steers to it). Microsoft is
+        asked to re-prompt for credentials; Google has no such switch,
+        so it shows its account chooser. Either way a stolen app
+        session alone cannot finish this: it needs the owner's own
+        Google or Microsoft account.
+        """
+        owner = self.store.get_owner_by_id(owner_id)
+        if owner is None:
+            raise AuthError("sign in first")
+        provider_name = owner["provider"]
+        provider = self.config.provider(provider_name)
+        if not provider.client_secret:
+            raise NotConfigured(
+                f"{provider_name} sign-in is not configured on this server yet"
+            )
+        state = self.states.issue(provider_name, purpose="pin_reset", owner_id=owner_id)
+        params = {
+            "client_id": provider.client_id,
+            "redirect_uri": self.config.redirect_uri(provider_name),
+            "response_type": "code",
+            "scope": SCOPES,
+            "state": state,
+            "prompt": "login" if provider_name == "microsoft" else "select_account",
+        }
+        if owner.get("email"):
+            params["login_hint"] = owner["email"]
+        return f"{provider.authorize_url}?{urllib.parse.urlencode(params)}"
+
     def handle_callback(self, provider_name: str, code: str, state: str | None) -> dict:
         """Finish a sign-in; returns the owner row. Raises AuthError."""
+        purpose, owner = self.complete_callback(provider_name, code, state)
+        if purpose != "sign_in":
+            raise AuthError("this sign-in link has expired or was already used")
+        return owner
+
+    def complete_callback(
+        self, provider_name: str, code: str, state: str | None
+    ) -> tuple[str, dict]:
+        """Finish a provider round trip: (purpose, owner). Raises AuthError.
+
+        ``sign_in`` finds or creates the owner, as always. ``pin_reset``
+        (WP56) creates nothing: the account that signed in must be the
+        very owner who started the reset — same provider, same subject
+        — or the reset is refused.
+        """
         provider = self.config.provider(provider_name)
         if not provider.client_secret:
             raise NotConfigured(
@@ -872,7 +982,8 @@ class AuthService:
             )
         if not code:
             raise AuthError("the sign-in callback arrived without a code")
-        if not self.states.consume(state, provider_name):
+        entry = self.states.consume_entry(state, provider_name)
+        if entry is None:
             raise AuthError("this sign-in link has expired or was already used")
         token = self._http_post(
             provider.token_url,
@@ -890,6 +1001,15 @@ class AuthService:
         profile = normalize_profile(
             provider_name, self._http_get(provider.userinfo_url, access_token)
         )
+        if entry["purpose"] == "pin_reset":
+            owner = self.store.get_owner(provider_name, profile["subject"])
+            if owner is None or owner["id"] != entry["owner_id"]:
+                raise AuthError(
+                    "you signed in with a different account, so your PIN was not reset"
+                )
+            return "pin_reset", owner
+        if entry["purpose"] != "sign_in":
+            raise AuthError("this sign-in link has expired or was already used")
         owner = self._find_or_create(provider_name, profile)
         # WP44: sign-in is the provisioning retry point — a business
         # whose wizard finished but whose worker setup has not landed
@@ -899,7 +1019,7 @@ class AuthService:
             self._attempt_provisioning(owner["id"])
         except Exception:
             pass
-        return owner
+        return "sign_in", owner
 
     def _find_or_create(self, provider_name: str, profile: dict) -> dict:
         owner = self.store.get_owner(provider_name, profile["subject"])
@@ -1457,6 +1577,51 @@ class AuthService:
         self.store.save_business(owner_id, business)
         return 200, {"wired": True, "reachable": True, "pin_configured": True}
 
+    def reset_pin_for(
+        self, owner_id: str, grant: str | None, payload: object
+    ) -> tuple[int, dict]:
+        """(status, payload) for PUT /api/settings/pin/reset (WP56).
+
+        A forgotten PIN is replaced without the old one, but only with
+        a reset grant — issued after the owner signed in again with
+        their own account, bound to them, single use, ten minutes.
+        The new PIN is validated before the grant is spent, so a typo
+        does not cost the sign-in. On the worker the reset also clears
+        the PIN lockouts: the fresh sign-in is the proof they guard.
+        """
+        business = self._business_or_raise(owner_id)
+        pin = _validate_pin_payload(payload)
+        if not self.pin_reset_grants.consume(grant, owner_id):
+            return 403, {
+                "error": "Your reset has expired. Tap Forgot your PIN and sign in again.",
+                "code": "reset_expired",
+            }
+        pin_hash = hash_pin(pin)
+        client = self._worker_for(business)
+        if client is None:
+            with _PIN_CHANGE_LOCK:
+                business = self._business_or_raise(owner_id)
+                business["pin_hash"] = pin_hash
+                business.pop("pin_change_failures", None)
+                business.pop("pin_change_locked_until", None)
+                self.store.save_business(owner_id, business)
+            return 200, {"wired": False, "pin_configured": True}
+        try:
+            status, result = client.reset_pin_hash(pin_hash)
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
+        if status == 409 and result.get("error") == "pin_overridden":
+            return 409, {
+                "error": "Your PIN is managed by WorkPal support on this workspace, "
+                         "so it could not be reset here. Contact support.",
+                "code": "pin_overridden", "wired": True, "reachable": True,
+            }
+        if status != 200:
+            return self._unreachable("workspace_api_error")
+        business["pin_hash"] = pin_hash
+        self.store.save_business(owner_id, business)
+        return 200, {"wired": True, "reachable": True, "pin_configured": True}
+
     # -- starter jobs (WP47) ---------------------------------------------
     #
     # The app home's starter chips. A start is forwarded to the
@@ -1950,7 +2115,7 @@ _PIN_CHANGE_WORDS = {
     "current_pin_incorrect": "That is not your current PIN, so your PIN has not changed.",
     "pin_locked": (
         "Too many wrong PINs, so PIN changes and approvals are paused. "
-        "Your PIN is unchanged. Try again in 30 minutes."
+        "Your PIN is unchanged. Try again in 30 minutes, or tap Forgot your PIN."
     ),
 }
 
