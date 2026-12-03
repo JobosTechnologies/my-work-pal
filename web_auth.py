@@ -1427,12 +1427,18 @@ class AuthService:
             # hash provisioning will hand the worker), so the record
             # judges the current PIN, with the same failure limit
             # the worker's gate applies.
-            refusal = _record_pin_change_refusal(business, current_pin)
-            if refusal is not None:
+            # One lock around load, judge and save: the server is
+            # threaded, and without it a burst of parallel guesses
+            # would each append to the same stale failure list and
+            # count as one (the last save wins).
+            with _PIN_CHANGE_LOCK:
+                business = self._business_or_raise(owner_id)
+                refusal = _record_pin_change_refusal(business, current_pin)
+                if refusal is not None:
+                    self.store.save_business(owner_id, business)
+                    return 409, refusal
+                business["pin_hash"] = pin_hash
                 self.store.save_business(owner_id, business)
-                return 409, refusal
-            business["pin_hash"] = pin_hash
-            self.store.save_business(owner_id, business)
             return 200, {"wired": False, "pin_configured": True}
         try:
             status, result = client.set_pin_hash(pin_hash, current_pin)
@@ -1943,8 +1949,8 @@ _PIN_CHANGE_WORDS = {
     "current_pin_required": "Enter your current PIN to change it.",
     "current_pin_incorrect": "That is not your current PIN, so your PIN has not changed.",
     "pin_locked": (
-        "Too many wrong PINs, so PIN changes and PIN approvals are paused "
-        "for now. Your PIN has not changed. Try again in 30 minutes."
+        "Too many wrong PINs, so PIN changes and approvals are paused. "
+        "Your PIN is unchanged. Try again in 30 minutes."
     ),
 }
 
@@ -1953,6 +1959,7 @@ _PIN_CHANGE_WORDS = {
 _PIN_CHANGE_FAILURE_LIMIT = 5
 _PIN_CHANGE_FAILURE_WINDOW = 60 * 60
 _PIN_CHANGE_LOCKOUT = 30 * 60
+_PIN_CHANGE_LOCK = threading.Lock()
 
 
 def _current_pin_of(payload: object) -> str | None:

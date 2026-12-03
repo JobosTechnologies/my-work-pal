@@ -359,6 +359,22 @@ def test_unmapped_change_guessing_locks(unmapped):
     assert "000000" not in json.dumps(record)
 
 
+def test_unmapped_parallel_guesses_each_count(unmapped):
+    # Code review (WP51): without one lock around load-judge-save, a
+    # burst of parallel guesses counted as a single failure.
+    import concurrent.futures
+
+    cookie = unmapped.login("google")
+    unmapped.put_json("/api/settings/pin", cookie, {"pin": PIN, "confirm": PIN})
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        codes = list(pool.map(
+            lambda _: _put(unmapped, cookie, current_pin="000000")[1]["code"],
+            range(8),
+        ))
+    assert codes.count("pin_locked") >= 3  # guesses 5..8 all hit the lock
+    assert _put(unmapped, cookie, current_pin=PIN)[1]["code"] == "pin_locked"
+
+
 def test_record_lock_expires_and_starts_clean():
     business = {"pin_hash": web_auth.hash_pin(PIN)}
     for i in range(5):

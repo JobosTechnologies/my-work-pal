@@ -98,6 +98,7 @@ import hmac
 import json
 import os
 import re
+import threading
 import time
 from dataclasses import dataclass
 from datetime import timedelta
@@ -111,6 +112,13 @@ from typing import Any, Callable, Protocol
 CRITICAL_RISK_LEVEL = "high"
 
 MAX_PIN_ATTEMPTS = 3
+
+# WP51: one lock for every gate's read-judge-save in this process. The
+# phone gate (built once per call) and the app door (a fresh gate per
+# request) live in the same worker process and share the same store
+# files; without this, one gate's save of its stale in-memory copy
+# could wipe failures the other just recorded.
+_STORE_LOCK = threading.RLock()
 
 # WP51: the audit subject of a PIN change. A change is not a queued
 # action, so its records carry this fixed subject instead of an ID.
@@ -591,10 +599,30 @@ class PinGate:
         if self._store is not None:
             self._store.save(dict(self._attempts))
 
+    def _refresh(self) -> None:
+        """Re-read the persisted counts before changing them (WP51).
+
+        Another gate in this process (the app door, or another call)
+        may have recorded failures since this gate loaded; judging
+        from the files' current state means a save here never undoes
+        them. Gates without stores keep their in-memory state.
+        """
+        if self._store is not None:
+            self._attempts = self._store.load()
+        if self._account_store is not None:
+            self._account = self._account_store.load()
+
     def _judge(
         self, action_id: str, digits: str | None, *, spoken: bool = False
     ) -> PinCheck:
         """Judge one PIN candidate (keypad-exact, or spoken-refused)."""
+        with _STORE_LOCK:
+            self._refresh()
+            return self._judge_locked(action_id, digits, spoken=spoken)
+
+    def _judge_locked(
+        self, action_id: str, digits: str | None, *, spoken: bool = False
+    ) -> PinCheck:
         self._snapshot(action_id)
         if self.is_locked(action_id):
             # Held since an earlier call: the PIN is not judged at all
@@ -681,6 +709,11 @@ class PinGate:
         it. A match clears the account failure history, exactly as a
         verified approval does. Counts only: digits are never written.
         """
+        with _STORE_LOCK:
+            self._refresh()
+            return self._check_for_change_locked(digits)
+
+    def _check_for_change_locked(self, digits: str | None) -> PinCheck:
         if self.account_locked():
             return PinCheck(
                 verified=False, held=True, heard_digits=digits is not None,

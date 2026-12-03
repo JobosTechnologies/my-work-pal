@@ -272,3 +272,18 @@ def test_real_workspace_persists_app_failures_across_service_restarts(tmp_path, 
     again = WorkspaceApiService(VoiceBridge.open(root), pin_hash=PIN_HASH, env={})
     status, payload = again.approve(action["id"], {**OK, "pin": WRONG})
     assert (payload["error"], payload["scope"]) == ("pin_locked", "item")
+
+
+def test_a_call_gate_built_earlier_does_not_wipe_app_failures(bridge):
+    # Code review (WP51): the phone gate is built once per call. If it
+    # saved its stale copy, an owner's one keypad slip would erase a
+    # thief's app guesses and hand them a fresh budget.
+    service = _with_pin(bridge)
+    call_gate = bridge.make_pin_gate(PIN_HASH)  # call starts first
+    items = [bridge.seed_follow_up() for _ in range(2)]
+    for item in items:
+        for _ in range(2):
+            service.approve(item["id"], {**OK, "pin": WRONG})  # 4 app failures
+    other = bridge.seed_follow_up()
+    call_gate.check_digits(other["id"], WRONG)  # the 5th, on the keypad
+    assert bridge.make_pin_gate(PIN_HASH).account_locked() is True
