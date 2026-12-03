@@ -549,6 +549,7 @@ def build(
 
     # Approvals.
     waiting = len(details.get("queue") or [])
+    line = None
     if waiting:
         line = (
             "One thing is waiting for your OK."
@@ -558,6 +559,7 @@ def build(
         # The call walks the queue itself right after the brief, so
         # the count is for the app only.
         sections.append(([], [line]))
+    waiting_line = line
 
     one, one_kind = one_thing_line(details, today)
     # A queue item as the one thing is what the call offers next
@@ -574,9 +576,10 @@ def build(
     full_sentences = head + [s for _, f in sections for s in f] + ([one] if one else []) + minor
     if not any(f for _, f in sections) and not one:
         return _result(local, tz, spoken_head + [NOTHING] + minor, head + [NOTHING] + minor)
+    extras = {"one_thing": one, "waiting_line": waiting_line}
     if not any(s for s, _ in sections) and not spoken_one:
         # Only queue items need the owner; the call offers them next.
-        return _result(local, tz, spoken_head + minor, full_sentences)
+        return _result(local, tz, spoken_head + minor, full_sentences, **extras)
 
     spoken_sentences = list(spoken_head)
     budget = SPOKEN_WORD_CAP - _words(spoken_head) - _words(tail)
@@ -591,7 +594,7 @@ def build(
     if trimmed or any(capped for capped in section_capped):
         spoken_sentences.append("The rest is in your app.")
     spoken_sentences.extend(tail)
-    return _result(local, tz, spoken_sentences, full_sentences)
+    return _result(local, tz, spoken_sentences, full_sentences, **extras)
 
 
 def _proper_names(names: Mapping[str, str], details: Mapping[str, Any]) -> set[str]:
@@ -702,7 +705,13 @@ def _words(sentences: Sequence[str]) -> int:
 
 
 def _result(
-    local: datetime, tz: ZoneInfo, spoken: Sequence[str], full: Sequence[str]
+    local: datetime,
+    tz: ZoneInfo,
+    spoken: Sequence[str],
+    full: Sequence[str],
+    *,
+    one_thing: str | None = None,
+    waiting_line: str | None = None,
 ) -> dict[str, Any]:
     return {
         "date": local.date().isoformat(),
@@ -710,6 +719,10 @@ def _result(
         "timezone": str(tz.key),
         "spoken": list(spoken),
         "sentences": list(full),
+        # Structured for the app card (WP57b): its lead line, and the
+        # waiting count its Needs you section already shows.
+        "one_thing": one_thing,
+        "waiting_line": waiting_line,
     }
 
 
@@ -836,3 +849,75 @@ def read_today(root: str | Path) -> dict[str, Any] | None:
     except Exception:
         return None
     return record if isinstance(record, dict) else None
+
+
+def app_view(
+    record: Mapping[str, Any] | None,
+    *,
+    now: datetime | None = None,
+    morning_time: str | None = None,
+) -> dict[str, Any] | None:
+    """What the app card shows (WP57b), judged in the brief's timezone.
+
+    The greeting is left out (the card has its own heading). A brief
+    from an earlier day is still shown, labelled with its day, with
+    the next brief's time, so the app never passes old counts off as
+    today's.
+    """
+    if not isinstance(record, Mapping):
+        return None
+    raw = record.get("sentences")
+    if not isinstance(raw, (list, tuple)):
+        return None
+    # The call's "couldn't put your brief together" line is for the
+    # ear; in the app it would read oddly, so it is not shown.
+    sentences = [str(x) for x in raw if str(x).strip() and str(x) != UNAVAILABLE]
+    if not sentences:
+        return None
+    try:
+        tz = ZoneInfo(str(record.get("timezone") or DEFAULT_TZ))
+    except (ZoneInfoNotFoundError, ValueError):
+        tz = ZoneInfo(DEFAULT_TZ)
+    try:
+        built = datetime.fromisoformat(str(record.get("built_at"))).astimezone(tz)
+    except (TypeError, ValueError):
+        return None
+    local_now = (now or datetime.now(timezone.utc)).astimezone(tz)
+    today = local_now.date()
+    # A clock running ahead never makes a brief "from tomorrow".
+    if built > local_now:
+        built = local_now
+    is_today = built.date() == today
+    when = spoken_time(built)
+    label = (
+        f"From your {when} call"
+        if is_today
+        else f"From {relative_day(built.date(), today)} at {when}"
+    )
+    next_brief = None
+    if morning_time:
+        try:
+            hour, minute = (int(x) for x in str(morning_time).split(":", 1))
+            at = local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            day = "today" if at > local_now else "tomorrow"
+            next_brief = f"{day} at {spoken_time(at)}"
+        except ValueError:
+            next_brief = None
+    body = sentences[1:] if sentences[0].startswith("Good ") else sentences
+    # The one thing leads the card; the waiting count is left to the
+    # app's own Needs you section, which lists the items themselves.
+    lead = record.get("one_thing")
+    lead = str(lead) if isinstance(lead, str) and lead in body else None
+    waiting = record.get("waiting_line")
+    body = [b for b in body if b != lead and b != waiting]
+    if not body and not lead:
+        return None
+    return {
+        "is_today": is_today,
+        "label": label,
+        "built_at": built.isoformat(),
+        "lead": lead,
+        "sentences": body,
+        "next_brief": next_brief,
+        "timezone": str(tz.key),
+    }

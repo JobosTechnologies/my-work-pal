@@ -30,6 +30,10 @@ Endpoints (all require ``Authorization: Bearer <token>``):
   adds ``connections``: the last daily run's failed mail/calendar
   reads as ``{"checked_at", "problems": {"email"|"calendar":
   "reconnect"|"retry"}}``, or null before any run has read them.
+  WP57b adds ``owner_brief``: the last morning brief as the app card
+  shows it (``is_today``, ``label``, ``sentences``, ``next_brief``),
+  or null before the first brief. It carries the owner's own names,
+  topics and amounts, so it is only ever served to the mapped owner.
 * ``POST /internal/queue/<id>/approve`` — approve one item through
   the SAME door a call uses: the bridge's :class:`ApprovalGateway`
   signs a clear yes, then the bridge executes through the
@@ -508,7 +512,27 @@ class WorkspaceApiService:
             "scan": latest_daily_run(self._bridge.root),
             "brief": self._brief_lines(),
             "connections": self._connection_health(),
+            "owner_brief": self._owner_brief_view(),
         }
+
+    def _owner_brief_view(self) -> dict[str, Any] | None:
+        """WP57b: the last owner brief as the app card shows it, or None.
+
+        Read from the file the call wrote; never a provider call on an
+        API read. Contained like the brief lines.
+        """
+        try:
+            from . import owner_brief
+
+            if not owner_brief.enabled():
+                # Switched off: no card, and no promise of a next brief.
+                return None
+            record = owner_brief.read_today(self._bridge.root)
+            morning = self._resolved_settings().get("morning_time")
+            return owner_brief.app_view(record, morning_time=morning)
+        except Exception as exc:
+            logger.warning("workspace api: owner brief view failed (%s)", type(exc).__name__)
+            return None
 
     def _connection_health(self) -> dict[str, Any] | None:
         """WP53: the last run's mail/calendar read statuses, or None.
