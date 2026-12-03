@@ -30,7 +30,7 @@ handful of routes before the file server sees them:
     POST /api/billing/portal                         Stripe billing portal (WP32)
     POST /api/billing/webhook                        Stripe webhooks (WP32)
     POST /api/admin/import-google-token              token relay (WP44)
-    POST /auth/logout                                clear the cookie
+    POST /auth/logout                                end sessions everywhere (WP52)
 
 WP41 adds the onboarding gate on top: a sign-in callback sends a
 wizard-incomplete owner to the setup wizard (/#/welcome/1) instead
@@ -55,6 +55,9 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from web_auth import (
+    PIN_RESET_COOKIE,
+    PIN_RESET_TTL_SECONDS,
+    PinResetRefused,
     SESSION_COOKIE,
     SESSION_TTL_SECONDS,
     AuthError,
@@ -70,6 +73,7 @@ BASE = Path(__file__).resolve().parent / "ui"
 LANDING_ROOT = BASE / "landing"
 APP_ROOT = BASE / "app"
 
+_PIN_RESET_PATH = "/api/settings/pin/reset"
 _AUTH_STARTS = {"/auth/google/start": "google", "/auth/microsoft/start": "microsoft"}
 _AUTH_CALLBACKS = {
     "/auth/google/callback": "google",
@@ -94,7 +98,9 @@ class Handler(SimpleHTTPRequestHandler):
     def _auth(self) -> AuthService:
         return self.server.auth_service  # type: ignore[attr-defined]
 
-    def _send_json(self, status: int, payload: dict) -> None:
+    def _send_json(
+        self, status: int, payload: dict, extra_headers: list[tuple[str, str]] = ()
+    ) -> None:
         body = json.dumps(payload).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -103,6 +109,8 @@ class Handler(SimpleHTTPRequestHandler):
         # names, topics and amounts) and depend on the session cookie:
         # no browser or proxy may keep them.
         self.send_header("Cache-Control", "no-store")
+        for name, value in extra_headers:
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -122,10 +130,12 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def _cookie_header(self, value: str, max_age: int) -> str:
+    def _cookie_header(
+        self, value: str, max_age: int, *, name: str = SESSION_COOKIE, path: str = "/"
+    ) -> str:
         parts = [
-            f"{SESSION_COOKIE}={value}",
-            "Path=/",
+            f"{name}={value}",
+            f"Path={path}",
             "HttpOnly",
             "SameSite=Lax",
             f"Max-Age={max_age}",
@@ -135,12 +145,73 @@ class Handler(SimpleHTTPRequestHandler):
         return "; ".join(parts)
 
     def _session_cookie_value(self) -> str | None:
+        return self._cookie_value(SESSION_COOKIE)
+
+    def _cookie_value(self, wanted: str) -> str | None:
         header = self.headers.get("Cookie") or ""
         for part in header.split(";"):
             name, _, value = part.strip().partition("=")
-            if name == SESSION_COOKIE:
+            if name == wanted:
                 return value
         return None
+
+    # -- WP56: PIN reset by signing in again ---------------------------------
+
+    def _pin_reset_start(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_text(401, "Sign in first, then reset your PIN from Settings.")
+            return
+        try:
+            url = self._auth.pin_reset_url(owner_id)
+        except NotConfigured as exc:
+            self._send_text(503, str(exc))
+            return
+        except AuthError as exc:
+            self._send_text(400, f"PIN reset did not start: {exc}")
+            return
+        self._redirect(url)
+
+    def _pin_reset_finish(self, owner: dict) -> None:
+        # The browser finishing the round trip must still be signed in
+        # as the owner who started it: the grant is for that session.
+        if self._session_owner_id() != owner["id"]:
+            self._pin_reset_failed("session")
+            return
+        grant = self._auth.pin_reset_grants.issue(owner["id"])
+        cookie = self._cookie_header(
+            grant, PIN_RESET_TTL_SECONDS,
+            name=PIN_RESET_COOKIE, path=_PIN_RESET_PATH,
+        )
+        self._redirect("/app/#pin-reset", [("Set-Cookie", cookie)])
+
+    def _pin_reset_failed(self, why: str) -> None:
+        self._redirect(f"/app/#pin-reset-failed={why}")
+
+    def _api_settings_pin_reset_put(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        payload, error = self._read_json_body("the PIN reset")
+        if error is not None:
+            self._send_json(error[0], error[1])
+            return
+        try:
+            status, result = self._auth.reset_pin_for(
+                owner_id, self._cookie_value(PIN_RESET_COOKIE), payload
+            )
+        except (SettingsError, AuthError) as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        if status == 400:
+            self._send_json(status, result)
+            return
+        # Spent or refused, the grant cookie is done either way.
+        clear = self._cookie_header(
+            "", 0, name=PIN_RESET_COOKIE, path=_PIN_RESET_PATH
+        )
+        self._send_json(status, result, [("Set-Cookie", clear)])
 
     def _auth_start(self, provider: str) -> None:
         try:
@@ -153,13 +224,30 @@ class Handler(SimpleHTTPRequestHandler):
     def _auth_callback(self, provider: str, query: dict) -> None:
         code = (query.get("code") or [""])[0]
         state = (query.get("state") or [None])[0]
+        # WP56: a reset's failures go back into the app, not to a
+        # plain error page. A cancel at the provider comes back with
+        # no code, so the purpose is read before the state is spent.
+        resetting = self._auth.states.purpose_of(state) == "pin_reset"
+        if resetting and not code:
+            self._auth.states.discard(state)
+            self._pin_reset_failed("cancelled")
+            return
         try:
-            owner = self._auth.handle_callback(provider, code, state)
+            purpose, owner = self._auth.complete_callback(provider, code, state)
         except NotConfigured as exc:
             self._send_text(503, str(exc))
             return
+        except PinResetRefused as exc:
+            self._pin_reset_failed(exc.why)
+            return
         except AuthError as exc:
+            if resetting:
+                self._pin_reset_failed("expired")
+                return
             self._send_text(400, f"Sign-in did not complete: {exc}")
+            return
+        if purpose == "pin_reset":
+            self._pin_reset_finish(owner)
             return
         cookie = self._cookie_header(
             self._auth.session_value_for(owner["id"]), SESSION_TTL_SECONDS
@@ -511,6 +599,9 @@ class Handler(SimpleHTTPRequestHandler):
         self._send_json(status, result)
 
     def _logout(self) -> None:
+        # WP52: end the session on the server too — every cookie this
+        # owner holds, on every device — not just this browser's copy.
+        self._auth.sign_out(self._session_cookie_value())
         body = b'{"ok": true}'
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -523,6 +614,9 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         parts = urllib.parse.urlsplit(self.path)
+        if parts.path == "/auth/pin-reset/start":
+            self._pin_reset_start()
+            return
         if parts.path in _AUTH_STARTS:
             self._auth_start(_AUTH_STARTS[parts.path])
             return
@@ -594,6 +688,9 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if parts.path == "/api/settings/pin":
             self._api_settings_pin_put()
+            return
+        if parts.path == _PIN_RESET_PATH:
+            self._api_settings_pin_reset_put()
             return
         if parts.path == "/api/settings":
             self._api_settings_put()
@@ -680,9 +777,34 @@ class Handler(SimpleHTTPRequestHandler):
             self.directory = str(LANDING_ROOT)
         return super().send_head()
 
-    def log_message(self, fmt, *args):  # keep logs to real errors
-        if args and str(args[1]) not in ('"200"', '"304"'):
-            super().log_message(fmt, *args)
+    def log_request(self, code="-", size="-"):
+        # Keep the access log to real errors (4xx/5xx). The old filter
+        # compared against '"200"' and never matched, so every request
+        # — OAuth callbacks with their code and state included — was
+        # logged (WP52).
+        try:
+            status = int(getattr(code, "value", code))
+        except (TypeError, ValueError):
+            status = 0
+        if status and status < 400:
+            return
+        super().log_request(code, size)
+
+    def log_message(self, fmt, *args):
+        # WP52: no query string ever reaches the log. Callback URLs
+        # carry OAuth codes and states, and other routes may carry
+        # anything; the path alone is enough to debug with.
+        super().log_message(fmt, *(_redact_query(a) for a in args))
+
+
+_QUERY = re.compile(r"\?\S*")
+
+
+def _redact_query(value):
+    """A log argument with every query string replaced (WP52)."""
+    if isinstance(value, str):
+        return _QUERY.sub("?[redacted]", value)
+    return value
 
 
 def make_server(port: int, auth_service: AuthService | None = None) -> ThreadingHTTPServer:

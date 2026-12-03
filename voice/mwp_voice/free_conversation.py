@@ -487,8 +487,9 @@ class FreeCallState:
             if not gate.configured:
                 return (
                     f"Action {action_id} is critical, and no call PIN "
-                    "is set, so it cannot be approved on a call. It "
-                    "can be approved in the app. It is still waiting, "
+                    "is set, so it cannot be approved yet, on a call or "
+                    "in the app. The owner can set a PIN in the app's "
+                    "Settings, then approve it. It is still waiting, "
                     "unsent."
                 )
             if gate.account_locked():
@@ -530,8 +531,9 @@ class FreeCallState:
                 if not gate.configured:
                     return (
                         f"Action {action_id} is critical and no call PIN "
-                        "is set, so it can only be approved in the app. "
-                        "It is still waiting, unsent."
+                        "is set, so it cannot be approved until the owner "
+                        "sets one in the app's Settings. It is still "
+                        "waiting, unsent."
                     )
                 if gate.account_locked():
                     return (

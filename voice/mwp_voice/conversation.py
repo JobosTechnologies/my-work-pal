@@ -597,14 +597,15 @@ class ConversationEngine:
                 if not gate.configured:
                     # No PIN set (WP40): a call cannot approve a
                     # critical item at all. The refusal is on the
-                    # record; the item waits for the app, where the
-                    # owner is signed in.
+                    # record. Since WP51 the app refuses it too until
+                    # a PIN is set, so the owner is pointed at
+                    # Settings, not at an app approval that would fail.
                     gate.record_unconfigured_refusal(item.action_id)
                     result.say = [
                         "This one reaches outside the business, and no "
-                        "call PIN is set, so I cannot approve it on a "
-                        "call. It stays in your queue, unsent — you can "
-                        "approve it in the app."
+                        "call PIN is set, so I cannot approve it yet. It "
+                        "stays in your queue, unsent. Set your PIN in the "
+                        "app's Settings, then you can approve it."
                     ]
                     result.events.append(
                         Event(

@@ -15,7 +15,8 @@ docs/wiring-audit-2026-11-30.md. It adds:
   the owner, set a signed session cookie, and redirect to ``/app/``.
 * ``GET /api/me`` — the signed-in owner's email, name, business name
   and plan as JSON, or 401.
-* ``POST /auth/logout`` — clears the session cookie.
+* ``POST /auth/logout`` — ends the owner's sessions on every device
+  (WP52: bumps the server-side session version) and clears the cookie.
 * ``GET /api/wizard`` and ``PUT /api/wizard`` (WP29) — the setup
   wizard's state, read and merged per signed-in owner. The wizard's
   step 6 PIN is accepted only here, hashed on arrival with the
@@ -487,13 +488,30 @@ class WorkerApiClient:
     def update_settings(self, fields: dict) -> tuple[int, dict]:
         return self._call("POST", "/internal/settings", fields)
 
-    def set_pin_hash(self, pin_hash: str) -> tuple[int, dict]:
+    def set_pin_hash(
+        self, pin_hash: str, current_pin: str | None = None
+    ) -> tuple[int, dict]:
         """WP45: deliver a new call-PIN hash to the worker.
 
-        Only the hash rides this call — the PIN was hashed by the
-        caller and never leaves the web service.
+        The new PIN rides only as its hash. WP51: changing a PIN that
+        is already set needs the current one, and the worker judges
+        it with its own PinGate (so failures count against the
+        account-wide lock) — it rides this one request, exactly as
+        an approval's PIN does, and is never stored or logged here.
         """
-        return self._call("POST", "/internal/pin", {"pin_hash": pin_hash})
+        body: dict = {"pin_hash": pin_hash}
+        if current_pin:
+            body["current_pin"] = current_pin
+        return self._call("POST", "/internal/pin", body)
+
+    def reset_pin_hash(self, pin_hash: str) -> tuple[int, dict]:
+        """WP56: set a new PIN hash after a re-sign-in reset.
+
+        The worker trusts the web tier's re-sign-in (this API is
+        reached only with the shared bearer token), sets the hash with
+        no current PIN, and clears the PIN lockouts.
+        """
+        return self._call("POST", "/internal/pin/reset", {"pin_hash": pin_hash})
 
     def create_job(self, kind: str) -> tuple[int, dict]:
         """WP47: record a starter job on the worker for this workspace."""
@@ -596,6 +614,26 @@ class AccountStore:
                 );
                 """
             )
+            # WP52: the server-side session version. A database from
+            # before WP52 gains the column at 0, which is exactly the
+            # version an unversioned cookie counts as, so nobody is
+            # signed out by the upgrade.
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(owners)")}
+            if "session_version" not in columns:
+                try:
+                    conn.execute(
+                        "ALTER TABLE owners ADD COLUMN session_version "
+                        "INTEGER NOT NULL DEFAULT 0"
+                    )
+                except sqlite3.OperationalError:
+                    # Another process (an overlapping deploy, a CLI)
+                    # added it first; only a still-missing column is
+                    # a real failure.
+                    columns = {
+                        row["name"] for row in conn.execute("PRAGMA table_info(owners)")
+                    }
+                    if "session_version" not in columns:
+                        raise
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=10)
@@ -616,6 +654,22 @@ class AccountStore:
                 "SELECT * FROM owners WHERE id = ?", (owner_id,)
             ).fetchone()
         return dict(row) if row else None
+
+    def session_version(self, owner_id: str) -> int | None:
+        """The owner's current session version (WP52); None if unknown."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT session_version FROM owners WHERE id = ?", (owner_id,)
+            ).fetchone()
+        return int(row["session_version"]) if row else None
+
+    def bump_session_version(self, owner_id: str) -> None:
+        """End every session this owner holds, on every device (WP52)."""
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE owners SET session_version = session_version + 1 WHERE id = ?",
+                (owner_id,),
+            )
 
     def count_businesses(self) -> int:
         with self._connect() as conn:
@@ -691,27 +745,117 @@ class AccountStore:
 
 
 class StateStore:
-    """Single-use OAuth state tokens, ten-minute life, in memory."""
+    """Single-use OAuth state tokens, ten-minute life, in memory.
+
+    WP56: a state carries its purpose — an ordinary sign-in, or a PIN
+    reset bound to the signed-in owner who started it — so a reset
+    round trip can never be replayed as a sign-in, or the other way.
+    """
 
     def __init__(self) -> None:
-        self._states: dict[str, tuple[str, float]] = {}
+        self._states: dict[str, tuple[str, float, str, str | None]] = {}
         self._lock = threading.Lock()
 
-    def issue(self, provider_name: str) -> str:
+    def issue(
+        self, provider_name: str, purpose: str = "sign_in", owner_id: str | None = None
+    ) -> str:
         state = secrets.token_urlsafe(32)
         with self._lock:
-            self._states[state] = (provider_name, time.time() + STATE_TTL_SECONDS)
+            self._states[state] = (
+                provider_name, time.time() + STATE_TTL_SECONDS, purpose, owner_id
+            )
         return state
 
-    def consume(self, state: str | None, provider_name: str) -> bool:
+    def consume_entry(self, state: str | None, provider_name: str) -> dict | None:
+        """The state's purpose and owner, once; None if unknown or stale."""
         if not state:
-            return False
+            return None
         with self._lock:
             entry = self._states.pop(state, None)
         if entry is None:
+            return None
+        provider, expires, purpose, owner_id = entry
+        if provider != provider_name or time.time() > expires:
+            return None
+        return {"purpose": purpose, "owner_id": owner_id}
+
+    def purpose_of(self, state: str | None) -> str | None:
+        """The purpose of a live state without spending it (WP56).
+
+        Lets the callback route a reset's failures (a cancel at the
+        provider arrives with no code) back into the app, instead of
+        a plain error page.
+        """
+        if not state:
+            return None
+        with self._lock:
+            entry = self._states.get(state)
+        return entry[2] if entry else None
+
+    def discard(self, state: str | None) -> None:
+        if state:
+            with self._lock:
+                self._states.pop(state, None)
+
+    def consume(self, state: str | None, provider_name: str) -> bool:
+        entry = self.consume_entry(state, provider_name)
+        return entry is not None and entry["purpose"] == "sign_in"
+
+
+class PinResetRefused(AuthError):
+    """WP56: a PIN-reset round trip that did not prove the owner.
+
+    ``why`` is a short machine reason the app turns into the owner's
+    words: ``account`` (a different account signed in), ``cancelled``
+    (the owner backed out at the provider), ``expired`` (the round
+    trip's state was stale or already used), ``session`` (this browser
+    is no longer signed in as the owner who started it).
+    """
+
+    def __init__(self, why: str) -> None:
+        super().__init__(f"PIN reset refused: {why}")
+        self.why = why
+
+
+# The support contact the app shows (CEO, 2026-12-03): one address and
+# a one-business-day reply.
+SUPPORT_EMAIL = "support@jobos.us"
+
+PIN_RESET_COOKIE = "mwp_pin_reset"
+PIN_RESET_TTL_SECONDS = 10 * 60
+
+
+class PinResetGrants:
+    """WP56: single-use PIN-reset grants, ten-minute life, in memory.
+
+    A grant is issued only after the owner has signed in again with
+    the same provider account (see AuthService.complete_callback); it
+    is bound to that owner and lets exactly one new PIN be set without
+    the old one. It rides an HttpOnly cookie scoped to the reset route,
+    never a URL. A restart drops every grant — the owner signs in again.
+    """
+
+    def __init__(self) -> None:
+        self._grants: dict[str, tuple[str, float]] = {}
+        self._lock = threading.Lock()
+
+    def issue(self, owner_id: str, now: float | None = None) -> str:
+        grant = secrets.token_urlsafe(32)
+        now = time.time() if now is None else now
+        with self._lock:
+            self._grants[grant] = (owner_id, now + PIN_RESET_TTL_SECONDS)
+        return grant
+
+    def consume(self, grant: str | None, owner_id: str, now: float | None = None) -> bool:
+        if not grant:
             return False
-        provider, expires = entry
-        return provider == provider_name and time.time() <= expires
+        now = time.time() if now is None else now
+        with self._lock:
+            entry = self._grants.pop(grant, None)
+        if entry is None:
+            return False
+        bound, expires = entry
+        return hmac.compare_digest(bound, owner_id) and now <= expires
 
 
 def _b64encode(raw: bytes) -> str:
@@ -722,20 +866,45 @@ def _b64decode(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
 
 
-def make_session_value(owner_id: str, secret: str, *, now: float | None = None) -> str:
+def make_session_value(
+    owner_id: str, secret: str, *, now: float | None = None, version: int = 0
+) -> str:
+    """A signed session cookie value: owner, expiry, session version.
+
+    WP52: the version is signed in, as ``v<n>``, so signing out (which
+    bumps the owner's server-side version) ends this cookie everywhere
+    even though it has not expired.
+    """
     exp = int(now if now is not None else time.time()) + SESSION_TTL_SECONDS
-    payload = f"{owner_id}.{exp}"
+    payload = f"{owner_id}.{exp}.v{int(version)}"
     sig = hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).digest()
     return f"{payload}.{_b64encode(sig)}"
 
 
-def read_session_value(value: str | None, secret: str, *, now: float | None = None) -> str | None:
-    """The owner id in a session cookie value, or None if not valid."""
+def read_session(
+    value: str | None, secret: str, *, now: float | None = None
+) -> tuple[str, int] | None:
+    """(owner id, session version) for a valid cookie value, else None.
+
+    A cookie from before WP52 carries no version and counts as v0, so
+    the upgrade signs no one out; the first sign-out ends it too.
+    """
     if not value:
         return None
     try:
-        owner_id, exp_text, sig_text = value.rsplit(".", 2)
-        payload = f"{owner_id}.{exp_text}"
+        parts = value.split(".")
+        if len(parts) == 4:
+            owner_id, exp_text, version_text, sig_text = parts
+            if not version_text.startswith("v"):
+                return None
+            version = int(version_text[1:])
+            payload = f"{owner_id}.{exp_text}.{version_text}"
+        elif len(parts) == 3:
+            owner_id, exp_text, sig_text = parts
+            version = 0
+            payload = f"{owner_id}.{exp_text}"
+        else:
+            return None
         expected = hmac.new(
             secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256
         ).digest()
@@ -745,7 +914,17 @@ def read_session_value(value: str | None, secret: str, *, now: float | None = No
             return None
     except Exception:
         return None
-    return owner_id
+    return owner_id, version
+
+
+def read_session_value(value: str | None, secret: str, *, now: float | None = None) -> str | None:
+    """The owner id in a session cookie value, or None if not valid.
+
+    Signature and expiry only; AuthService.owner_for_session also
+    checks the server-side session version (WP52).
+    """
+    found = read_session(value, secret, now=now)
+    return found[0] if found else None
 
 
 # ---------------------------------------------------------------------------
@@ -819,6 +998,7 @@ class AuthService:
         self.config = config
         self.store = AccountStore(config.accounts_db)
         self.states = StateStore()
+        self.pin_reset_grants = PinResetGrants()
         self._http_post = http_post or http_post_form
         self._http_get = http_get or http_get_json
         self._worker_http = worker_http
@@ -855,8 +1035,55 @@ class AuthService:
         }
         return f"{provider.authorize_url}?{urllib.parse.urlencode(params)}"
 
+    def pin_reset_url(self, owner_id: str) -> str:
+        """WP56: the provider sign-in that proves a PIN reset.
+
+        The owner signs in again with the account they signed up with
+        (same provider; ``login_hint`` steers to it). Microsoft is
+        asked to re-prompt for credentials; Google has no such switch,
+        so it shows its account chooser. Either way a stolen app
+        session alone cannot finish this: it needs the owner's own
+        Google or Microsoft account.
+        """
+        owner = self.store.get_owner_by_id(owner_id)
+        if owner is None:
+            raise AuthError("sign in first")
+        provider_name = owner["provider"]
+        provider = self.config.provider(provider_name)
+        if not provider.client_secret:
+            raise NotConfigured(
+                f"{provider_name} sign-in is not configured on this server yet"
+            )
+        state = self.states.issue(provider_name, purpose="pin_reset", owner_id=owner_id)
+        params = {
+            "client_id": provider.client_id,
+            "redirect_uri": self.config.redirect_uri(provider_name),
+            "response_type": "code",
+            "scope": SCOPES,
+            "state": state,
+            "prompt": "login" if provider_name == "microsoft" else "select_account",
+        }
+        if owner.get("email"):
+            params["login_hint"] = owner["email"]
+        return f"{provider.authorize_url}?{urllib.parse.urlencode(params)}"
+
     def handle_callback(self, provider_name: str, code: str, state: str | None) -> dict:
         """Finish a sign-in; returns the owner row. Raises AuthError."""
+        purpose, owner = self.complete_callback(provider_name, code, state)
+        if purpose != "sign_in":
+            raise AuthError("this sign-in link has expired or was already used")
+        return owner
+
+    def complete_callback(
+        self, provider_name: str, code: str, state: str | None
+    ) -> tuple[str, dict]:
+        """Finish a provider round trip: (purpose, owner). Raises AuthError.
+
+        ``sign_in`` finds or creates the owner, as always. ``pin_reset``
+        (WP56) creates nothing: the account that signed in must be the
+        very owner who started the reset — same provider, same subject
+        — or the reset is refused.
+        """
         provider = self.config.provider(provider_name)
         if not provider.client_secret:
             raise NotConfigured(
@@ -864,7 +1091,8 @@ class AuthService:
             )
         if not code:
             raise AuthError("the sign-in callback arrived without a code")
-        if not self.states.consume(state, provider_name):
+        entry = self.states.consume_entry(state, provider_name)
+        if entry is None:
             raise AuthError("this sign-in link has expired or was already used")
         token = self._http_post(
             provider.token_url,
@@ -882,6 +1110,13 @@ class AuthService:
         profile = normalize_profile(
             provider_name, self._http_get(provider.userinfo_url, access_token)
         )
+        if entry["purpose"] == "pin_reset":
+            owner = self.store.get_owner(provider_name, profile["subject"])
+            if owner is None or owner["id"] != entry["owner_id"]:
+                raise PinResetRefused("account")
+            return "pin_reset", owner
+        if entry["purpose"] != "sign_in":
+            raise AuthError("this sign-in link has expired or was already used")
         owner = self._find_or_create(provider_name, profile)
         # WP44: sign-in is the provisioning retry point — a business
         # whose wizard finished but whose worker setup has not landed
@@ -891,7 +1126,7 @@ class AuthService:
             self._attempt_provisioning(owner["id"])
         except Exception:
             pass
-        return owner
+        return "sign_in", owner
 
     def _find_or_create(self, provider_name: str, profile: dict) -> dict:
         owner = self.store.get_owner(provider_name, profile["subject"])
@@ -951,15 +1186,37 @@ class AuthService:
     # -- sessions -----------------------------------------------------------
 
     def session_value_for(self, owner_id: str) -> str:
-        return make_session_value(owner_id, self.config.session_secret)
+        version = self.store.session_version(owner_id) or 0
+        return make_session_value(owner_id, self.config.session_secret, version=version)
+
+    def sign_out(self, value: str | None) -> bool:
+        """End every session of the cookie's owner, everywhere (WP52).
+
+        Only a currently valid cookie can sign its owner out, so a
+        stale or forged cookie bumps nothing. True when a sign-out
+        happened.
+        """
+        found = self.owner_for_session(value)
+        if found is None:
+            return False
+        self.store.bump_session_version(found[0]["id"])
+        return True
 
     def owner_for_session(self, value: str | None) -> tuple[dict, dict] | None:
-        """(owner, business) for a session cookie value, or None."""
-        owner_id = read_session_value(value, self.config.session_secret)
-        if owner_id is None:
+        """(owner, business) for a session cookie value, or None.
+
+        WP52: the cookie's version must match the owner's server-side
+        version, so a signed-out cookie is dead even if copied or
+        replayed before it expires.
+        """
+        found = read_session(value, self.config.session_secret)
+        if found is None:
             return None
+        owner_id, version = found
         owner = self.store.get_owner_by_id(owner_id)
         if owner is None:
+            return None
+        if int(owner.get("session_version") or 0) != version:
             return None
         business = self.store.get_business(owner_id)
         if business is None:
@@ -1413,21 +1670,86 @@ class AuthService:
         """
         business = self._business_or_raise(owner_id)
         pin = _validate_pin_payload(payload)
+        current_pin = _current_pin_of(payload)
         pin_hash = hash_pin(pin)
         client = self._worker_for(business)
         if client is None:
-            business["pin_hash"] = pin_hash
-            self.store.save_business(owner_id, business)
+            # WP51: an unwired owner's PIN lives on the record (the
+            # hash provisioning will hand the worker), so the record
+            # judges the current PIN, with the same failure limit
+            # the worker's gate applies.
+            # One lock around load, judge and save: the server is
+            # threaded, and without it a burst of parallel guesses
+            # would each append to the same stale failure list and
+            # count as one (the last save wins).
+            with _PIN_CHANGE_LOCK:
+                business = self._business_or_raise(owner_id)
+                refusal = _record_pin_change_refusal(business, current_pin)
+                if refusal is not None:
+                    self.store.save_business(owner_id, business)
+                    return 409, refusal
+                business["pin_hash"] = pin_hash
+                self.store.save_business(owner_id, business)
             return 200, {"wired": False, "pin_configured": True}
         try:
-            status, _result = client.set_pin_hash(pin_hash)
+            status, result = client.set_pin_hash(pin_hash, current_pin)
         except WorkerApiUnreachable:
             return self._unreachable("workspace_not_reachable")
+        if status == 409 and result.get("error") in _PIN_CHANGE_WORDS:
+            code = result["error"]
+            return 409, {"error": _PIN_CHANGE_WORDS[code], "code": code,
+                         "wired": True, "reachable": True}
         if status != 200:
             return self._unreachable("workspace_api_error")
         # The record keeps the same hash, so a later provisioning
         # writes the PIN the owner just set, not the wizard's older
         # one.
+        business["pin_hash"] = pin_hash
+        self.store.save_business(owner_id, business)
+        return 200, {"wired": True, "reachable": True, "pin_configured": True}
+
+    def reset_pin_for(
+        self, owner_id: str, grant: str | None, payload: object
+    ) -> tuple[int, dict]:
+        """(status, payload) for PUT /api/settings/pin/reset (WP56).
+
+        A forgotten PIN is replaced without the old one, but only with
+        a reset grant — issued after the owner signed in again with
+        their own account, bound to them, single use, ten minutes.
+        The new PIN is validated before the grant is spent, so a typo
+        does not cost the sign-in. On the worker the reset also clears
+        the PIN lockouts: the fresh sign-in is the proof they guard.
+        """
+        business = self._business_or_raise(owner_id)
+        pin = _validate_pin_payload(payload)
+        if not self.pin_reset_grants.consume(grant, owner_id):
+            return 403, {
+                "error": "Your reset has expired. Tap Forgot your PIN and sign in again.",
+                "code": "reset_expired",
+            }
+        pin_hash = hash_pin(pin)
+        client = self._worker_for(business)
+        if client is None:
+            with _PIN_CHANGE_LOCK:
+                business = self._business_or_raise(owner_id)
+                business["pin_hash"] = pin_hash
+                business.pop("pin_change_failures", None)
+                business.pop("pin_change_locked_until", None)
+                self.store.save_business(owner_id, business)
+            return 200, {"wired": False, "pin_configured": True}
+        try:
+            status, result = client.reset_pin_hash(pin_hash)
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
+        if status == 409 and result.get("error") == "pin_overridden":
+            return 409, {
+                "error": "Your PIN is managed by WorkPal support on this workspace, "
+                         "so it could not be reset here. Email " + SUPPORT_EMAIL
+                         + " and we’ll reply within one business day.",
+                "code": "pin_overridden", "wired": True, "reachable": True,
+            }
+        if status != 200:
+            return self._unreachable("workspace_api_error")
         business["pin_hash"] = pin_hash
         self.store.save_business(owner_id, business)
         return 200, {"wired": True, "reachable": True, "pin_configured": True}
@@ -1916,6 +2238,79 @@ def _validate_pin_payload(payload: object) -> str:
     if pin != payload.get("confirm"):
         raise SettingsError("The two PINs do not match. Type the same PIN twice.")
     return pin
+
+
+# WP51: the owner's words for a refused PIN change. The app shows
+# ``error`` as it is; ``code`` is the machine-readable reason.
+_PIN_CHANGE_WORDS = {
+    "current_pin_required": "Enter your current PIN to change it.",
+    "current_pin_incorrect": "That is not your current PIN, so your PIN has not changed.",
+    "pin_locked": (
+        "Too many wrong PINs, so PIN changes and approvals are paused for 30 "
+        "minutes. Your PIN is unchanged. Forgot it? Tap Forgot your PIN."
+    ),
+}
+
+# The unwired record's change limit: the worker gate's defaults
+# (pin_gate.DEFAULT_PIN_FAILURE_*), so both roads behave alike.
+_PIN_CHANGE_FAILURE_LIMIT = 5
+_PIN_CHANGE_FAILURE_WINDOW = 60 * 60
+_PIN_CHANGE_LOCKOUT = 30 * 60
+_PIN_CHANGE_LOCK = threading.Lock()
+
+
+def _current_pin_of(payload: object) -> str | None:
+    """The current PIN a settings PIN change carries, or None (WP51)."""
+    if not isinstance(payload, dict):
+        return None
+    current = payload.get("current_pin")
+    return current if isinstance(current, str) and current else None
+
+
+def _record_pin_change_refusal(
+    business: dict, current_pin: str | None, now: float | None = None
+) -> dict | None:
+    """Judge a PIN change against an unwired owner's record (WP51).
+
+    None lets the change proceed: no PIN is set yet (a first-time set
+    needs nothing), or the current PIN matches. Otherwise the refusal
+    payload. Failures are counted on the record as timestamps only
+    (never digits) inside a rolling window; reaching the limit locks
+    changes for the cooldown. The caller saves the record either way.
+    """
+    stored = business.get("pin_hash")
+    if not stored:
+        return None
+    now = time.time() if now is None else now
+    locked_until = business.get("pin_change_locked_until")
+    if isinstance(locked_until, (int, float)):
+        if now < locked_until:
+            return {"error": _PIN_CHANGE_WORDS["pin_locked"], "code": "pin_locked",
+                    "wired": False}
+        # An expired lock clears itself with its history, as the
+        # worker gate's does, so the next episode starts clean.
+        business.pop("pin_change_failures", None)
+        business.pop("pin_change_locked_until", None)
+    if current_pin is None:
+        return {"error": _PIN_CHANGE_WORDS["current_pin_required"],
+                "code": "current_pin_required", "wired": False}
+    if verify_pin_hash(stored, current_pin):
+        business.pop("pin_change_failures", None)
+        business.pop("pin_change_locked_until", None)
+        return None
+    horizon = now - _PIN_CHANGE_FAILURE_WINDOW
+    failures = [
+        float(t) for t in business.get("pin_change_failures") or []
+        if isinstance(t, (int, float)) and float(t) > horizon
+    ]
+    failures.append(now)
+    business["pin_change_failures"] = failures
+    if len(failures) >= _PIN_CHANGE_FAILURE_LIMIT:
+        business["pin_change_locked_until"] = now + _PIN_CHANGE_LOCKOUT
+        return {"error": _PIN_CHANGE_WORDS["pin_locked"], "code": "pin_locked",
+                "wired": False}
+    return {"error": _PIN_CHANGE_WORDS["current_pin_incorrect"],
+            "code": "current_pin_incorrect", "wired": False}
 
 
 _DAILY_JOB_KEYS = ("daily_run", "meeting_notes", "notes_upkeep", "urgent_calls")

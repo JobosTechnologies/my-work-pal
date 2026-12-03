@@ -53,13 +53,17 @@ Endpoints (all require ``Authorization: Bearer <token>``):
     a critical item with a PIN configured was 409 ``pin_required``;
     WP44 keeps that answer for a request without a PIN, and judges a
     request carrying one against the same hash: a wrong PIN is 409
-    ``pin_incorrect`` and the item stays queued. With no PIN
-    configured, the two doors split (WP40): a call cannot approve a
-    critical item at all and refuses it, pointing the owner here —
-    the app is the fallback door, where the owner is signed in, so
-    this channel proceeds after the read-back attestation and notes
-    the gap in the audit log, through the same pin gate's
-    ``record_unconfigured_critical``.
+    ``pin_incorrect`` and the item stays queued. Since WP51 the two
+    doors judge alike. The app PIN goes through the workspace's own
+    PinGate (``bridge.make_pin_gate``), so a wrong PIN here burns the
+    same per-item attempts and the same account-wide limit as the
+    keypad; a held item or a running account lock is 409
+    ``pin_locked`` with ``scope`` ``item`` or ``account``, and
+    ``pin_incorrect`` carries ``attempts_left``. With no PIN
+    configured the app refuses too — 409 ``pin_not_set`` — instead
+    of approving on the read-back attestation alone (WP40's fallback
+    door): a signed-in session is one factor, and a send that leaves
+    the business needs the second.
 
 * ``POST /internal/queue/<id>/reject`` — settle a waiting item as
   rejected: the bridge's cancel, the foundation's own dismissal
@@ -141,7 +145,14 @@ Endpoints (all require ``Authorization: Bearer <token>``):
   both approval doors — this API's approve and the phone gate,
   which resolves from the same live config per call — judge
   against the new PIN at once. The answer is
-  ``{"pin_configured": true}``; the hash is never echoed. The
+  ``{"pin_configured": true}``; the hash is never echoed. Since
+  WP51, changing a PIN that is already set needs
+  ``"current_pin"`` too, judged by the workspace's PinGate
+  (``check_for_change``): failures count against the account-wide
+  lock, so this road is not a free PIN oracle. Missing is 409
+  ``current_pin_required``, wrong is 409 ``current_pin_incorrect``,
+  a running lock is 409 ``pin_locked``. A first-time set needs no
+  current PIN. The
   settings GET reports ``pin_configured`` from the same live
   resolution.
 
@@ -169,7 +180,7 @@ from urllib.parse import unquote, urlparse
 from .daily_loop import DAILY_COMMAND
 from .foundation_bridge import ApprovalRefused, VoiceBridge
 from .jobs import JOB_KINDS, JobsStore
-from .pin_gate import is_critical_risk, verify_pin_hash
+from .pin_gate import is_critical_risk
 from .voice_config import (
     call_rules_errors,
     daily_jobs_errors,
@@ -819,6 +830,52 @@ class WorkspaceApiService:
         pin_hash = body.get("pin_hash")
         if not is_pin_hash(pin_hash):
             return 400, {"error": "invalid_pin_hash"}
+        if self._pin_configured and self._pin_hash is not None:
+            # WP51: changing a set PIN needs the current one, judged
+            # by the workspace's PinGate so failures count against
+            # the account-wide lock (otherwise this would be a free
+            # PIN oracle for anyone holding a session). A first-time
+            # set needs nothing: there is no PIN to prove.
+            current = body.get("current_pin")
+            if not isinstance(current, str) or not current:
+                return 409, {"error": "current_pin_required"}
+            check = self._bridge.make_pin_gate(self._pin_hash).check_for_change(current)
+            if check.held:
+                return 409, {"error": "pin_locked", "scope": "account"}
+            if not check.verified:
+                return 409, {"error": "current_pin_incorrect"}
+        return self._write_pin_hash(pin_hash)
+
+    def reset_pin(self, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """Set a new PIN hash after a re-sign-in reset (WP56).
+
+        The web tier only calls this after the owner signed in again
+        with their own Google or Microsoft account and spent a
+        single-use reset grant; this API trusts that, as it trusts the
+        web tier's session for every other route (shared bearer
+        token). No current PIN is asked — the owner forgot it — and
+        the PIN lockouts are cleared, since the fresh sign-in is the
+        proof they guard. The reset is on the audit record.
+        """
+        with self._mutation_lock:
+            pin_hash = body.get("pin_hash")
+            if not is_pin_hash(pin_hash):
+                return 400, {"error": "invalid_pin_hash"}
+            if resolve_effective_pin_hash(self._env, {}) is not None:
+                # An operator override (MWP_OWNER_PIN_HASH) outranks
+                # the workspace hash: a reset here would never be the
+                # PIN judged. Refuse before writing anything, so a PIN
+                # the owner was told failed can't quietly go live when
+                # the override is later removed.
+                logger.warning("workspace api: PIN reset refused: environment override set")
+                return 409, {"error": "pin_overridden"}
+            status, payload = self._write_pin_hash(pin_hash)
+            if status != 200:
+                return status, payload
+            self._bridge.make_pin_gate(self._pin_hash).reset_after_reauth()
+            return status, payload
+
+    def _write_pin_hash(self, pin_hash: str) -> tuple[int, dict[str, Any]]:
         path = self._bridge.root / "company.yaml"
         try:
             text = path.read_text(encoding="utf-8")
@@ -875,34 +932,10 @@ class WorkspaceApiService:
                 "state": state,
             }
         critical = is_critical_risk(self._bridge.risk_level(action_id))
-        if critical and self._pin_configured:
-            # The call would open the PIN step here. Since WP44 the
-            # app collects the PIN too: a request without one is 409
-            # pin_required (the WP30 contract), one carrying a PIN is
-            # judged against the same resolved hash the phone gate
-            # uses — a wrong PIN is a plain refusal and the item
-            # stays queued; the right one lets the approval proceed.
-            pin = body.get("pin")
-            if pin is None or self._pin_hash is None:
-                return 409, {
-                    "error": "pin_required",
-                    "id": action_id,
-                    "state": state,
-                }
-            if not verify_pin_hash(self._pin_hash, str(pin)):
-                return 409, {
-                    "error": "pin_incorrect",
-                    "id": action_id,
-                    "state": state,
-                }
         if critical:
-            # No PIN configured: the app is the fallback door
-            # (WP40) — the owner is signed in here, so the approval
-            # proceeds after the read-back attestation and the gap
-            # goes on the audit record through the same gate. A call
-            # refuses the same item and points the owner here.
-            gate = self._bridge.make_pin_gate(None)
-            gate.record_unconfigured_critical(action_id)
+            refusal = self._critical_pin_refusal(action_id, body)
+            if refusal is not None:
+                return 409, {**refusal, "id": action_id, "state": state}
         try:
             self._bridge.gateway.confirm(action_id, "clear_yes", self._approver)
         except ApprovalRefused as exc:
@@ -923,6 +956,49 @@ class WorkspaceApiService:
                 "message_id": outcome.message_id,
             },
         }
+
+    def _critical_pin_refusal(
+        self, action_id: str, body: Mapping[str, Any]
+    ) -> dict[str, Any] | None:
+        """The PIN step for a critical item in the app; None lets it go.
+
+        WP51: the app door judges exactly as the phone does. No PIN
+        set is a refusal (``pin_not_set``), not a pass: a signed-in
+        session is one factor, and a send that leaves the business
+        needs the second. A PIN is judged by the workspace's own
+        PinGate (``bridge.make_pin_gate``), so app failures count
+        against the same per-item limit and the same account-wide
+        lock as keypad failures, persisted in the same files. A held
+        item or a running account lock is ``pin_locked`` — with the
+        scope, so the app can say which — and nothing is judged.
+        """
+        if not self._pin_configured:
+            self._bridge.make_pin_gate(None).record_unconfigured_app_refusal(action_id)
+            return {"error": "pin_not_set"}
+        if self._pin_hash is None:
+            # Configured, but no hash reached this service: the WP30
+            # answer stands — a PIN is required and cannot be met here.
+            return {"error": "pin_required"}
+        gate = self._bridge.make_pin_gate(self._pin_hash)
+        if gate.account_locked():
+            return {"error": "pin_locked", "scope": "account"}
+        if gate.is_locked(action_id):
+            gate.record_hold(action_id)
+            return {"error": "pin_locked", "scope": "item"}
+        pin = body.get("pin")
+        if pin is None:
+            # The WP30 contract: the app asks for the PIN and resubmits.
+            gate.begin(action_id)
+            return {"error": "pin_required"}
+        check = gate.check_digits(action_id, str(pin))
+        if check.verified:
+            return None
+        if check.held:
+            return {
+                "error": "pin_locked",
+                "scope": "account" if check.account_locked else "item",
+            }
+        return {"error": "pin_incorrect", "attempts_left": check.attempts_left}
 
     def reject(self, action_id: str) -> tuple[int, dict[str, Any]]:
         with self._mutation_lock:
@@ -1052,6 +1128,11 @@ def make_handler(service: WorkspaceApiService, token: str) -> type[BaseHTTPReque
                         status, payload = 400, {"error": "bad_json"}
                     else:
                         status, payload = service.update_settings(body)
+                elif method == "POST" and path == "/internal/pin/reset":
+                    if body is None:
+                        status, payload = 400, {"error": "bad_json"}
+                    else:
+                        status, payload = service.reset_pin(body)
                 elif method == "POST" and path == "/internal/pin":
                     if body is None:
                         status, payload = 400, {"error": "bad_json"}

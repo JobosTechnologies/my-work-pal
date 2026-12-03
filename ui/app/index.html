@@ -594,6 +594,7 @@ body[data-view="settings"] .settingsview { display: block; }
 .settings-control--time { flex: 0 1 128px; }
 .settings-saved { margin: var(--space-3) 0 0; min-height: 16px; font: var(--text-caption); color: var(--green-text); }
 .account-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); padding: var(--space-3) 0; }
+.account-actions .mwp-btn { min-height: 44px; }
 .signout-note { margin: var(--space-3) 0 0; min-height: 16px; font: var(--text-caption); color: var(--danger); }
 .billing-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); padding: var(--space-3) 0; }
 .queue-empty {
@@ -2240,14 +2241,17 @@ Sample Co</div>
 
         <section class="settings-section" aria-label="Call PIN" id="pin-section" hidden>
           <h2 class="settings-h2">Call PIN</h2>
-          <p class="settings-note">Your PIN is how you approve sensitive actions by phone, typed on the keypad during a call. WorkPal asks for it before anything important goes out.</p>
+          <p class="settings-note">Your PIN is how you say yes to anything important: on the keypad during a call, or here in the app.</p>
           <div class="settings-row"><span class="settings-row__label">Call PIN</span><span class="settings-row__value" id="pin-status">Not set</span></div>
-          <div class="settings-row"><label class="settings-row__label" for="pin-new">New PIN</label><input class="settings-control" id="pin-new" type="password" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="6 to 12 digits"></div>
-          <div class="settings-row"><label class="settings-row__label" for="pin-confirm">New PIN again</label><input class="settings-control" id="pin-confirm" type="password" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="Same PIN again"></div>
+          <div class="settings-row" id="pin-current-row" hidden><label class="settings-row__label" for="pin-current">Current PIN</label><input class="settings-control" id="pin-current" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" maxlength="12" placeholder="Current PIN" aria-describedby="pin-saved"></div>
+          <div class="settings-row"><label class="settings-row__label" for="pin-new">New PIN</label><input class="settings-control" id="pin-new" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" minlength="6" maxlength="12" placeholder="6 to 12 digits"></div>
+          <div class="settings-row"><label class="settings-row__label" for="pin-confirm">New PIN again</label><input class="settings-control" id="pin-confirm" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" minlength="6" maxlength="12" placeholder="Same PIN again"></div>
           <div class="account-actions">
             <button class="mwp-btn mwp-btn--secondary" type="button" id="pin-save">Set PIN</button>
+            <a class="mwp-btn mwp-btn--ghost" id="pin-forgot" href="/auth/pin-reset/start" aria-describedby="pin-saved" hidden>Forgot your PIN?</a>
           </div>
           <p class="settings-saved" id="pin-saved" role="status"></p>
+          <p class="settings-note">Stuck? Email <a href="mailto:support@jobos.us">support@jobos.us</a>. We reply within one business day.</p>
         </section>
 
         <section class="settings-section" aria-label="Account" id="account-section" hidden>
@@ -2256,6 +2260,7 @@ Sample Co</div>
           <div class="account-actions">
             <button class="mwp-btn mwp-btn--secondary" type="button" id="sign-out">Sign out</button>
           </div>
+          <p class="settings-note">Signing out ends your session on every device.</p>
           <p class="signout-note" id="sign-out-note" role="alert"></p>
         </section>
 
@@ -5860,18 +5865,62 @@ Sample Co</div>
     var statusEl = document.getElementById('pin-status');
     var newEl = document.getElementById('pin-new');
     var confirmEl = document.getElementById('pin-confirm');
+    // WP51: changing a set PIN needs the current one; a first-time
+    // set does not, so the row shows only once a PIN is set.
+    var currentRow = document.getElementById('pin-current-row');
+    var currentEl = document.getElementById('pin-current');
     var button = document.getElementById('pin-save');
     var msg = document.getElementById('pin-saved');
+    // WP56: a forgotten PIN is reset by signing in again with the
+    // owner's own Google or Microsoft account. The link starts that;
+    // the server sends the owner back to #pin-reset holding a
+    // ten-minute, single-use grant (an HttpOnly cookie), and the card
+    // then sets a new PIN without the old one.
+    var forgot = document.getElementById('pin-forgot');
+    var resetMode = location.hash === '#pin-reset';
+    var failMatch = /^#pin-reset-failed=([a-z]+)$/.exec(location.hash);
+    var resetFailed = failMatch ? failMatch[1] : null;
+    function failedWords(why, email){
+      if (why === 'account') return 'That was a different account, so your PIN wasn’t changed. Tap Forgot your PIN and choose ' + (email || 'the account you signed up with') + '.';
+      if (why === 'cancelled') return 'Sign-in was cancelled, so your PIN wasn’t changed.';
+      if (why === 'session') return 'Sign in to WorkPal again, then tap Forgot your PIN.';
+      return 'That took too long. Tap Forgot your PIN to try again.';
+    }
     function say(text){ if (msg) msg.textContent = text; }
     function showConfigured(configured){
       if (statusEl) statusEl.textContent = configured ? 'Set' : 'Not set';
+      if (resetMode){
+        if (button) button.textContent = 'Set new PIN';
+        if (currentRow) currentRow.hidden = true;
+        if (forgot) forgot.hidden = true;
+        return;
+      }
       if (button) button.textContent = configured ? 'Change PIN' : 'Set PIN';
+      if (currentRow) currentRow.hidden = !configured;
+      if (forgot) forgot.hidden = !configured;
+    }
+    function leaveResetMode(){
+      resetMode = false;
+      try { history.replaceState(null, '', location.pathname); } catch (e) {}
     }
     fetch('/api/me', { credentials: 'same-origin' }).then(function(r){
       return r.ok ? r.json() : null;
     }).then(function(me){
       if (!me || !me.email) return; // signed out: no card
       section.hidden = false;
+      if (resetMode){
+        document.body.dataset.view = 'settings';
+        showConfigured(true);
+        if (section.scrollIntoView) section.scrollIntoView();
+        say('You’re signed in again. Pick a new PIN. You don’t need the old one.');
+        if (newEl) newEl.focus();
+      } else if (resetFailed){
+        document.body.dataset.view = 'settings';
+        try { history.replaceState(null, '', location.pathname); } catch (e) {}
+        if (section.scrollIntoView) section.scrollIntoView();
+        say(failedWords(resetFailed, me.email));
+        if (forgot && !forgot.hidden) forgot.focus();
+      }
       return fetch('/api/settings', { credentials: 'same-origin' }).then(function(r){
         return r.ok ? r.json() : null;
       }).then(function(payload){
@@ -5885,26 +5934,52 @@ Sample Co</div>
       if (!/^[0-9]+$/.test(pin)) { say('Your PIN can only be digits.'); return; }
       if (pin.length < 6 || pin.length > 12) { say('Your PIN needs 6 to 12 digits.'); return; }
       if (pin !== confirm) { say('The two PINs do not match. Type the same PIN twice.'); return; }
+      var current = !resetMode && currentEl && currentRow && !currentRow.hidden ? currentEl.value : '';
+      if (!resetMode && currentRow && !currentRow.hidden && !current) { say('Enter your current PIN to change it.'); if (currentEl) currentEl.focus(); return; }
+      var body = { pin: pin, confirm: confirm };
+      if (current) body.current_pin = current;
+      var wasReset = resetMode;
       button.disabled = true;
       say('');
-      fetch('/api/settings/pin', {
+      fetch(resetMode ? '/api/settings/pin/reset' : '/api/settings/pin', {
         method: 'PUT', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin: pin, confirm: confirm })
+        body: JSON.stringify(body)
       }).then(function(r){
         return r.json().catch(function(){ return {}; }).then(function(j){
-          if (!r.ok) throw new Error(j.error || '');
+          if (!r.ok){
+            var e = new Error(j.error || '');
+            e.code = j.code;
+            throw e;
+          }
           return j;
         });
       }).then(function(){
         button.disabled = false;
         if (newEl) newEl.value = '';
         if (confirmEl) confirmEl.value = '';
+        if (currentEl) currentEl.value = '';
+        if (wasReset) leaveResetMode();
         showConfigured(true);
+        try { document.dispatchEvent(new Event('mwp:pin-set')); } catch (e) {}
+        if (wasReset){ say('Your new PIN is set. You can approve again now.'); return; }
         say('Your PIN is set. WorkPal will ask for it on the keypad when something important needs your yes.');
       }).catch(function(err){
         button.disabled = false;
+        if (currentEl) currentEl.value = '';
         say(err && err.message ? err.message : 'Could not save your PIN just now. Try again in a moment.');
+        if (err && err.code === 'reset_expired'){
+          // The grant is spent or stale: back to the ordinary card,
+          // where Forgot your PIN starts a fresh sign-in.
+          leaveResetMode();
+          showConfigured(true);
+        }
+        if (err && (err.code === 'current_pin_incorrect' || err.code === 'current_pin_required') && currentEl){
+          // If /api/settings never loaded, the row may still be hidden:
+          // the server's answer is the truth that a PIN is set.
+          if (err.code === 'current_pin_required') showConfigured(true);
+          currentEl.focus();
+        }
       });
     });
   })();
@@ -6262,7 +6337,7 @@ Sample Co</div>
         if (settings.pin_configured === false){
           rows.push(row(
             'Set your call PIN',
-            'When a call reaches something important, WorkPal asks for this PIN on the keypad before anything can send.',
+            'WorkPal asks for this PIN before anything important goes out, on a call or in the app.',
             'Set PIN',
             openSettingsPin
           ));
@@ -6533,6 +6608,9 @@ Sample Co</div>
     var REASONS = {
       pin_required: 'This one needs your PIN before it can go, so it stays in your queue, unsent.',
       pin_incorrect: 'That PIN did not match, so nothing was sent. It stays in your queue.',
+      pin_not_set: 'Set your PIN in Settings first. Then you can approve this. It stays in your queue, unsent.',
+      pin_locked_item: 'Too many wrong PINs, so this one is on hold. Nothing was sent. Tap Reject, then ask WorkPal again if you still want it.',
+      pin_locked_account: 'Too many wrong PINs, so approvals are paused for 30 minutes. Nothing was sent. Forgot your PIN? Tap Reset PIN.',
       readback_required: 'WorkPal still needs to read this one back before it can go. It stays in your queue.',
       not_requested: 'That one is no longer waiting, so there was nothing to approve.',
       approval_refused: 'The approval did not go through, so nothing was sent.',
@@ -6551,6 +6629,25 @@ Sample Co</div>
     var needsList = document.getElementById('needs-you-list');
     var needsCount = document.getElementById('needs-you-count');
     var needsEmpty = document.getElementById('needs-you-empty');
+    // WP51: whether a call PIN is set, so a critical item with none
+    // is stopped before its read-back plays (the worker refuses it
+    // anyway — this only spares the owner a read-back that cannot
+    // end in a send). null = not known yet; the server still judges.
+    var pinConfigured = null;
+    fetch('/api/settings', { credentials: 'same-origin' }).then(function(r){
+      return r.ok ? r.json() : null;
+    }).then(function(payload){
+      if (payload && payload.settings && typeof payload.settings.pin_configured === 'boolean'){
+        pinConfigured = payload.settings.pin_configured;
+      }
+    }).catch(function(){});
+    document.addEventListener('mwp:pin-set', function(){ pinConfigured = true; });
+    function openPinSettings(){
+      document.body.dataset.view = 'settings';
+      window.scrollTo(0, 0);
+      var pin = document.getElementById('pin-section');
+      if (pin && pin.scrollIntoView) pin.scrollIntoView();
+    }
 
     function make(tag, cls, text){
       var node = document.createElement(tag);
@@ -6637,6 +6734,11 @@ Sample Co</div>
       pinBox.appendChild(pinRow);
       var pinNote = make('p', 'mwp-meta');
       pinBox.appendChild(pinNote);
+      // WP56: before the last try trips the hold, offer the reset.
+      var pinForgot = make('a', 'mwp-btn mwp-btn--ghost', 'Forgot your PIN?');
+      pinForgot.href = '/auth/pin-reset/start';
+      pinForgot.hidden = true;
+      pinBox.appendChild(pinForgot);
       card.appendChild(pinBox);
 
       var actions = make('div', 'mwp-panel__foot');
@@ -6646,6 +6748,17 @@ Sample Co</div>
       rejectBtn.type = 'button';
       actions.appendChild(approveBtn);
       actions.appendChild(rejectBtn);
+      // WP51: shown only when a critical item is refused for want of a PIN.
+      var setPinBtn = make('button', 'mwp-btn mwp-btn--secondary', 'Set PIN');
+      setPinBtn.type = 'button';
+      setPinBtn.hidden = true;
+      setPinBtn.addEventListener('click', openPinSettings);
+      actions.appendChild(setPinBtn);
+      // WP56: a locked-out owner can reset straight from the card.
+      var resetPinLink = make('a', 'mwp-btn mwp-btn--secondary', 'Reset PIN');
+      resetPinLink.href = '/auth/pin-reset/start';
+      resetPinLink.hidden = true;
+      actions.appendChild(resetPinLink);
       card.appendChild(actions);
       var note = make('div', 'decision-note');
       note.setAttribute('role', 'status');
@@ -6672,7 +6785,17 @@ Sample Co</div>
         }
         return lines;
       }
+      function showPinNotSet(){
+        setPinBtn.hidden = false;
+        stopReadback(REASONS.pin_not_set);
+        setPinBtn.focus();
+      }
       function startReadback(){
+        if (item.risk_level === 'high' && pinConfigured === false){
+          showPinNotSet();
+          return;
+        }
+        setPinBtn.hidden = true;
         if (timer) clearInterval(timer);
         var lines = readbackLines();
         var shown = 0;
@@ -6747,9 +6870,23 @@ Sample Co</div>
           setNote('This one needs your PIN before it can go.');
           pinInput.focus();
         } else if (res.status === 409 && res.data.error === 'pin_incorrect'){
-          pinNote.textContent = REASONS.pin_incorrect;
+          // WP51: app attempts count like keypad attempts, so the
+          // owner sees how many are left before the item is held.
+          var left = res.data.attempts_left;
+          pinNote.textContent = REASONS.pin_incorrect + (typeof left === 'number' && left > 0
+            ? ' ' + left + (left === 1 ? ' try left. One more wrong try puts this on hold.' : ' tries left.') : '');
+          pinForgot.hidden = left !== 1;
           pinInput.value = '';
           pinInput.focus();
+        } else if (res.status === 409 && res.data.error === 'pin_locked'){
+          pinInput.value = '';
+          pinBox.hidden = true;
+          stopReadback(res.data.scope === 'item' ? REASONS.pin_locked_item : REASONS.pin_locked_account);
+          if (res.data.scope === 'item') chip.textContent = 'On hold';
+          else resetPinLink.hidden = false;
+        } else if (res.status === 409 && res.data.error === 'pin_not_set'){
+          pinConfigured = false;
+          showPinNotSet();
         } else if (res.status === 409){
           stopReadback(REASONS[res.data.error] || 'That did not go through, so nothing was sent.');
         } else if (res.status === 401){
