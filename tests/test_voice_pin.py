@@ -317,7 +317,8 @@ def test_yes_alone_never_reaches_the_gateway_for_a_critical_item(workspace):
 
 
 def test_no_pin_configured_refuses_on_a_call_and_points_at_the_app(workspace):
-    # WP40: "no PIN set" means "approve in the app only". The yes is
+    # WP40: "no PIN set" means no approval on a call. Since WP51 the
+    # app refuses too, so the owner is told to set a PIN. The yes is
     # refused, nothing is signed or sent, the item stays waiting,
     # and the refusal is on the record.
     action = workspace.seed_follow_up()
@@ -331,7 +332,7 @@ def test_no_pin_configured_refuses_on_a_call_and_points_at_the_app(workspace):
     held = [e for e in record.events if e.kind == "held_open"]
     assert held and held[0].data["reason"] == "pin_not_configured"
     transcript = "\n".join(text for _who, text in record.transcript)
-    assert "approve it in the app" in transcript
+    assert "Set your PIN in the app's Settings" in transcript
     assert "pin_not_configured_refused" in _statuses(workspace, action["id"])
 
 
@@ -452,7 +453,8 @@ def test_free_mode_no_pin_configured_refuses_and_points_at_the_app(
 ):
     # WP40: no PIN set means the call cannot approve a critical
     # item at all — the yes is refused, the refusal is on the
-    # record, and the item stays waiting for the app.
+    # record, and the item waits until the owner sets a PIN in the
+    # app's Settings (WP51: the app refuses it too until then).
     monkeypatch.setenv("CHIEF_OF_STAFF_HERMES_HOME", str(tmp_path / "standin-home"))
     with VoiceBridge.sample(tmp_path / "ws") as bridge:
         gate = _gate(bridge, pin=None)
@@ -463,7 +465,7 @@ def test_free_mode_no_pin_configured_refuses_and_points_at_the_app(
         assert state.pin_pending_id is None
         assert bridge.action_state(action_id) == "requested"
         assert "pin_not_configured_refused" in _statuses(bridge, action_id)
-        assert "only be approved in the app" in state.execute(action_id)
+        assert "sets one in the app's Settings" in state.execute(action_id)
 
 
 def test_free_mode_non_critical_item_skips_the_pin(free_call):

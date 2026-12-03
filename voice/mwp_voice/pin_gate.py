@@ -98,6 +98,7 @@ import hmac
 import json
 import os
 import re
+import threading
 import time
 from dataclasses import dataclass
 from datetime import timedelta
@@ -111,6 +112,17 @@ from typing import Any, Callable, Protocol
 CRITICAL_RISK_LEVEL = "high"
 
 MAX_PIN_ATTEMPTS = 3
+
+# WP51: one lock for every gate's read-judge-save in this process. The
+# phone gate (built once per call) and the app door (a fresh gate per
+# request) live in the same worker process and share the same store
+# files; without this, one gate's save of its stale in-memory copy
+# could wipe failures the other just recorded.
+_STORE_LOCK = threading.RLock()
+
+# WP51: the audit subject of a PIN change. A change is not a queued
+# action, so its records carry this fixed subject instead of an ID.
+PIN_CHANGE_SUBJECT = "owner-pin-change"
 
 # WP40: the account-wide failure limit. Five failed PIN attempts
 # (any action, spoken or keypad) inside one rolling hour lock call
@@ -587,10 +599,30 @@ class PinGate:
         if self._store is not None:
             self._store.save(dict(self._attempts))
 
+    def _refresh(self) -> None:
+        """Re-read the persisted counts before changing them (WP51).
+
+        Another gate in this process (the app door, or another call)
+        may have recorded failures since this gate loaded; judging
+        from the files' current state means a save here never undoes
+        them. Gates without stores keep their in-memory state.
+        """
+        if self._store is not None:
+            self._attempts = self._store.load()
+        if self._account_store is not None:
+            self._account = self._account_store.load()
+
     def _judge(
         self, action_id: str, digits: str | None, *, spoken: bool = False
     ) -> PinCheck:
         """Judge one PIN candidate (keypad-exact, or spoken-refused)."""
+        with _STORE_LOCK:
+            self._refresh()
+            return self._judge_locked(action_id, digits, spoken=spoken)
+
+    def _judge_locked(
+        self, action_id: str, digits: str | None, *, spoken: bool = False
+    ) -> PinCheck:
         self._snapshot(action_id)
         if self.is_locked(action_id):
             # Held since an earlier call: the PIN is not judged at all
@@ -663,6 +695,60 @@ class PinGate:
             action_id,
             "pin_not_configured",
             "critical approval proceeded on a clear yes; no PIN is set",
+        )
+
+    def check_for_change(self, digits: str | None) -> PinCheck:
+        """Judge the current PIN offered to change it (WP51).
+
+        Changing a set PIN needs the current one, so this check is a
+        PIN oracle unless it is rate-limited like every other door:
+        failures count against the same account-wide limit (any
+        action, any door), and while the account lock runs nothing
+        is judged. There is no per-action counter here — the change
+        is not a queued action, so a hold would have nothing to clear
+        it. A match clears the account failure history, exactly as a
+        verified approval does. Counts only: digits are never written.
+        """
+        with _STORE_LOCK:
+            self._refresh()
+            return self._check_for_change_locked(digits)
+
+    def _check_for_change_locked(self, digits: str | None) -> PinCheck:
+        if self.account_locked():
+            return PinCheck(
+                verified=False, held=True, heard_digits=digits is not None,
+                attempts_left=0, account_locked=True,
+            )
+        if digits and digits.isdigit() and verify_pin_hash(self._stored_hash, digits):
+            self._clear_account_failures()
+            self._record(PIN_CHANGE_SUBJECT, "pin_change_verified",
+                         "current PIN matched; PIN change allowed")
+            return PinCheck(
+                verified=True, held=False, heard_digits=True,
+                attempts_left=self._max_attempts,
+            )
+        self._record(PIN_CHANGE_SUBJECT, "pin_change_failed",
+                     "current PIN did not match; PIN not changed")
+        self._register_account_failure(PIN_CHANGE_SUBJECT)
+        locked = self.account_locked()
+        return PinCheck(
+            verified=False, held=locked, heard_digits=digits is not None,
+            attempts_left=0, account_locked=locked,
+        )
+
+    def record_unconfigured_app_refusal(self, action_id: str) -> None:
+        """Record the app refusing a critical approval: no PIN set (WP51).
+
+        Since WP51 the app no longer approves a critical item on the
+        read-back attestation alone — a signed-in session is one
+        factor, and a send that leaves the business needs the second.
+        The item stays queued until the owner sets a PIN.
+        """
+        self._record(
+            action_id,
+            "pin_not_configured_refused",
+            "critical approval refused in the app: no PIN is set, "
+            "so the item waits until the owner sets one in Settings",
         )
 
     def record_unconfigured_refusal(self, action_id: str) -> None:

@@ -234,7 +234,7 @@ def test_approve_low_risk_settles_through_the_gateway(api, bridge):
     assert "approved" in statuses
 
 
-def test_approve_critical_without_pin_configured_executes(api, bridge):
+def test_approve_critical_without_pin_configured_is_refused(api, bridge):
     follow_up = bridge.seed_follow_up()
     status, payload = call(
         api,
@@ -242,22 +242,15 @@ def test_approve_critical_without_pin_configured_executes(api, bridge):
         f"/internal/queue/{follow_up['id']}/approve",
         body={"readback_confirmed": True},
     )
-    assert status == 200
-    assert payload["state"] == "executed"
-    assert payload["execution"]["ok"] is True
-    assert len(bridge.sent) == 1
+    # WP51: no PIN set is a refusal in the app too — a signed-in
+    # session alone no longer approves a send (WP40's fallback door
+    # is closed). The item waits until the owner sets a PIN.
+    assert status == 409
+    assert payload["error"] == "pin_not_set"
+    assert bridge.action_state(follow_up["id"]) == "requested"
+    assert bridge.sent == []
     statuses = [e.get("status") for e in bridge.audit_trail(follow_up["id"])]
-    # The pin_not_configured entry is the no-PIN record: with no PIN
-    # set, the app is the fallback door (WP40) — the approval
-    # proceeds here, where the owner is signed in, with the gap on
-    # the record; a call refuses the same item instead.
-    assert statuses == [
-        "requested",
-        "pin_not_configured",
-        "approved",
-        "executing",
-        "executed",
-    ]
+    assert statuses == ["requested", "pin_not_configured_refused"]
 
 
 def test_approve_without_readback_is_409_and_moves_nothing(api, bridge):
@@ -306,13 +299,17 @@ def test_approve_unknown_id_is_404(api):
 
 
 def test_approve_settled_item_is_409(api, bridge):
-    follow_up = bridge.seed_follow_up()
-    call(
+    # A low-risk item settles without a PIN (WP51 refuses a critical
+    # one when no PIN is set), so the second approve finds it settled.
+    follow_up = seed_label_action(bridge)
+    status, first = call(
         api,
         "POST",
         f"/internal/queue/{follow_up['id']}/approve",
         body={"readback_confirmed": True},
     )
+    assert status == 200
+    assert first["state"] != "requested"
     status, payload = call(
         api,
         "POST",
@@ -321,7 +318,7 @@ def test_approve_settled_item_is_409(api, bridge):
     )
     assert status == 409
     assert payload["error"] == "not_requested"
-    assert payload["state"] == "executed"
+    assert payload["state"] == first["state"]
 
 
 # -- reject --------------------------------------------------------------------------

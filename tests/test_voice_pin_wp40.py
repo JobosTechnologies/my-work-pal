@@ -316,25 +316,22 @@ def test_free_mode_non_critical_still_approves_without_a_keypad(workspace):
 # -- the two doors, aligned ----------------------------------------------------------
 
 
-def test_app_door_still_approves_critical_with_no_pin_set(workspace):
-    # WP40's aligned rule: no PIN anywhere = critical approvals
-    # happen in the app, where the owner is signed in. The call
-    # refuses (test_voice_pin.py); the app proceeds, with the gap
+def test_app_door_refuses_critical_with_no_pin_set(workspace):
+    # WP40 let the app approve a critical item with no PIN set, on
+    # the signed-in session alone. WP51 closes that door: both doors
+    # now refuse until the owner sets a PIN, and the app's refusal is
     # on the record.
     service = WorkspaceApiService(workspace, pin_configured=False)
     follow_up = workspace.seed_follow_up()
     status, payload = service.approve(
         follow_up["id"], {"readback_confirmed": True}
     )
-    assert status == 200
-    assert payload["state"] == "executed"
-    assert len(workspace.sent) == 1
+    assert status == 409
+    assert payload["error"] == "pin_not_set"
+    assert workspace.sent == []
     assert _statuses(workspace, follow_up["id"]) == [
         "requested",
-        "pin_not_configured",
-        "approved",
-        "executing",
-        "executed",
+        "pin_not_configured_refused",
     ]
 
 
