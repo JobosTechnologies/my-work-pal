@@ -382,10 +382,14 @@ class ConversationEngine:
         outcome = self._bridge.execute(action_id)
         if outcome.ok:
             self._last_executed = item
-            result.say = [
-                f"Done. The email to {item.to if item else 'the recipient'} "
-                "has been sent, and it is recorded in the audit log."
-            ]
+            if item is not None and getattr(item, "kind", "email") == "calendar":
+                done = outcome.message or "Done. It's on your calendar."
+                result.say = [f"{done} It is recorded in the audit log."]
+            else:
+                result.say = [
+                    f"Done. The email to {item.to if item else 'the recipient'} "
+                    "has been sent, and it is recorded in the audit log."
+                ]
             result.events.append(
                 Event("executed", {"action_id": action_id, "message_id": outcome.message_id})
             )
@@ -440,7 +444,13 @@ class ConversationEngine:
         item = self._current()
         if item is None or item.action_id != self._readback_action_id:
             return False
-        if item.to and item.subject and item.to in text and item.subject in text:
+        spoken_in = getattr(item, "readback_spoken_in", None)
+        carried = (
+            spoken_in(text)
+            if spoken_in is not None
+            else bool(item.to and item.subject and item.to in text and item.subject in text)
+        )
+        if carried:
             self._readback_delivered = True
             return True
         return False

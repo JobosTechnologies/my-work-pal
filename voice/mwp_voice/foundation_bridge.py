@@ -67,13 +67,62 @@ class SpokenPreview:
     to: str | None
     subject: str | None
     body: str
+    # WP60: what kind of action this is ("email" or "calendar"), and
+    # for a calendar invite its read-back (built once, in the owner's
+    # timezone) and the fields the app card shows.
+    kind: str = "email"
+    calendar_readback: str = ""
+    calendar: dict[str, Any] | None = None
+    calendar_marks: tuple[str, ...] = ()
+
+    def readback_spoken_in(self, text: str) -> bool:
+        """Whether one spoken turn carried this item's read-back.
+
+        Email: the recipient and the subject (the WP22 signature).
+        Calendar: the title, the time span and every guest address as
+        spelled out. Paraphrased away means never delivered, so the
+        approval cannot complete: the safe side.
+        """
+        if self.kind == "calendar":
+            from .calendar_invite import marks_spoken
+
+            return marks_spoken(self.calendar_marks, text)
+        if not self.to or not self.subject:
+            return False
+        return self.to in text and self.subject in text
 
     def readback(self) -> str:
-        """The hard read-back line: recipient and subject, before any yes."""
+        """The hard read-back line, before any yes: for an email the
+        recipient, subject and message; for an invite the title, the
+        local time, the place and every guest address spelled out."""
+        if self.kind == "calendar":
+            return self.calendar_readback
         return (
             f"To confirm: I will send an email to {self.to}, "
             f"with the subject '{self.subject}'. The message says: {self.body}"
         )
+
+
+def _calendar_call(client: Any, action: Mapping[str, Any]) -> Any:
+    """WP60: the one provider call an approved calendar.create makes."""
+    p = action["payload"]
+    kwargs: dict[str, Any] = {
+        "attendees": list(p.get("attendees") or []),
+        "description": p.get("description") or None,
+    }
+    if p.get("location"):
+        kwargs["location"] = p["location"]
+    if p.get("timezone"):
+        kwargs["timezone"] = p["timezone"]
+    return client.calendar_create(
+        str(p.get("title") or p.get("summary")), str(p["start"]), str(p["end"]), **kwargs
+    )
+
+
+def _join_names(names: list[str]) -> str:
+    if len(names) <= 1:
+        return "".join(names)
+    return ", ".join(names[:-1]) + " and " + names[-1]
 
 
 @dataclass
@@ -426,6 +475,11 @@ class VoiceBridge:
         import state_db
         from action_risk import get_action_risk, get_risk_explanation
 
+        from datetime import datetime, timezone as _tz
+
+        from . import calendar_invite
+
+        now = datetime.now(_tz.utc)
         items: list[SpokenPreview] = []
         actions = state_db.list_pending_actions(
             self._config, state="requested", include_expired=False
@@ -436,6 +490,17 @@ class VoiceBridge:
             action_type = str(fresh.get("type") or fresh.get("action_type") or "")
             item = review_queue._pending_action_to_item(fresh)
             risk_level = get_action_risk(action_type)
+            calendar_extra: dict[str, Any] = {}
+            if action_type == calendar_invite.CALENDAR_CREATE:
+                tz = self.owner_timezone()
+                calendar_extra = {
+                    "kind": "calendar",
+                    "calendar_readback": calendar_invite.readback(
+                        payload, now, tz, self.calendar_vendor()
+                    ),
+                    "calendar": calendar_invite.card_fields(payload, tz),
+                    "calendar_marks": tuple(calendar_invite.readback_marks(payload, tz)),
+                }
             items.append(
                 SpokenPreview(
                     action_id=str(fresh["id"]),
@@ -452,6 +517,7 @@ class VoiceBridge:
                     to=payload.get("to"),
                     subject=payload.get("subject"),
                     body=str(payload.get("body") or ""),
+                    **calendar_extra,
                 )
             )
         return items
@@ -690,6 +756,121 @@ class VoiceBridge:
             summary=summary or f"Send email to {to}: {subject}",
         )
 
+    def action_problem(self, action_id: str) -> str | None:
+        """WP60: why a queued action could never run, or None.
+
+        Asked before approval, so an item that cannot be booked (a
+        meeting-notes calendar item with no time) is refused without
+        being approved or claimed.
+        """
+        import state_db
+
+        from . import calendar_invite
+
+        action = state_db.get_pending_action(self._config, action_id)
+        if action is None:
+            return None
+        if str(action.get("type") or "") == calendar_invite.CALENDAR_CREATE:
+            return calendar_invite.payload_problem(action.get("payload") or {})
+        return None
+
+    def calendar_vendor(self) -> str:
+        """Who emails the invitations: Google, or Outlook on Microsoft 365."""
+        return "Outlook" if self._provider == "m365" else "Google"
+
+    def owner_addresses(self) -> list[str]:
+        """The owner's own addresses, never offered as a guest match."""
+        found: list[str] = []
+        cfg = self._config if isinstance(self._config, Mapping) else {}
+        for section, key in (("user", "email"), ("delivery", "email"), ("google", "delegate_email")):
+            block = cfg.get(section)
+            if isinstance(block, Mapping) and block.get(key):
+                found.append(str(block[key]))
+        identity = getattr(self._mailbox, "acting_identity", None)
+        if identity is not None:
+            try:
+                mine = identity("mail")
+            except Exception:  # noqa: BLE001
+                mine = None
+            if mine:
+                found.append(str(mine))
+        return [a.strip().lower() for a in found if "@" in a]
+
+    def owner_timezone(self) -> Any:
+        from . import owner_brief
+
+        return owner_brief.owner_timezone(self._config)
+
+    def find_guests(self, name: str, limit: int = 3) -> list[Any]:
+        """WP60: people the owner has exchanged mail with, matching a
+        spoken name — a READ through the owner's own mail search.
+
+        Nothing is queued or sent. The caller reads the match back with
+        its address spelled out, and the invite still needs a yes and
+        the PIN. Two or more matches are returned for the owner to pick
+        from; WorkPal never picks between them.
+        """
+        from . import calendar_invite
+
+        query = calendar_invite.safe_query_name(name)
+        if not query:
+            return []
+        search = getattr(self._mailbox, "mail_search", None)
+        if search is None:
+            return []
+        try:
+            messages = search(query, max_results=25) or []
+        except Exception:  # noqa: BLE001 - a failed read is "no match"
+            return []
+        return calendar_invite.find_guests(
+            query, messages, exclude=self.owner_addresses()
+        )[:limit]
+
+    def propose_calendar_invite(
+        self,
+        title: str,
+        start: str,
+        end: str | None = None,
+        minutes: int | None = None,
+        guests: Any = (),
+        location: str = "",
+        description: str = "",
+        now: Any = None,
+    ) -> dict[str, Any]:
+        """WP60: queue a calendar invite in ``requested`` (books nothing).
+
+        Raises :class:`calendar_invite.InviteRefused` with a sentence the
+        call can speak when the proposal cannot be queued.
+        """
+        from datetime import datetime, timezone as _tz
+
+        import state_db
+
+        from . import calendar_invite
+
+        plan = calendar_invite.plan_invite(
+            title=title,
+            start=start,
+            end=end,
+            minutes=minutes,
+            guests=guests or (),
+            location=location,
+            description=description,
+            tz=self.owner_timezone(),
+            now=now or datetime.now(_tz.utc),
+            vendor=self.calendar_vendor(),
+            # Only the Google path can attach a Meet link.
+            video=self.calendar_vendor() == "Google",
+        )
+        return state_db.create_pending_action(
+            self._config,
+            calendar_invite.CALENDAR_CREATE,
+            self._provider,
+            plan.title,
+            plan.payload(),
+            summary=plan.summary(),
+        )
+
     # -- acting (only ever on gateway-approved actions) --------------------
 
     def execute(self, action_id: str) -> ExecutionOutcome:
@@ -706,17 +887,63 @@ class VoiceBridge:
                 "not_approved",
                 f"Action is {action.get('state')!r}; only an approved action can run.",
             )
-        result = run_approved(
-            self._config,
-            action,
-            self._mailbox,
-            lambda client, a: client.mail_send(
+        from . import calendar_invite
+
+        action_type = str(action.get("type") or action.get("action_type") or "")
+        payload = action.get("payload") or {}
+        if action_type in ("gmail.send", "mail.send"):
+            call = lambda client, a: client.mail_send(  # noqa: E731
                 **{k: a["payload"][k] for k in ("to", "subject", "body")}
-            ),
-        )
+            )
+        elif action_type == calendar_invite.CALENDAR_CREATE:
+            # Checked BEFORE anything is claimed: an item queued with no
+            # time (older meeting-notes proposals) never reaches Google.
+            problem = calendar_invite.payload_problem(payload)
+            if problem is not None:
+                return ExecutionOutcome(
+                    False,
+                    "invalid",
+                    f"This calendar item can't be booked because {problem}. "
+                    "Nothing was booked or sent. Cancel it and ask me to set "
+                    "it up again.",
+                )
+            call = _calendar_call
+        else:
+            # Never claimed: the action stays approved, untouched.
+            return ExecutionOutcome(
+                False,
+                "unsupported",
+                f"WorkPal can't run a {action_type or 'blank'} action from "
+                "here yet. Nothing was done.",
+            )
+        result = run_approved(self._config, action, self._mailbox, call)
         if not result.ok:
-            return ExecutionOutcome(False, str(result.stage), str(result.error))
+            stage = str(result.stage)
+            if (
+                action_type == calendar_invite.CALENDAR_CREATE
+                and stage in ("call", "provider")
+            ):
+                # Google may have been reached: the honest line is that
+                # we could not confirm it, never "nothing was sent".
+                return ExecutionOutcome(
+                    False,
+                    stage,
+                    "I couldn't confirm that went through. Please check your "
+                    "calendar before asking me again.",
+                )
+            return ExecutionOutcome(False, stage, str(result.error))
         data = (result.result or {}).get("data") or {}
+        if action_type == calendar_invite.CALENDAR_CREATE:
+            guests = [
+                str(g.get("name") or g.get("address") or "")
+                for g in payload.get("guests") or []
+                if isinstance(g, dict)
+            ] or [str(a) for a in payload.get("attendees") or []]
+            message = "Done. It's on your calendar"
+            if guests:
+                vendor = str(payload.get("vendor") or self.calendar_vendor())
+                message += f", and {vendor} sent " + _join_names(guests) + " the invite"
+            return ExecutionOutcome(True, "executed", message + ".", data.get("id"))
         return ExecutionOutcome(
             True, "executed", "Sent through the guarded path.", data.get("message_id")
         )

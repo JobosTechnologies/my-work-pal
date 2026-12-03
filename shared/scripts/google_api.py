@@ -38,7 +38,8 @@ addressing — the stored token already acts as the owner, user id ``me``):
         --output-dir DIR [--output-name N]
     calendar list [--start RFC3339] [--end RFC3339]
     calendar create --summary --start --end [--location] [--description]
-        [--attendees CSV]
+        [--attendees CSV] [--send-updates all|externalOnly|none] [--meet]
+        [--timezone IANA]
     calendar update (ID | --event-id ID) [--json JSON] [--field VALUE ...]
     calendar delete ID
     drive search QUERY [--max N]          drive get ID
@@ -814,12 +815,42 @@ def cmd_calendar_list(api: GoogleApi, args: argparse.Namespace) -> list[dict[str
 
 
 def cmd_calendar_create(api: GoogleApi, args: argparse.Namespace) -> dict[str, Any]:
+    """Insert one event on the signed-in owner's primary calendar.
+
+    WP60: ``--send-updates`` is passed straight to Google, so ``all``
+    makes Google email its own invitation to every attendee (the
+    default ``none`` keeps the old silent insert). ``--meet`` asks
+    Google to attach a Meet link (conferenceDataVersion=1). Both work
+    under the owner's own OAuth token: no service account needed.
+    """
     fields = {
         "summary": args.summary, "start": args.start, "end": args.end,
         "location": args.location, "description": args.description,
         "attendees": args.attendees,
     }
-    created = api.request("POST", f"{CALENDAR_API}/events", json_body=_event_body(fields))
+    body = _event_body(fields)
+    zone = getattr(args, "timezone", None)
+    if zone:
+        for key in ("start", "end"):
+            if isinstance(body.get(key), dict) and "dateTime" in body[key]:
+                body[key]["timeZone"] = zone
+    params: dict[str, Any] = {}
+    send_updates = getattr(args, "send_updates", None)
+    if send_updates:
+        params["sendUpdates"] = send_updates
+    if getattr(args, "meet", False):
+        import uuid
+
+        body["conferenceData"] = {
+            "createRequest": {
+                "requestId": uuid.uuid4().hex,
+                "conferenceSolutionKey": {"type": "hangoutsMeet"},
+            }
+        }
+        params["conferenceDataVersion"] = 1
+    created = api.request(
+        "POST", f"{CALENDAR_API}/events", params=params or None, json_body=body
+    )
     return shape_event(created)
 
 
@@ -1288,6 +1319,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--start", required=True)
     p.add_argument("--end", required=True)
     p.add_argument("--location"); p.add_argument("--description"); p.add_argument("--attendees")
+    p.add_argument("--send-updates", dest="send_updates",
+                   choices=("all", "externalOnly", "none"))
+    p.add_argument("--meet", action="store_true")
+    p.add_argument("--timezone")
     p.set_defaults(fn=cmd_calendar_create)
     p = c.add_parser("update")
     p.add_argument("event_id", nargs="?")

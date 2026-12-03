@@ -101,7 +101,9 @@ class AgentWorkspaceClient(WorkspaceClient):
 
     def calendar_create(self, title: str, start: str, end: str,
                         attendees: list[str] | None = None,
-                        description: str | None = None) -> dict[str, Any]:
+                        description: str | None = None,
+                        location: str | None = None,
+                        timezone: str | None = None) -> dict[str, Any]:
         raise self._unsupported("calendar_create")
 
     def calendar_update(self, event_id: str, **fields: Any) -> dict[str, Any]:

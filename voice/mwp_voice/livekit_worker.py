@@ -511,6 +511,7 @@ class _FreeAgent:
                         owner_name=owner_name,
                         caller_verified=caller_verified,
                         morning_call=morning_call,
+                        tz=_owner_tz(state),
                     ),
                     llm=llm,
                 )
@@ -569,6 +570,26 @@ class _FreeAgent:
                 return self._mwp_state.propose_email(to, subject, body)
 
             @function_tool()
+            async def find_contact(self, name: str) -> str:
+                """Look up a person's email address by name, from people the owner has emailed with. Reads only."""
+                return self._mwp_state.find_contact(name)
+
+            @function_tool()
+            async def propose_calendar_invite(
+                self,
+                title: str,
+                start: str,
+                minutes: int = 30,
+                guests: str = "",
+                location: str = "",
+                description: str = "",
+            ) -> str:
+                """Propose a meeting on the owner's calendar. start is the owner's local time as YYYY-MM-DDTHH:MM. guests is 'Name <address>' entries from find_contact, comma-separated, or empty. location only if the owner named a place. This queues it for approval; it does NOT book or send anything."""
+                return self._mwp_state.propose_calendar_invite(
+                    title, start, minutes, guests, location, description
+                )
+
+            @function_tool()
             async def read_back(self, action_id: str) -> str:
                 """Get the exact read-back text for a waiting action, to speak before asking for a decision."""
                 return self._mwp_state.read_back(action_id)
@@ -589,6 +610,18 @@ class _FreeAgent:
                 return self._mwp_state.audit_lookup(action_id)
 
         return MyWorkPalFreeAgent()
+
+
+def _owner_tz(state: Any) -> Any:
+    """The owner's timezone from the call's bridge, else the default."""
+    bridge = getattr(state, "_bridge", None)
+    resolver = getattr(bridge, "owner_timezone", None)
+    if resolver is None:
+        return None
+    try:
+        return resolver()
+    except Exception:  # noqa: BLE001 - the prompt falls back to the default
+        return None
 
 
 def outbound_wait_target(metadata: str | None) -> str | None:

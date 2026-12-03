@@ -117,7 +117,9 @@ class WorkspaceClient(abc.ABC):
 
     def calendar_create(self, title: str, start: str, end: str,
                         attendees: list[str] | None = None,
-                        description: str | None = None) -> dict[str, Any]:
+                        description: str | None = None,
+                        location: str | None = None,
+                        timezone: str | None = None) -> dict[str, Any]:
         """Create a calendar event. Returns event metadata."""
         raise NotImplementedError(f"{self.__class__.__name__} does not support calendar_create")
 

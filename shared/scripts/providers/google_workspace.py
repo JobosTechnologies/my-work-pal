@@ -751,13 +751,20 @@ class GoogleWorkspaceClient(WorkspaceClient):
     @guarded("calendar.create", target_arg="title", audit_provider="google_api")
     def calendar_create(self, title: str, start: str, end: str,
                         attendees: list[str] | None = None,
-                        description: str | None = None) -> dict[str, Any]:
+                        description: str | None = None,
+                        location: str | None = None,
+                        timezone: str | None = None) -> dict[str, Any]:
         """Create a calendar event with a Google Meet link (Meet-by-default).
 
-        Inserts via Calendar REST (conferenceDataVersion=1) using the
-        configured service account + delegate, then sends one follow-up
-        Gmail invite to attendees. Service-account-created events do not
-        reliably generate Google's own invitation email.
+        With a service account: inserts via Calendar REST
+        (conferenceDataVersion=1) as the delegate, then sends one
+        follow-up Gmail invite to attendees, because service-account-
+        created events do not reliably generate Google's own invitation.
+
+        Without one (WP60, the owner signed in with their own Google
+        account): inserts through ``google_api.py calendar create`` under
+        the owner's OAuth token with ``--send-updates all --meet``, so
+        Google itself emails the invitation to every attendee.
         """
         # Date-only strings still get a default time so callers that passed
         # YYYY-MM-DD to the old CLI keep working; RFC3339 values are used as-is.
@@ -777,9 +784,14 @@ class GoogleWorkspaceClient(WorkspaceClient):
             google_cfg.get("delegate_email") or ""
         ).strip()
         if not sa_path:
-            raise RuntimeError(
-                "calendar.create requires google.service_account_path (or "
-                "GOOGLE_SERVICE_ACCOUNT_PATH) — events.insert is REST-only"
+            return self._calendar_create_via_oauth(
+                title=title,
+                start=start,
+                end=end,
+                attendees=attendees,
+                description=description,
+                location=location,
+                timezone=timezone,
             )
         try:
             return _calendar_create_via_service_account(
@@ -799,6 +811,75 @@ class GoogleWorkspaceClient(WorkspaceClient):
             raise CalendarInsertError(
                 f"Calendar events.insert failed: {exc}"
             ) from exc
+
+    def _calendar_create_via_oauth(
+        self,
+        *,
+        title: str,
+        start: str,
+        end: str,
+        attendees: list[str] | None,
+        description: str | None,
+        location: str | None = None,
+        timezone: str | None = None,
+    ) -> dict[str, Any]:
+        """WP60: insert under the owner's OAuth token; Google sends the invites.
+
+        A Meet link is added only when there are guests and no place was
+        named: an on-site meeting must not carry a video link.
+
+        Any failure raises :class:`CalendarInsertError` (the
+        calendar.create contract), whose text carries google_api.py's
+        own message, so a revoked sign-in still reads as
+        NOT_AUTHENTICATED to the reconnect check.
+        """
+        attendee_emails = [str(a).strip() for a in attendees or [] if str(a).strip()]
+        # --flag=value keeps a title or note that starts with "-" from
+        # being read by argparse as another flag.
+        cmd = self._build_cmd(
+            "calendar", "create",
+            f"--summary={title}",
+            f"--start={start}",
+            f"--end={end}",
+            "--send-updates=" + ("all" if attendee_emails else "none"),
+        )
+        place = (location or "").strip()
+        if place:
+            cmd.append(f"--location={place}")
+        elif attendee_emails:
+            cmd.append("--meet")
+        if attendee_emails:
+            cmd.append("--attendees=" + ",".join(attendee_emails))
+        if description:
+            cmd.append(f"--description={description}")
+        if timezone:
+            cmd.append(f"--timezone={timezone}")
+        rc, out, err = self._run(cmd)
+        if rc != 0:
+            raise CalendarInsertError(
+                f"Calendar events.insert failed: {(err.strip() or out.strip())[:500]}"
+            )
+        try:
+            event = json.loads(out) if out else {}
+        except json.JSONDecodeError as exc:
+            raise CalendarInsertError(
+                "Calendar events.insert failed: google_api.py returned no event"
+            ) from exc
+        if not isinstance(event, dict) or not event.get("id"):
+            raise CalendarInsertError(
+                "Calendar events.insert failed: google_api.py returned no event id"
+            )
+        return {
+            "id": event.get("id"),
+            "htmlLink": event.get("htmlLink"),
+            "hangoutLink": event.get("hangoutLink"),
+            "start": event.get("start"),
+            "end": event.get("end"),
+            # Google sends these itself (sendUpdates=all); there is no
+            # separate invite message the way the service-account path has.
+            "invite_message_id": None,
+            "invite_sent_to": list(attendee_emails),
+        }
 
     @guarded("calendar.update", target_arg="event_id", audit_provider="google_api")
     def calendar_update(self, event_id: str, **fields: Any) -> dict[str, Any]:
