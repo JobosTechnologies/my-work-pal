@@ -613,6 +613,15 @@ class AccountStore:
                 );
                 """
             )
+            # WP52: the server-side session version. A database from
+            # before WP52 gains the column at 0, which is exactly the
+            # version an unversioned cookie counts as, so nobody is
+            # signed out by the upgrade.
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(owners)")}
+            if "session_version" not in columns:
+                conn.execute(
+                    "ALTER TABLE owners ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0"
+                )
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=10)
@@ -633,6 +642,22 @@ class AccountStore:
                 "SELECT * FROM owners WHERE id = ?", (owner_id,)
             ).fetchone()
         return dict(row) if row else None
+
+    def session_version(self, owner_id: str) -> int | None:
+        """The owner's current session version (WP52); None if unknown."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT session_version FROM owners WHERE id = ?", (owner_id,)
+            ).fetchone()
+        return int(row["session_version"]) if row else None
+
+    def bump_session_version(self, owner_id: str) -> None:
+        """End every session this owner holds, on every device (WP52)."""
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE owners SET session_version = session_version + 1 WHERE id = ?",
+                (owner_id,),
+            )
 
     def count_businesses(self) -> int:
         with self._connect() as conn:
@@ -829,20 +854,45 @@ def _b64decode(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
 
 
-def make_session_value(owner_id: str, secret: str, *, now: float | None = None) -> str:
+def make_session_value(
+    owner_id: str, secret: str, *, now: float | None = None, version: int = 0
+) -> str:
+    """A signed session cookie value: owner, expiry, session version.
+
+    WP52: the version is signed in, as ``v<n>``, so signing out (which
+    bumps the owner's server-side version) ends this cookie everywhere
+    even though it has not expired.
+    """
     exp = int(now if now is not None else time.time()) + SESSION_TTL_SECONDS
-    payload = f"{owner_id}.{exp}"
+    payload = f"{owner_id}.{exp}.v{int(version)}"
     sig = hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).digest()
     return f"{payload}.{_b64encode(sig)}"
 
 
-def read_session_value(value: str | None, secret: str, *, now: float | None = None) -> str | None:
-    """The owner id in a session cookie value, or None if not valid."""
+def read_session(
+    value: str | None, secret: str, *, now: float | None = None
+) -> tuple[str, int] | None:
+    """(owner id, session version) for a valid cookie value, else None.
+
+    A cookie from before WP52 carries no version and counts as v0, so
+    the upgrade signs no one out; the first sign-out ends it too.
+    """
     if not value:
         return None
     try:
-        owner_id, exp_text, sig_text = value.rsplit(".", 2)
-        payload = f"{owner_id}.{exp_text}"
+        parts = value.split(".")
+        if len(parts) == 4:
+            owner_id, exp_text, version_text, sig_text = parts
+            if not version_text.startswith("v"):
+                return None
+            version = int(version_text[1:])
+            payload = f"{owner_id}.{exp_text}.{version_text}"
+        elif len(parts) == 3:
+            owner_id, exp_text, sig_text = parts
+            version = 0
+            payload = f"{owner_id}.{exp_text}"
+        else:
+            return None
         expected = hmac.new(
             secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256
         ).digest()
@@ -852,7 +902,17 @@ def read_session_value(value: str | None, secret: str, *, now: float | None = No
             return None
     except Exception:
         return None
-    return owner_id
+    return owner_id, version
+
+
+def read_session_value(value: str | None, secret: str, *, now: float | None = None) -> str | None:
+    """The owner id in a session cookie value, or None if not valid.
+
+    Signature and expiry only; AuthService.owner_for_session also
+    checks the server-side session version (WP52).
+    """
+    found = read_session(value, secret, now=now)
+    return found[0] if found else None
 
 
 # ---------------------------------------------------------------------------
@@ -1114,15 +1174,37 @@ class AuthService:
     # -- sessions -----------------------------------------------------------
 
     def session_value_for(self, owner_id: str) -> str:
-        return make_session_value(owner_id, self.config.session_secret)
+        version = self.store.session_version(owner_id) or 0
+        return make_session_value(owner_id, self.config.session_secret, version=version)
+
+    def sign_out(self, value: str | None) -> bool:
+        """End every session of the cookie's owner, everywhere (WP52).
+
+        Only a currently valid cookie can sign its owner out, so a
+        stale or forged cookie bumps nothing. True when a sign-out
+        happened.
+        """
+        found = self.owner_for_session(value)
+        if found is None:
+            return False
+        self.store.bump_session_version(found[0]["id"])
+        return True
 
     def owner_for_session(self, value: str | None) -> tuple[dict, dict] | None:
-        """(owner, business) for a session cookie value, or None."""
-        owner_id = read_session_value(value, self.config.session_secret)
-        if owner_id is None:
+        """(owner, business) for a session cookie value, or None.
+
+        WP52: the cookie's version must match the owner's server-side
+        version, so a signed-out cookie is dead even if copied or
+        replayed before it expires.
+        """
+        found = read_session(value, self.config.session_secret)
+        if found is None:
             return None
+        owner_id, version = found
         owner = self.store.get_owner_by_id(owner_id)
         if owner is None:
+            return None
+        if int(owner.get("session_version") or 0) != version:
             return None
         business = self.store.get_business(owner_id)
         if business is None:
