@@ -75,8 +75,8 @@ through the business's own tools. The web app is at
 | Approval by voice with read-back gate | WIRED, NOT YET PROVEN | `foundation_bridge.py` `ApprovalGateway.confirm` + `VoiceBridge.execute`; 409 order (not_requested, readback_required, pin_required, approval_refused) shared with the app; no action has ever reached `executed` on the pilot |
 | Call PIN: keypad-only (DTMF) verification, lockout, account-wide failure limit | WIRED, NOT YET PROVEN | `voice/mwp_voice/pin_gate.py` (WP19/WP40); spoken PIN is refused by design; DTMF entry has never been proven on a live call, and the pilot owner has not set a PIN yet |
 | Outbound calling via Telnyx SIP trunk | WIRED, NOT YET PROVEN — **blocked at the carrier** | `voice/mwp_voice/dial.py`, `provisioning.py`; first outbound call answered 2026-11-29; every later call refused SIP 403 since the Telnyx trial allowance ran out. Launch blocker 1 |
-| In-app call (press-and-talk in the browser) | BUILT, NOT WIRED | Call view exists in `ui/app/index.html` (`.callview`, `#btn-talk`), but there is no LiveKit client and no call-token endpoint anywhere in `ui/` or `serve_web.py`; the button cannot reach the agent |
-| Idle / silence handling on calls (reminder, then wrap up) | BUILT, NOT WIRED | Requirement recorded in `docs/idle-call-handling.md` (committed alongside this inventory); no verified reminder-then-wrap-up implementation in the call path |
+| In-app call (an internet call to WorkPal from the app, no number) | WIRED, NOT YET PROVEN (WP61) | Signed in, the call view places a real LiveKit call. The web's `POST /api/voice/session` calls the worker's `POST /internal/voice-session`, which mints a one-room owner token with the agent dispatched, stamped with the workspace's own id (`voice/mwp_voice/app_voice.py`). The app uses the vendored `livekit-client` 2.26.2 in `ui/app/vendor/`. The line is open, with mute. A critical yes is refused by voice and approved on the card with the PIN. 30-minute safety cap. Never run against the live LiveKit project yet. Survives switching to another app only where the browser keeps the mic (not iPhone Safari) |
+| Idle / silence handling on calls (reminder, then wrap up) | WIRED, NOT YET PROVEN (WP61) | `voice/mwp_voice/idle_watch.py`, every call: "Are you still there?" after 20 s of silence; after 15 s more, a goodbye, hang-up, and a `call.ended` / `no_response_after_reminder` audit entry. Lengths via `MWP_IDLE_REMINDER_SECONDS` / `MWP_IDLE_WRAPUP_SECONDS`; owner settings later |
 | Per-business phone numbers and inbound routing | BUILT, NOT WIRED | `voice/mwp_voice/business_registry.py`, `provisioning.py` (`LiveKitNumberCarrier` can only claim numbers already in the LiveKit inventory; no Telnyx search-and-buy carrier exists); only the pilot business exists, no second number has ever been provisioned |
 
 ### 2.2 Engine: daily loop, queue, core five
@@ -277,9 +277,10 @@ mostly wiring and proof, not missing invention.
    force until he replaces them).
    Proof: the values in `company.yaml` differ from defaults by his
    choice and the next morning call honors them.
-9. **The in-app call button cannot reach the agent.**
-   Unblocks: **successor agent** — add a LiveKit client + call-token
-   endpoint to the web service and wire `#btn-talk`.
+9. **The in-app call button cannot reach the agent.** Built in WP61;
+   waits on its live proof.
+   Unblocks: **RoseDen** — deploy WP61 (worker, then web) and run its
+   proof with the owner.
    Proof: press-and-talk in the app completes a real conversation with
    the agent. This matters for launch because the free plan has no
    number of its own; the in-app call is its voice door.

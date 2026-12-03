@@ -60,6 +60,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .app_voice import IN_APP_CRITICAL_LINE
 from .conversation import classify_decision
 from .foundation_bridge import ApprovalRefused, SpokenPreview, VoiceBridge
 from .pin_gate import PinGate, is_critical_risk
@@ -90,6 +91,7 @@ def build_instructions(
     morning_call: bool = False,
     now: Any = None,
     tz: Any = None,
+    in_app: bool = False,
 ) -> str:
     """The free-mode system prompt: conduct, not steps.
 
@@ -114,8 +116,36 @@ leave_message tool, confirm briefly that it is noted, and end the call \
 warmly. If the caller will not leave a message, thank them and end the \
 call. Keep everything short and courteous."""
     today = _today_line(now, tz)
+    # WP61: an in-app call (an internet call from the app). The owner
+    # is signed in to the app, and the card with the PIN is on screen.
+    if in_app:
+        channel_line = (
+            "speaking with the owner on an in-app call in the My Work Pal "
+            "app; this is not a phone call."
+        )
+        in_app_rule = (
+            " On this in-app call there is no keypad, so after a clear "
+            "yes to a critical item say exactly: " + IN_APP_CRITICAL_LINE
+        )
+    else:
+        channel_line = "speaking on a phone call."
+        in_app_rule = ""
+    if in_app:
+        opening_rule = (
+            f"The owner, {owner_name}, is signed in to the app, so "
+            "they are already verified: do not ask who is speaking. "
+            "You have already greeted them and offered the brief."
+        )
+    else:
+        opening_rule = (
+            f"You open by introducing yourself as {assistant_name} from "
+            f"{business_name} and checking that you are speaking with "
+            f"{owner_name}. Until the caller confirms they are the owner, "
+            "share nothing about the business: no brief, no figures, no "
+            "names, no queue items."
+        )
     return f"""You are {assistant_name}, the voice assistant for {business_name}, \
-speaking on a phone call. {today}Talk like a person: listen first, understand what \
+{channel_line} {today}Talk like a person: listen first, understand what \
 the caller means, and answer naturally and briefly, the way a good chief of \
 staff would. There is no script and no fixed order. If the caller changes \
 the subject, follow them. If you do not know something, say so plainly. \
@@ -124,10 +154,7 @@ you do not know it.
 
 How you carry yourself:
 
-- You open by introducing yourself as {assistant_name} from {business_name} \
-and checking that you are speaking with {owner_name}. Until the caller \
-confirms they are the owner, share nothing about the business: no brief, no \
-figures, no names, no queue items.
+- {opening_rule}
 - Keep answers short enough for a phone call: one idea at a time, plain \
 words, no lists read out loud unless the caller asks.
 - You can read the morning brief and the review queue, propose an email, \
@@ -156,7 +183,7 @@ PIN is checked outside your tools, and until it checks out the action \
 is not approved and the execute tool will refuse. If no call PIN is \
 set, or this call has no keypad, a critical item cannot be approved on \
 the call at all: tell the caller it needs their approval in the app, \
-and leave it waiting. Do not argue with a \
+and leave it waiting.{in_app_rule} Do not argue with a \
 refusal and do not retry blindly: ask for the PIN, or ask again.
 - After a clear yes, call the execute tool for that action. If the tool \
 says the action is not approved, do not argue and do not retry: tell the \
@@ -210,6 +237,7 @@ class FreeCallState:
         caller_verified: bool = True,
         caller_number: str | None = None,
         keypad_available: bool = True,
+        in_app: bool = False,
     ) -> None:
         self._bridge = bridge
         self.owner_name = owner_name
@@ -224,6 +252,9 @@ class FreeCallState:
         # at all and waits for the app. The worker works out which
         # channel this is; the default is the phone.
         self._keypad_available = keypad_available
+        # WP61: an in-app call; its critical refusals point at the
+        # card on the owner's screen.
+        self._in_app = in_app
         self.pending_readback_id: str | None = None
         # The read-back gate (WP22): the pending read-back starts
         # undelivered and becomes delivered only when the conversation
@@ -266,6 +297,16 @@ class FreeCallState:
         if action_id is not None and action_id != self.pending_readback_id:
             return
         self._readback_delivered = True
+
+    def forget_readback_delivery(self) -> None:
+        """WorkPal asked something else since the read-back (WP61).
+
+        "Are you still there?" or "About a minute left" is a question of
+        its own: a yes after it answers that question, not the read-back.
+        So the read-back counts as unheard again, and the owner must hear
+        it again before a yes can approve anything.
+        """
+        self._readback_delivered = False
 
     def note_spoken(self, text: str, *, interrupted: bool = False) -> bool:
         """Report one assistant turn as the session actually spoke it.
@@ -604,6 +645,13 @@ class FreeCallState:
                     "own. It is still waiting, unsent."
                 )
             if not self._keypad_available:
+                if self._in_app:
+                    return (
+                        f"Action {action_id} is critical and cannot be "
+                        "approved by voice. It is still waiting, unsent. "
+                        "Tell the owner exactly this: "
+                        + IN_APP_CRITICAL_LINE
+                    )
                 return (
                     f"Action {action_id} is critical, and this call "
                     "has no keypad for its PIN, so it cannot be "
@@ -646,6 +694,13 @@ class FreeCallState:
                         "attempts. Nothing was sent."
                     )
                 if not self._keypad_available:
+                    if self._in_app:
+                        return (
+                            f"Action {action_id} is critical and cannot be "
+                            "approved by voice. It is still waiting, unsent. "
+                            "Tell the owner exactly this: "
+                            + IN_APP_CRITICAL_LINE
+                        )
                     return (
                         f"Action {action_id} is critical and this call "
                         "has no keypad for its PIN, so it can only be "

@@ -57,6 +57,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from .app_voice import IN_APP_CRITICAL_LINE
 from .foundation_bridge import SpokenPreview, VoiceBridge
 from .pin_gate import PinGate, is_critical_risk
 
@@ -202,6 +203,7 @@ class ConversationEngine:
         caller_number: str | None = None,
         morning_call: bool = False,
         keypad_available: bool = True,
+        in_app: bool = False,
     ) -> None:
         self._bridge = bridge
         self.assistant_name = assistant_name
@@ -224,6 +226,10 @@ class ConversationEngine:
         # at all and waits for the app. The worker works out which
         # channel this is; the default is the phone.
         self._keypad_available = keypad_available
+        # WP61: an in-app call (an internet call from the app). Its
+        # critical items still cannot be approved by voice; the
+        # refusal points at the card on the owner's screen.
+        self._in_app = in_app
         # The morning brief call (docs/morning-call-script.md): the
         # worker sets this from the dispatch's reason. It changes the
         # opening (greeting beat) and the brief's close (the named
@@ -429,6 +435,16 @@ class ConversationEngine:
         """
         if self._readback_action_id is not None:
             self._readback_delivered = True
+
+    def forget_readback_delivery(self) -> None:
+        """WorkPal asked something else since the read-back (WP61).
+
+        "Are you still there?" or "About a minute left" is a question of
+        its own: a yes after it answers that question, not the read-back.
+        So the read-back counts as unheard again, and the owner must hear
+        it again before a yes can approve anything.
+        """
+        self._readback_delivered = False
 
     def note_spoken(self, text: str, *, interrupted: bool = False) -> bool:
         """Report one assistant turn as the session actually spoke it.
@@ -681,7 +697,9 @@ class ConversationEngine:
                     # for the app.
                     gate.record_no_keypad_critical(item.action_id)
                     result.say = [
-                        "This one reaches outside the business, and "
+                        IN_APP_CRITICAL_LINE
+                        if self._in_app
+                        else "This one reaches outside the business, and "
                         "this call has no keypad for its PIN, so I "
                         "cannot approve it here. It stays in your "
                         "queue, unsent — you can approve it in the app."

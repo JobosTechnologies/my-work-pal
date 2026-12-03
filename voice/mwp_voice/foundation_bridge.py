@@ -638,6 +638,29 @@ class VoiceBridge:
         except Exception:
             pass
 
+    def note_call_event(self, channel: str, reason: str) -> None:
+        """Record how a call ended when WorkPal ended it (WP61).
+
+        The quiet-call wrap-up lands here: the workspace's audit log
+        gets a ``call.ended`` entry with the channel (phone, outbound,
+        app) as the target and the reason as its status. Best-effort,
+        like the other audit writes: logging never breaks a call.
+        """
+        try:
+            from workspace_audit import audit_workspace_action
+
+            audit_workspace_action(
+                self._config,
+                "voice",
+                "call.ended",
+                "voice",
+                target=str(channel),
+                status=str(reason),
+                extra={"reason": str(reason)},
+            )
+        except Exception:
+            pass
+
     def record_caller_note(self, text: str, caller: str | None = None) -> str:
         """Record a message left by an unverified caller (WP22).
 

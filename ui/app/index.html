@@ -794,7 +794,7 @@ body[data-view="apps"] .appsview { display: block; }
   .settings-row__value { text-align: left; }
 }
 
-/* ---- Call view: the in-app press-and-talk screen ----
+/* ---- Call view: the in-app call screen ----
    Same body[data-view] switch as Settings and the mobile tabs.
    Tokens only; teal stays on the phone-line number, the one amber
    moment is the listening state (the composer's is-listening rule). */
@@ -899,6 +899,23 @@ body[data-view="call"] .callview { display: block; }
 .talk-orb.is-speaking .orb-mic { display: none; }
 @keyframes wave-bar { 0%, 100% { height: 8px; } 50% { height: 26px; } }
 .talk-caption { margin: var(--space-3) 0 0; font: 500 14px/20px var(--font-sans); color: var(--ink-muted); }
+/* WP61: the live call. A quick double tap on the orb (mute, unmute)
+   must not zoom or select text on phones. */
+.talk-orb { touch-action: manipulation; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+/* Muted: a slashed mic and the danger colour, plus the "Muted" status,
+   so it is never colour alone. */
+.talk-orb .orb-mic-off { display: none; }
+.talk-orb.is-muted { background: var(--surface-300); border-color: var(--danger); color: var(--danger); }
+.talk-orb.is-muted .orb-mic { display: none; }
+.talk-orb.is-muted .orb-mic-off { display: block; }
+/* A live call is not a warning: the listening orb uses the live green. */
+body.is-live .talk-orb.is-listening { background: var(--surface-200); border-color: var(--live); color: var(--green-text); }
+.call-announce { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.call-alert { max-width: 420px; margin: var(--space-4) auto 0; text-align: left; }
+.call-alert:empty { margin: 0; }
+.call-queue { max-width: 520px; margin: var(--space-6) auto 0; text-align: left; }
+body.is-live .call-thread { max-height: 40vh; overflow-y: auto; }
+body[data-auth="pending"] [data-call-sample] { visibility: hidden; }
 
 .call-meta { margin: var(--space-8) auto 0; max-width: 520px; display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-1) var(--space-3); font: var(--text-caption); color: var(--ink-muted); }
 .call-phone { color: var(--green-text); font-weight: 600; text-decoration: none; white-space: nowrap; }
@@ -955,7 +972,7 @@ body[data-view="call"] .callview { display: block; }
 }
 .mini-call__timer { font: 600 11px/14px var(--font-sans); color: var(--ink-muted); font-variant-numeric: tabular-nums; padding: 2px 0; }
 .mini-call__btn {
-  position: relative; width: 38px; height: 38px; border-radius: var(--radius-pill); border: 0;
+  position: relative; width: 44px; height: 44px; border-radius: var(--radius-pill); border: 0;
   display: grid; place-items: center; background: transparent; color: var(--ink); cursor: pointer;
 }
 .mini-call__btn:hover { background: var(--surface-300); }
@@ -1675,7 +1692,7 @@ body[data-view="customize"] .customview { display: block; }
 #firstrun-panel[hidden] { display: none; }
 </style>
 </head>
-<body data-view="home">
+<body data-view="home" data-auth="pending">
 <div class="shell">
 
   <!-- Mobile top bar -->
@@ -1966,7 +1983,7 @@ Sample Co</div>
               <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/></svg>
               Talk to WorkPal
             </button>
-            <p class="call-hint" id="call-hint">Press and talk, right here in the app. No dialling — just speak and WorkPal answers.</p>
+            <p class="call-hint" id="call-hint">Call WorkPal right here in the app. No number needed. WorkPal answers.</p>
             <div class="by-number">
               <span class="by-label">Or call by number</span>
               <p class="mwp-callcard__number">+1 609 555 0148</p>
@@ -2270,7 +2287,7 @@ Sample Co</div>
       </div>
     </div>
 
-    <!-- Call view: the in-app press-and-talk screen -->
+    <!-- Call view: the in-app call screen -->
     <div class="callview">
       <div class="call-wrap">
         <div class="call-head">
@@ -2278,7 +2295,7 @@ Sample Co</div>
             <svg class="mwp-icon" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
             Home
           </button>
-          <span class="mwp-badge mwp-badge--sample">Sample data</span>
+          <span class="mwp-badge mwp-badge--sample" data-call-sample>Sample data</span>
         </div>
 
         <div class="call-stage">
@@ -2287,8 +2304,8 @@ Sample Co</div>
             <span class="call-mouth"></span>
           </span>
           <h1 class="call-name">WorkPal</h1>
-          <p class="call-sub">Your assistant · JobOS Labs</p>
-          <p class="call-state" role="status">
+          <p class="call-sub" id="call-sub">Your assistant · JobOS Labs</p>
+          <p class="call-state" role="status" id="call-state">
             <span class="mwp-dot"></span>
             <span id="call-state-text">Ready when you are</span>
             <span class="call-clock" id="call-clock" hidden>· 0:00</span>
@@ -2314,7 +2331,7 @@ Sample Co</div>
           </div>
 
           <div class="call-thread" aria-label="Call transcript">
-            <p class="call-thread__label">Transcript · Sample</p>
+            <p class="call-thread__label" id="call-thread-label">Transcript · Sample</p>
             <div class="msg owner">Morning, WorkPal. What does my day look like?</div>
             <div class="msg pal">
               <span class="from">WorkPal</span>
@@ -2327,14 +2344,24 @@ Sample Co</div>
           </div>
 
           <div class="call-controls">
-            <button class="talk-orb" id="btn-orb" type="button" aria-pressed="false" aria-label="Press and talk">
+            <button class="talk-orb" id="btn-orb" type="button" aria-pressed="false" aria-label="Tap to call" aria-describedby="call-alert">
               <svg class="mwp-icon orb-mic" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/></svg>
+              <svg class="mwp-icon orb-mic-off" viewBox="0 0 24 24" aria-hidden="true"><path d="m2 2 20 20"/><path d="M18.89 13.23A7 7 0 0 0 19 12v-2"/><path d="M5 10v2a7 7 0 0 0 12 5"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/><path d="M12 19v3"/></svg>
               <span class="talk-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
             </button>
-            <p class="talk-caption" id="talk-caption">Press and talk</p>
+            <p class="talk-caption" id="talk-caption">Tap to call</p>
+            <p class="call-announce" id="call-announce" role="status" aria-live="polite"></p>
+            <div class="call-alert" id="call-alert" role="alert"></div>
           </div>
 
-          <p class="call-meta">
+          <!-- WP61: on a live call, what is waiting for the owner's PIN
+               sits right under the orb, so "it's on your screen" is true. -->
+          <section class="call-queue" id="call-queue" aria-labelledby="call-queue-label" hidden>
+            <p class="call-thread__label" id="call-queue-label">Waiting for you</p>
+            <div class="mwp ds" data-call-queue></div>
+          </section>
+
+          <p class="call-meta" data-call-sample>
             <span>In-app call · no carrier charge</span>
             <span aria-hidden="true">·</span>
             <span>Rather use a regular phone? Call the line: <a class="call-phone" href="tel:+16095550148">+1 609 555 0148</a></span>
@@ -2347,7 +2374,7 @@ Sample Co</div>
             </button>
           </div>
         </div>
-        <div class="mwp ds phoneline-wrap">
+        <div class="mwp ds phoneline-wrap" data-call-sample>
           <section class="mwp-panel" aria-label="Your WorkPal line">
             <div class="mwp-panel__head">
               <span class="mwp-call-icon"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg></span>
@@ -4059,7 +4086,7 @@ Sample Co</div>
       <button class="mini-call__btn mini-call__btn--end" id="mini-end" type="button" aria-label="End call">
         <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
       </button>
-      <button class="mini-call__btn" id="mini-mic" type="button" aria-label="Mute the call (demo)" aria-pressed="false">
+      <button class="mini-call__btn" id="mini-mic" type="button" aria-label="Mute the call" aria-pressed="false">
         <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/></svg>
       </button>
       <button class="mini-call__btn" id="mini-expand" type="button" aria-label="Open the full call screen">
@@ -4523,7 +4550,7 @@ Sample Co</div>
   });
 
 
-  // Call view: the in-app press-and-talk screen (demo).
+  // Call view: the in-app call screen (demo).
   // Navigation is the same body[data-view] switch as the tabs and
   // Settings, deep-linkable as #call. One press of the talk orb runs
   // the demo cycle: listening -> WorkPal speaking -> working (the
@@ -4575,8 +4602,8 @@ Sample Co</div>
       if (p === 'listening'){ stateText.textContent = 'Listening'; caption.textContent = 'Listening… WorkPal hears you'; }
       else if (p === 'speaking'){ stateText.textContent = 'WorkPal is speaking'; caption.textContent = 'WorkPal is speaking'; }
       else if (p === 'working'){ stateText.textContent = 'Working on it'; caption.textContent = 'WorkPal is on it — the call stays open'; }
-      else if (p === 'ended'){ stateText.textContent = 'Call ended · ' + fmt(secs); caption.textContent = 'Press and talk'; }
-      else { stateText.textContent = 'Ready when you are'; caption.textContent = 'Press and talk'; }
+      else if (p === 'ended'){ stateText.textContent = 'Call ended · ' + fmt(secs); caption.textContent = 'Tap to call again'; }
+      else { stateText.textContent = 'Ready when you are'; caption.textContent = 'Tap to call'; }
     }
     function startClock(){
       if (started) return;
@@ -4587,6 +4614,7 @@ Sample Co</div>
       clockTimer = setInterval(function(){
         secs++;
         clock.textContent = '· ' + fmt(secs);
+        if (live && secs === 29 * 60 && room) setCaption('One minute left');
         miniTimer.textContent = fmt(secs);
       }, 1000);
     }
@@ -4625,6 +4653,7 @@ Sample Co</div>
       syncMini();
     }
     function endCall(){
+      if (live){ liveEnd(); return; }
       if (phase === 'ended') return;
       clearTimers();
       stopClock();
@@ -4651,13 +4680,440 @@ Sample Co</div>
     document.getElementById('mini-expand').addEventListener('click', openCall);
     document.getElementById('mini-end').addEventListener('click', endCall);
     miniMic.addEventListener('click', function(){
+      if (live){ liveTap(); return; }
       var muted = miniMic.classList.toggle('is-muted');
       miniMic.setAttribute('aria-pressed', muted ? 'true' : 'false');
     });
     if (window.MutationObserver){
       new MutationObserver(syncMini).observe(document.body, { attributes: true, attributeFilter: ['data-view'] });
     }
+    // ---- WP61: the live call --------------------------------------
+    // Signed in, the orb places a real in-app call to the owner's own
+    // WorkPal over LiveKit: an open line, like a phone call but over
+    // the internet, with no number. One tap calls; during the call the
+    // orb mutes and unmutes; End call hangs up. The call keeps going
+    // while the owner moves around the app (the mini call floats).
+    // WorkPal asks "Are you still there?" after a quiet stretch and
+    // hangs up if nobody answers (that lives on the worker).
+    // The first tap fetches a one-room token from /api/voice/session
+    // and asks for the microphone. Nothing listens before that tap.
+    // The LiveKit client (vendored, integrity-checked) loads when the
+    // call view opens, so the tap itself can unlock audio on iPhone.
+    // Signed out, the sample above stands untouched.
+    var live = false;
+    var LK_SRC = '/app/vendor/livekit-client-2.26.2.umd.js';
+    var LK_SRI = 'sha384-A7RBesqWh17m7RRhJpsh7+TrfSj2rRr9ebDo8KtEKDE+aDZJ/ucv1zOUe8kGmXZB';
+    var room = null, LK = null, lkLoading = null, agentId = null;
+    var connecting = false, muted = false, endedByOwner = false, audioBlocked = false;
+    var AGENT_JOIN_MS = 20000;
+    var agentState = '', wakeLock = null;
+    var captionLines = {}, captionOrder = [];
+    var alertEl = document.getElementById('call-alert');
+    var threadLabel = document.getElementById('call-thread-label');
+    var thread = threadLabel ? threadLabel.parentNode : null;
+    var LIVE_ERRORS = {
+      mic: 'Your microphone is blocked for this site. Allow it in your browser settings, then tap to try again.',
+      notready: 'Voice isn’t ready for your business yet. Your brief and approvals still work on Home.',
+      busy: 'You’ve started a lot of calls in a few minutes. Wait a moment, then tap to try again.',
+      dropped: 'Call dropped. Anything waiting is still in your queue. Tap to call again.',
+      cap: 'Calls stop at 30 minutes. Tap to call again.'
+    };
+    var LIVE_TEXT = {
+      idle: ['Ready when you are', 'Tap to call'],
+      connecting: ['Calling…', 'One moment'],
+      listening: ['Listening', 'Just talk. Tap to mute'],
+      thinking: ['Thinking', 'Tap to mute'],
+      speaking: ['WorkPal is speaking', 'Talk any time to cut in'],
+      muted: ['Muted', 'Tap to unmute'],
+      ended: ['', 'Tap to call again']
+    };
+    function showAlert(text){
+      alertEl.innerHTML = '';
+      if (!text) return;
+      var wrap = document.createElement('div');
+      wrap.className = 'mwp ds';
+      var box = document.createElement('div');
+      box.className = 'mwp-notice mwp-notice--critical';
+      box.innerHTML = '<svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>';
+      var span = document.createElement('span');
+      span.textContent = text;
+      box.appendChild(span);
+      wrap.appendChild(box);
+      alertEl.appendChild(wrap);
+    }
+    var announceEl = document.getElementById('call-announce');
+    var callStateEl = document.getElementById('call-state');
+    function announce(text){
+      // Only the moments that matter are spoken by a screen reader;
+      // WorkPal's own turns are already heard, and in the captions.
+      announceEl.textContent = '';
+      if (text) setTimeout(function(){ announceEl.textContent = text; }, 30);
+    }
+    function setCaption(text){
+      caption.textContent = text;
+    }
+    var IN_CALL = { listening: 1, thinking: 1, speaking: 1, muted: 1 };
+    function livePhase(p){
+      var was = phase;
+      phase = p;
+      var inCall = !!IN_CALL[p];
+      orb.classList.toggle('is-listening', p === 'listening');
+      orb.classList.toggle('is-speaking', p === 'speaking');
+      orb.classList.toggle('is-working', p === 'thinking' || p === 'connecting');
+      orb.classList.toggle('is-muted', p === 'muted');
+      if (inCall){
+        orb.setAttribute('aria-label', 'Mute');
+        orb.setAttribute('aria-pressed', p === 'muted' ? 'true' : 'false');
+      } else {
+        orb.removeAttribute('aria-pressed');
+        orb.setAttribute('aria-label', p === 'connecting' ? 'Calling WorkPal' : 'Call WorkPal');
+      }
+      avatar.classList.toggle('is-speaking', p === 'speaking');
+      miniFace.classList.toggle('is-speaking', p === 'speaking');
+      miniMic.classList.toggle('is-muted', p === 'muted');
+      miniMic.setAttribute('aria-pressed', p === 'muted' ? 'true' : 'false');
+      var t = LIVE_TEXT[p] || LIVE_TEXT.idle;
+      stateText.textContent = p === 'ended' ? 'Call ended · ' + fmt(secs) : t[0];
+      setCaption(t[1]);
+      // End call only means something while there is a call.
+      endBtn.hidden = !(inCall || p === 'connecting');
+      if (p !== was){
+        if (p === 'connecting') announce('Calling WorkPal');
+        else if (p === 'muted') announce('Muted');
+        else if (was === 'muted' && inCall) announce('Unmuted');
+        else if (inCall && !IN_CALL[was]) announce('Connected');
+        else if (p === 'ended') announce('Call ended');
+      }
+    }
+    // The phase a connected call shows: muted wins, then what WorkPal
+    // is doing.
+    function callPhase(){
+      if (muted) return 'muted';
+      if (agentState === 'speaking') return 'speaking';
+      if (agentState === 'thinking') return 'thinking';
+      return 'listening';
+    }
+    function loadLK(){
+      if (window.LivekitClient) return Promise.resolve(window.LivekitClient);
+      if (lkLoading) return lkLoading;
+      lkLoading = new Promise(function(resolve, reject){
+        var tag = document.createElement('script');
+        tag.src = LK_SRC;
+        tag.integrity = LK_SRI;
+        tag.crossOrigin = 'anonymous';
+        tag.onload = function(){
+          if (window.LivekitClient){ LK = window.LivekitClient; resolve(LK); }
+          else reject({ code: 'dropped' });
+        };
+        tag.onerror = function(){ lkLoading = null; reject({ code: 'dropped' }); };
+        document.head.appendChild(tag);
+      });
+      return lkLoading;
+    }
+    function captionFor(key, who){
+      var line = captionLines[key];
+      if (line) return line;
+      line = document.createElement('div');
+      line.className = 'msg ' + (who === 'owner' ? 'owner' : 'pal');
+      if (who !== 'owner'){
+        var from = document.createElement('span');
+        from.className = 'from';
+        from.textContent = 'WorkPal';
+        line.appendChild(from);
+      }
+      var text = document.createElement('span');
+      line.appendChild(text);
+      line._text = text;
+      line.setAttribute('aria-busy', 'true');
+      thread.appendChild(line);
+      thread.hidden = false;
+      captionLines[key] = line;
+      captionOrder.push(key);
+      while (captionOrder.length > 6){
+        var old = captionOrder.shift();
+        if (captionLines[old]){ captionLines[old].remove(); delete captionLines[old]; }
+      }
+      thread.scrollTop = thread.scrollHeight;
+      return line;
+    }
+    function onCaption(reader, info){
+      var who = info && info.identity === 'owner' ? 'owner' : 'pal';
+      var attrs = (reader.info && reader.info.attributes) || {};
+      var key = who + ':' + (attrs['lk.segment_id'] || (reader.info && reader.info.id) || Math.random());
+      var line = captionFor(key, who);
+      var text = '';
+      var it = reader[Symbol.asyncIterator]();
+      (function next(){
+        it.next().then(function(step){
+          if (step.done){ line.setAttribute('aria-busy', 'false'); return; }
+          text += step.value;
+          line._text.textContent = text;
+          thread.scrollTop = thread.scrollHeight;
+          next();
+        }).catch(function(){});
+      })();
+    }
+    function clearCaptions(){
+      Object.keys(captionLines).forEach(function(k){ captionLines[k].remove(); });
+      captionLines = {};
+      captionOrder = [];
+      if (thread) thread.hidden = true;
+    }
+    function findAgent(){
+      if (!room) return;
+      room.remoteParticipants.forEach(function(p){
+        var isAgent = p.isAgent || (LK.ParticipantKind && p.kind === LK.ParticipantKind.AGENT);
+        if (isAgent && !agentId){
+          agentId = p.identity;
+          onAgentState(p.attributes && p.attributes['lk.agent.state']);
+        }
+      });
+    }
+    function onAgentState(state){
+      if (!room || connecting) return;
+      var was = agentState;
+      agentState = state || '';
+      if (!agentId) return;
+      livePhase(callPhase());
+      // A turn just finished: anything WorkPal proposed or refused is
+      // now in the queue, so the cards under the orb catch up.
+      if ((was === 'speaking' || was === 'thinking') && agentState === 'listening' && window.mwpQueueRefresh){
+        window.mwpQueueRefresh();
+      }
+    }
+    function setMuted(on){
+      muted = !!on;
+      if (room && !connecting){
+        room.localParticipant.setMicrophoneEnabled(!muted).catch(function(){});
+      }
+      if (room && agentId && !connecting) livePhase(callPhase());
+      else if (room){
+        miniMic.classList.toggle('is-muted', muted);
+        miniMic.setAttribute('aria-pressed', muted ? 'true' : 'false');
+        setCaption(muted ? 'Muted. One moment' : 'One moment');
+      }
+    }
+    function holdWakeLock(){
+      try {
+        if (navigator.wakeLock && !wakeLock){
+          navigator.wakeLock.request('screen').then(function(lock){
+            wakeLock = lock;
+            lock.addEventListener('release', function(){ wakeLock = null; });
+          }).catch(function(){});
+        }
+      } catch (e) {}
+    }
+    function dropWakeLock(){
+      if (wakeLock){ try { wakeLock.release(); } catch (e) {} wakeLock = null; }
+    }
+    function teardown(){
+      var r = room;
+      room = null;
+      agentId = null;
+      agentState = '';
+      connecting = false;
+      muted = false;
+      dropWakeLock();
+      document.querySelectorAll('[data-call-audio]').forEach(function(el){ el.remove(); });
+      if (r){ try { r.disconnect(); } catch (e) {} }
+    }
+    function wire(r){
+      var E = LK.RoomEvent;
+      r.on(E.TrackSubscribed, function(track){
+        if (track.kind !== 'audio') return;
+        var el = track.attach();
+        el.setAttribute('data-call-audio', '');
+        el.hidden = true;
+        document.body.appendChild(el);
+      });
+      r.on(E.TrackUnsubscribed, function(track){ track.detach().forEach(function(el){ el.remove(); }); });
+      r.on(E.ParticipantConnected, findAgent);
+      r.on(E.ParticipantAttributesChanged, function(changed, p){
+        if (p && p.identity === agentId) onAgentState(p.attributes['lk.agent.state']);
+        else if (p && !agentId) findAgent();
+      });
+      r.on(E.AudioPlaybackStatusChanged, function(){
+        audioBlocked = !r.canPlaybackAudio;
+        if (audioBlocked) setCaption('Tap to hear WorkPal');
+      });
+      r.on(E.Disconnected, function(reason){
+        if (r !== room) return;
+        var byOwner = endedByOwner;
+        var hadAgent = !!agentId;
+        teardown();
+        stopClock();
+        callActive = false;
+        syncMini();
+        if (byOwner) return;
+        // WorkPal hangs up by closing the room (a quiet call, the
+        // cap): that is a normal end. Anything else is a dropped line.
+        var D = LK.DisconnectReason || {};
+        var hungUp = hadAgent && reason === D.ROOM_DELETED;
+        livePhase(hungUp ? 'ended' : 'idle');
+        if (hungUp && secs >= 29 * 60) showAlert(LIVE_ERRORS.cap);
+        else if (hungUp) setCaption('No answer, so WorkPal hung up. Tap to call again');
+        else showAlert(LIVE_ERRORS.dropped);
+      });
+      r.on(E.ConnectionStateChanged, function(state){
+        if (state === 'reconnecting'){ setCaption('Reconnecting…'); announce('Reconnecting'); }
+        else if (state === 'connected' && agentId) livePhase(callPhase());
+      });
+      if (r.registerTextStreamHandler) r.registerTextStreamHandler('lk.transcription', onCaption);
+    }
+    function connect(){
+      if (connecting || room) return;
+      if (!LK){
+        // The client did not load when the call view opened; load it
+        // now. This tap cannot unlock audio, so the next one will.
+        loadLK().then(function(){ connect(); }, function(){
+          livePhase('idle');
+          showAlert(LIVE_ERRORS.dropped);
+        });
+        livePhase('connecting');
+        return;
+      }
+      connecting = true;
+      endedByOwner = false;
+      muted = false;
+      showAlert('');
+      clearCaptions();
+      stopClock();
+      secs = 0; started = false;
+      clock.hidden = true;
+      livePhase('connecting');
+      // Created inside the tap, so startAudio counts as the user's
+      // gesture on iPhone Safari.
+      var r = new LK.Room();
+      room = r;
+      wire(r);
+      r.startAudio().catch(function(){});
+      fetch('/api/voice/session', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' }, body: '{}'
+      }).then(function(resp){
+        return resp.json().catch(function(){ return {}; }).then(function(d){ return { status: resp.status, data: d }; });
+      }).then(function(s){
+        if (room !== r) throw { code: 'cancelled' };
+        if (s.status !== 200 || !s.data || !s.data.token){
+          throw { code: s.status === 429 ? 'busy' : (s.status === 503 ? 'notready' : 'dropped') };
+        }
+        return r.connect(s.data.url, s.data.token).then(function(){
+          return r.localParticipant.setMicrophoneEnabled(true).catch(function(){ throw { code: 'mic' }; });
+        }).then(function(){
+          // Muted while the call was still connecting: honour it.
+          if (muted) return r.localParticipant.setMicrophoneEnabled(false).catch(function(){});
+        });
+      }).then(function(){
+        if (room !== r) return;
+        connecting = false;
+        callActive = true;
+        startClock();
+        syncMini();
+        holdWakeLock();
+        findAgent();
+        if (agentId) livePhase(callPhase());
+        // WorkPal should join within seconds. If it never does, say the
+        // call dropped instead of leaving the owner talking to no one.
+        setTimeout(function(){
+          if (room !== r || agentId) return;
+          endedByOwner = true;
+          teardown();
+          stopClock();
+          callActive = false;
+          syncMini();
+          livePhase('idle');
+          showAlert(LIVE_ERRORS.dropped);
+        }, AGENT_JOIN_MS);
+      }).catch(function(err){
+        if (err && err.code === 'cancelled') return;
+        // Ended by the owner while still connecting: nothing went wrong.
+        if (room !== r) return;
+        var code = (err && err.code) || 'dropped';
+        endedByOwner = true;
+        teardown();
+        livePhase('idle');
+        showAlert(LIVE_ERRORS[code] || LIVE_ERRORS.dropped);
+      });
+    }
+    function liveEnd(){
+      if (!room && !connecting){ goHome(); return; }
+      endedByOwner = true;
+      teardown();
+      stopClock();
+      callActive = false;
+      syncMini();
+      livePhase('ended');
+    }
+    var lastTap = 0;
+    function liveTap(){
+      // A fast double tap must not mute and unmute at once (10).
+      var now = Date.now();
+      if (now - lastTap < 300) return;
+      lastTap = now;
+      if (room && audioBlocked){
+        // This tap only unlocks the speaker; it does not mute.
+        audioBlocked = false;
+        room.startAudio().catch(function(){});
+        livePhase(callPhase());
+        return;
+      }
+      if (!room){ connect(); return; }
+      setMuted(!muted);
+    }
+    document.addEventListener('visibilitychange', function(){
+      if (!live || !room) return;
+      // The wake lock drops when the page is hidden; take it again on
+      // the way back.
+      if (!document.hidden) holdWakeLock();
+    });
+    window.addEventListener('pagehide', function(){ if (room){ endedByOwner = true; teardown(); } });
+    function enterLive(me){
+      live = true;
+      document.querySelectorAll('[data-call-sample]').forEach(function(el){ el.hidden = true; });
+      workingCard.hidden = true;
+      noticeCard.hidden = true;
+      liveLine.hidden = true;
+      if (thread){
+        thread.querySelectorAll('.msg').forEach(function(el){ el.remove(); });
+        thread.setAttribute('aria-label', 'Captions');
+        thread.setAttribute('aria-live', 'polite');
+        thread.setAttribute('role', 'log');
+        thread.hidden = true;
+        // Below the orb, the alert and the waiting cards, so a new
+        // caption never moves the orb.
+        var queueSection = document.getElementById('call-queue');
+        if (queueSection) queueSection.insertAdjacentElement('afterend', thread);
+      }
+      if (threadLabel) threadLabel.textContent = 'Captions';
+      document.body.classList.add('is-live');
+      if (callStateEl){ callStateEl.removeAttribute('role'); callStateEl.setAttribute('aria-live', 'off'); }
+      var sub = document.getElementById('call-sub');
+      if (sub) sub.textContent = me.business_name || 'Your assistant';
+      miniMic.setAttribute('aria-label', 'Mute the call');
+      var hint = document.getElementById('call-hint');
+      if (hint) hint.textContent = 'Call WorkPal right here in the app. No number needed. WorkPal answers.';
+      document.querySelectorAll('.homeview .by-number, .homeview .call-note').forEach(function(el){ el.hidden = true; });
+      clearTimers();
+      livePhase('idle');
+      if (document.body.dataset.view === 'call') loadLK().catch(function(){});
+    }
+    // Load the client as the call view opens (signed in only), so the
+    // first tap can create the room inside the gesture.
+    if (window.MutationObserver){
+      new MutationObserver(function(){
+        if (live && document.body.dataset.view === 'call') loadLK().catch(function(){});
+      }).observe(document.body, { attributes: true, attributeFilter: ['data-view'] });
+    }
+    fetch('/api/me', { credentials: 'same-origin' }).then(function(r){
+      return r.ok ? r.json() : null;
+    }).then(function(me){
+      if (me && me.email) enterLive(me);
+    }).catch(function(){}).then(function(){
+      document.body.removeAttribute('data-auth');
+    });
+
     orb.addEventListener('click', function(){
+      if (live){ liveTap(); return; }
       if (phase !== 'idle') return;
       callActive = true;
       startClock();
@@ -7072,12 +7528,18 @@ Sample Co</div>
         box.innerHTML = '';
         items.forEach(function(item){ box.appendChild(buildCard(item)); });
       });
+      // WP61: the call view's "Waiting for you" shows only when
+      // something is waiting.
+      var callQueue = document.getElementById('call-queue');
+      if (callQueue) callQueue.hidden = !waiting;
     }
 
     function renderUnreachable(){
       // WP46: a queue that cannot load hides Needs you silently —
       // never sample or stale items standing in for the real queue.
       if (needsSection) needsSection.hidden = true;
+      var callQueue = document.getElementById('call-queue');
+      if (callQueue) callQueue.hidden = true;
       document.querySelectorAll('[data-approval-count]').forEach(function(elm){
         elm.textContent = '0';
         elm.style.display = 'none';
@@ -7108,6 +7570,11 @@ Sample Co</div>
         }
       });
       sections = seen;
+      // WP61: the live call view renders the same cards, so an item
+      // WorkPal points at on a call can be approved without leaving it.
+      var callBox = document.querySelector('[data-call-queue]');
+      if (callBox) containers.push(callBox);
+      window.mwpQueueRefresh = refresh;
       if (data.reachable) render(data);
       else renderUnreachable();
     }
