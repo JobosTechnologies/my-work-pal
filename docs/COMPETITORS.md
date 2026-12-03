@@ -358,3 +358,160 @@ Sources: https://x.ai/pricing (official pricing page, read December 3,
 https://fruitpunch.ai/review/grok (current plan names and prices as
 checked November 2026); https://workinsiders.com/tools/grok/ (feature
 and Grok Bot summary from vendor documentation).
+
+## Wider field, from Claude Code's review, 2026-12-03
+
+The six sections above are the rivals Ibrahim named. Claude Code's
+review of the same field, written the same day, covers a wider set,
+mostly inbox and calendar assistants, platform built-ins and
+open-source tools. Its full text is preserved in
+`docs/COMPETITORS-CLAUDE-REVIEW-2026-12-03.md`; read the reconciliation
+note at the top of that file before using any of it, because Claude
+analysed the Chief of Staff engine layer, not My Work Pal as shipped.
+
+Source quality warning, carried from Claude's review: most prices in
+this section come from third-party pricing trackers and reviews dated
+June to November 2026, not from vendors' own pricing pages, and
+pricing churned throughout 2026. **[unverified]** marks a claim backed
+by only one weak source, or by sources that disagree. Check a price at
+its source before quoting it anywhere public.
+
+**Superhuman Mail / Go.** The former Grammarly, renamed October 2025.
+Its Go assistant spread across Mail and Docs on November 19, 2026,
+with 20+ partner agents; Auto Drafts writes a draft reply to every
+email that needs one, and TechCrunch reported many are sent unedited.
+Price: $12 to $40 per user per month (trackers, 2026). Approval:
+drafts, no enforced gate. Implication for WorkPal: it sets the
+inbox-UX bar; WorkPal has no inbox client and does not try to be one.
+
+**Fyxer.** Sorts the inbox, drafts replies in the owner's voice, takes
+meeting notes. Price: free; Pro $37 (yearly) or $49 (monthly); Team
+$64/$99; repriced September 2026 (pricing blog, not Fyxer's own page).
+Approval: drafts wait in the mail client; no other documented policy
+**[unverified]**. Implication: Fyxer is the closest price anchor for
+an email-and-meetings assistant; its gate is the drafts folder, ours
+is the gateway.
+
+**Shortwave.** An AI email client for Gmail. Price: $30 / $45 / $120
+per seat after a June 30, 2026 rise (price-change tracker). Approval:
+drafts inside its own client. Implication: another proof that the
+assistants owners see daily live inside the inbox; WorkPal reaches
+the owner by phone and app instead.
+
+**Howie, Martin, alfred_.** Point agents: Howie schedules by email
+with humans checking (price unclear **[unverified]**, acts on its
+own); Martin covers inbox, calendar and phone at about $21 to $30
+**[unverified]**; alfred_ does triage and a morning brief at $29.99.
+Approval: they act on their own or draft. Implication: the $21 to $35
+band is what a single-job agent costs; Martin's phone channel is the
+nearest neighbour to WorkPal's, without the approval gateway.
+
+**Gemini in Workspace.** Google's built-in. Business Standard is $14
+per user per month on an annual plan (Google's own billing page).
+Since September 2026, sending mail or booking a meeting shows a
+preview card to confirm; the consumer Gemini Agent is experimental
+and offers a "confirm all" that approves a batch at once. Google only.
+Implication: this is the biggest threat, because it arrives inside a
+suite the customer already pays for; its confirm-all is exactly the
+weakening WorkPal's per-item approval refuses.
+
+**Microsoft 365 Copilot Business.** Microsoft's built-in. $21 per user
+per month on top of M365 ($18 on promotion to December 2026,
+Microsoft's own pricing page). Copilot in Outlook plus prebuilt
+Researcher, Analyst and Facilitator agents and custom agents from
+Agent Builder or Copilot Studio. Microsoft only. Approval: partial,
+inside the tenant. Implication: the same bundling threat on the
+Microsoft side; WorkPal's answer is suite independence plus the
+gateway, not feature count.
+
+**ChatGPT connectors / agent.** OpenAI's assistant with Gmail and
+Outlook connectors. Go $8, Plus $20, Pro $100 or $200 (third-party
+guides, 2026). Approval: per send, according to third-party guides;
+whether Pulse also asks before sending is **[unverified]**.
+Implication: the $20 baseline now sends email itself, so "an agent
+with mail access" is no longer a pitch; the approval and audit layer
+is the pitch.
+
+**Claude connectors / Cowork.** Anthropic's assistant. Since about
+August 2026 it can send, reply to and forward Gmail, create and delete
+Calendar events, and share, move or trash Drive files (Anthropic
+support page, fetched December 3, 2026). Pro is $20. Approval: asks
+before each write by default; Auto mode can act without asking unless
+an automated check flags the action, and Anthropic's own page notes
+the check "can miss risky actions"; Team and Enterprise admins decide
+whether members may skip approvals. Implication: the strongest
+mainstream assistant still offers a skip mode; WorkPal's gateway has
+none. Claude Code is also a tool that works on this repo, so Claude
+is collaborator and competitor at once.
+
+**OpenClaw.** A self-hosted personal agent with shell access, acting
+largely on its own. Free, MIT licence. Its creator joined OpenAI in
+February 2026 and a nonprofit foundation was announced in July 2026.
+Security record: CVE-2026-25253 (CVSS 8.8), 341+ malicious skills
+found on ClawHub in early 2026, OAuth tokens often kept in plain-text
+config files (The New Stack, Malwarebytes). Claude lists it as a
+Chief of Staff host; My Work Pal as shipped does not run on it (see
+the review's reconciliation note). Implication: its record is the
+standing argument for a guarded layer in front of any agent's writes.
+
+**Hermes Agent.** Nous Research's agent, MIT licence, with a plugin
+catalog. Chief of Staff began as a Hermes plugin; WorkPal removed
+that coupling in WP1 and ships on its own stack. Other Hermes plugins
+remain the nearest substitutes at the engine layer. Implication:
+engine-layer comparisons belong to the review doc; the product is
+judged on STATUS-AND-WIRING.
+
+**Inbox Zero.** An open-source AI email assistant, self-hostable with
+Docker, AGPL. Free self-hosted; about $18 to $28 hosted (trackers).
+Gmail and Outlook, email only. Approval: rules and drafts.
+Implication: it sets the open-source floor for email-only help;
+WorkPal's bundle goes well past email, which is the point and the
+burden.
+
+**n8n AI agents.** A workflow toolkit, free self-hosted, fair-code
+licence. It can require approval before an agent uses a particular
+tool and route that request through Slack, Gmail, Teams or chat (n8n
+docs). Implication: the closest open-source match to a review queue,
+but it is a toolkit the buyer assembles, not a finished product;
+WorkPal sells the finished thing.
+
+**Attio.** A modern CRM. Plus $35, Pro $79, up from $29 and $69 in
+mid-2026 (trackers). **folk.** A light CRM: Standard $24, Premium $48.
+Approval does not apply; both are records systems with sync.
+Implication: Attio is the CRM depth bar and folk the light-CRM price
+bar; WorkPal's pipeline is a lightweight tracker and must be sold as
+one (see Claims discipline below).
+
+**Granola.** Meeting notes: free, Business $14, Enterprise $35;
+supports MCP; read-only, so no approval question. Implication: the
+meeting-notes depth bar, against a WorkPal bot that has yet to join a
+real call.
+
+**Digits, Puzzle, Pilot.** Bookkeeping services: Digits from about
+$65, Puzzle free tier and about $171 with human review, Pilot about
+$169 to $2,000+ with accountants (trackers and reviews). These are
+full accounting ledgers, some with humans in the loop. Implication:
+WorkPal's bookkeeper finds invoice candidates and tracks money owed;
+it is not a ledger and must never be sold as one.
+
+Also noted in Claude's review: Motion and Reclaim (calendar planners;
+Reclaim reportedly bought by Dropbox in 2024 **[unverified]**), Khoj
+(a self-hosted second brain overlapping only the wiki; its cloud
+service reportedly closed in April 2026 **[unverified]**), and Pi
+(a companion app with no email or calendar actions, not a competitor).
+
+## Claims discipline
+
+Adapted from Claude Code's review (2026-12-03), with the wording made
+accurate for My Work Pal as shipped. The full original table sits in
+`docs/COMPETITORS-CLAUDE-REVIEW-2026-12-03.md`.
+
+| Avoid | Say instead |
+|---|---|
+| "The only approval-gated AI assistant" | "Every write needs your approval, and every approval and execution is recorded." Approvals run through WorkPal's own ApprovalGateway, shared by the phone and the app: the agent proposes, the owner approves after read-back (with keypad PIN on calls), and the gateway executes and audits. Do not claim more than the gateway enforces |
+| "Secure", "safe from prompt injection", "makes OpenClaw safe" | "Limits what an agent can change without you." It does not stop data leaving through reads or the host |
+| "Your data never leaves your machine" | "Your records live in files you own." Email content still goes to the model provider and the connected services |
+| "Replaces your bookkeeper" / "a full CRM" | "Finds invoice candidates and keeps a lightweight pipeline" |
+| "Free" | "Free, open-source software. You pay for the model, the host and any paid data" |
+| "Works with Google and Microsoft 365", without qualification | Name what is proven: Google Gmail and Calendar on WorkPal's direct provider, live on the pilot. Microsoft 365 is WorkPal's own provider (WP36, refresh-token mode) and its consent sitting has never been done, so it is not proven. Never say "via Composio": the Composio providers were removed in WP1 |
+| A competitor price or feature with no date | Always date it. Prices churned throughout 2026 |

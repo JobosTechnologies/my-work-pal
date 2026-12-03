@@ -403,6 +403,15 @@ is a regression you introduced.
 - `docs/COMPETITORS.md`: the full competitive field in one document:
   Lindy, MyCo, Wajo AI, Nomadian, Meta Muse and Grok, each with pricing,
   channels, strongest moves, and what WorkPal must match or can beat.
+  It also carries a condensed wider field and a claims discipline
+  section, both from the review below.
+- `docs/COMPETITORS-CLAUDE-REVIEW-2026-12-03.md`: Claude Code's
+  competitor review of 2026-12-03, preserved in full. It analyses the
+  Chief of Staff engine layer, not the shipped product, and its first
+  section is a reconciliation note naming where My Work Pal differs
+  (Composio and Hermes removed, own ApprovalGateway, voice-first on
+  LiveKit). Read the note before quoting it; this inventory remains
+  the product truth.
 - `docs/go-live-checklist.md` — the worker go-live sitting, step by step
   with proof lines.
 - `docs/morning-call-script.md` — the target script for the morning call.
