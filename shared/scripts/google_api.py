@@ -387,7 +387,12 @@ class TokenStore:
                     f"token ({exc}). The owner completes the one-time Google "
                     "sign-in again."
                 ) from exc
-            raise GoogleApiError(f"Google token refresh failed for now ({exc}).") from exc
+            # Not the oauth message: its "check the client id/secret" hint
+            # would reach the owner, about settings that are fine.
+            raise GoogleApiError(
+                "Google could not renew access just now; nothing was changed. "
+                "Try again in a few minutes."
+            ) from exc
         save_token(self.token_path, fresh)
         return fresh
 

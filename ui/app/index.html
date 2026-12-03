@@ -7414,9 +7414,18 @@ Sample Co</div>
           } else {
             var why = res.data.execution && res.data.execution.message ? res.data.execution.message : '';
             var failed = res.data.state === 'failed';
-            chip.className = failed ? 'mwp-status mwp-status--critical' : 'mwp-status';
-            chip.textContent = failed ? 'Did not go through' : 'Approved';
-            var text = failed
+            var stage = res.data.execution ? res.data.execution.stage : '';
+            // Once Gmail was called it may have accepted the message even
+            // though the reply failed: never say "nothing was sent" then.
+            var mayHaveSent = failed && ['call', 'provider'].indexOf(stage) >= 0;
+            chip.className = mayHaveSent ? 'mwp-status mwp-status--attention'
+              : failed ? 'mwp-status mwp-status--critical' : 'mwp-status';
+            chip.textContent = mayHaveSent ? 'Not confirmed' : failed ? 'Did not go through' : 'Approved';
+            var text = stage === 'reconnect'
+              ? 'Not sent. Your Google connection needs reconnecting. Reconnect Google in Connected Apps, then ask WorkPal to try again.'
+              : mayHaveSent
+              ? 'We couldn’t confirm whether this went through. Check your Sent mail before asking WorkPal again.'
+              : failed
               ? 'It did not go through' + (why ? ': ' + why : '.') + ' Nothing was sent. Ask WorkPal to set it up again.'
               : 'Approved, but it did not run' + (why ? ': ' + why : '.') + ' Nothing was sent yet.';
             setNote(text);
@@ -7461,7 +7470,8 @@ Sample Co</div>
                 'It already went through' + (isCal ? ', and it is on your calendar.' : '.'));
             } else if (now === 'failed'){
               keepOutcome(item, 'mwp-status mwp-status--critical', 'Did not go through',
-                'It did not go through. Ask WorkPal to set it up again.');
+                'It did not go through, or we couldn’t confirm it. Check '
+                + (isCal ? 'your calendar' : 'your Sent mail') + ' before asking WorkPal again.');
             } else {
               keepOutcome(item, 'mwp-status', 'No longer waiting', why409);
             }

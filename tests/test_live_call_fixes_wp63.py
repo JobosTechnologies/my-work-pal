@@ -43,7 +43,7 @@ THURSDAY = datetime(2026, 12, 3, 17, 58, tzinfo=NY)
 
 def test_the_next_seven_days_are_listed_with_their_dates():
     text = build_instructions(
-        assistant_name="Pal", business_name="Sample Co", owner_name="Ibrahim",
+        assistant_name="Pal", business_name="Sample Co", owner_name="Demo Owner",
         now=THURSDAY, tz=NY, in_app=True,
     )
     assert "It is Thursday, December 3, 2026" in text
@@ -100,7 +100,7 @@ def test_the_model_can_end_the_call_and_is_told_when():
     src = (ROOT / "voice" / "mwp_voice" / "livekit_worker.py").read_text(encoding="utf-8")
     assert "async def end_call(self) -> str:" in src
     assert "end_call=lambda: _request_end()," in src
-    text = build_instructions(assistant_name="Pal", business_name="Sample Co", owner_name="Ibrahim")
+    text = build_instructions(assistant_name="Pal", business_name="Sample Co", owner_name="Demo Owner")
     assert "When the caller says goodbye" in text and "call the end_call tool" in text
 
 
@@ -165,7 +165,7 @@ def test_status_words_never_say_waiting_for_a_failed_item():
 
 
 def test_prompt_requires_a_check_before_naming_a_state():
-    text = build_instructions(assistant_name="Pal", business_name="Sample Co", owner_name="Ibrahim")
+    text = build_instructions(assistant_name="Pal", business_name="Sample Co", owner_name="Demo Owner")
     assert "check it with the item_status tool" in text
     assert "Never say an item is waiting without checking" in text
 
@@ -201,7 +201,7 @@ def test_a_tool_request_is_noted_not_refused(workspace):
     log = workspace._root / ".audit" / "workspace.log"
     entries = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines() if x.strip()]
     assert any("tool.requested" in json.dumps(e) and "HubSpot" in json.dumps(e) for e in entries)
-    text = build_instructions(assistant_name="Pal", business_name="Sample Co", owner_name="Ibrahim")
+    text = build_instructions(assistant_name="Pal", business_name="Sample Co", owner_name="Demo Owner")
     assert "never just say no" in text and "note_tool_request" in text
 
 
@@ -381,3 +381,11 @@ def test_the_app_keeps_a_failed_approval_on_screen():
     approve = html[html.index("function submitApprove(body){"):]
     approve = approve[: approve.index("yesBtn.addEventListener")]
     assert "Nothing was sent" not in approve
+
+
+def test_a_failed_email_that_reached_gmail_is_never_called_unsent():
+    html = (ROOT / "ui" / "app" / "index.html").read_text(encoding="utf-8")
+    assert "var mayHaveSent = failed && ['call', 'provider'].indexOf(stage) >= 0;" in html
+    assert "Check your Sent mail before asking WorkPal again." in html
+    # The 409 "failed" card cannot know how far it got, so it says check.
+    assert "'It did not go through. Ask WorkPal to set it up again.'" not in html
