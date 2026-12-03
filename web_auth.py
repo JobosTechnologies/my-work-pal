@@ -487,13 +487,21 @@ class WorkerApiClient:
     def update_settings(self, fields: dict) -> tuple[int, dict]:
         return self._call("POST", "/internal/settings", fields)
 
-    def set_pin_hash(self, pin_hash: str) -> tuple[int, dict]:
+    def set_pin_hash(
+        self, pin_hash: str, current_pin: str | None = None
+    ) -> tuple[int, dict]:
         """WP45: deliver a new call-PIN hash to the worker.
 
-        Only the hash rides this call — the PIN was hashed by the
-        caller and never leaves the web service.
+        The new PIN rides only as its hash. WP51: changing a PIN that
+        is already set needs the current one, and the worker judges
+        it with its own PinGate (so failures count against the
+        account-wide lock) — it rides this one request, exactly as
+        an approval's PIN does, and is never stored or logged here.
         """
-        return self._call("POST", "/internal/pin", {"pin_hash": pin_hash})
+        body: dict = {"pin_hash": pin_hash}
+        if current_pin:
+            body["current_pin"] = current_pin
+        return self._call("POST", "/internal/pin", body)
 
     def create_job(self, kind: str) -> tuple[int, dict]:
         """WP47: record a starter job on the worker for this workspace."""
@@ -1411,16 +1419,29 @@ class AuthService:
         """
         business = self._business_or_raise(owner_id)
         pin = _validate_pin_payload(payload)
+        current_pin = _current_pin_of(payload)
         pin_hash = hash_pin(pin)
         client = self._worker_for(business)
         if client is None:
+            # WP51: an unwired owner's PIN lives on the record (the
+            # hash provisioning will hand the worker), so the record
+            # judges the current PIN, with the same failure limit
+            # the worker's gate applies.
+            refusal = _record_pin_change_refusal(business, current_pin)
+            if refusal is not None:
+                self.store.save_business(owner_id, business)
+                return 409, refusal
             business["pin_hash"] = pin_hash
             self.store.save_business(owner_id, business)
             return 200, {"wired": False, "pin_configured": True}
         try:
-            status, _result = client.set_pin_hash(pin_hash)
+            status, result = client.set_pin_hash(pin_hash, current_pin)
         except WorkerApiUnreachable:
             return self._unreachable("workspace_not_reachable")
+        if status == 409 and result.get("error") in _PIN_CHANGE_WORDS:
+            code = result["error"]
+            return 409, {"error": _PIN_CHANGE_WORDS[code], "code": code,
+                         "wired": True, "reachable": True}
         if status != 200:
             return self._unreachable("workspace_api_error")
         # The record keeps the same hash, so a later provisioning
@@ -1914,6 +1935,78 @@ def _validate_pin_payload(payload: object) -> str:
     if pin != payload.get("confirm"):
         raise SettingsError("The two PINs do not match. Type the same PIN twice.")
     return pin
+
+
+# WP51: the owner's words for a refused PIN change. The app shows
+# ``error`` as it is; ``code`` is the machine-readable reason.
+_PIN_CHANGE_WORDS = {
+    "current_pin_required": "Enter your current PIN to change it.",
+    "current_pin_incorrect": "That is not your current PIN, so your PIN has not changed.",
+    "pin_locked": (
+        "Too many wrong PINs, so PIN changes and PIN approvals are paused "
+        "for now. Your PIN has not changed. Try again in 30 minutes."
+    ),
+}
+
+# The unwired record's change limit: the worker gate's defaults
+# (pin_gate.DEFAULT_PIN_FAILURE_*), so both roads behave alike.
+_PIN_CHANGE_FAILURE_LIMIT = 5
+_PIN_CHANGE_FAILURE_WINDOW = 60 * 60
+_PIN_CHANGE_LOCKOUT = 30 * 60
+
+
+def _current_pin_of(payload: object) -> str | None:
+    """The current PIN a settings PIN change carries, or None (WP51)."""
+    if not isinstance(payload, dict):
+        return None
+    current = payload.get("current_pin")
+    return current if isinstance(current, str) and current else None
+
+
+def _record_pin_change_refusal(
+    business: dict, current_pin: str | None, now: float | None = None
+) -> dict | None:
+    """Judge a PIN change against an unwired owner's record (WP51).
+
+    None lets the change proceed: no PIN is set yet (a first-time set
+    needs nothing), or the current PIN matches. Otherwise the refusal
+    payload. Failures are counted on the record as timestamps only
+    (never digits) inside a rolling window; reaching the limit locks
+    changes for the cooldown. The caller saves the record either way.
+    """
+    stored = business.get("pin_hash")
+    if not stored:
+        return None
+    now = time.time() if now is None else now
+    locked_until = business.get("pin_change_locked_until")
+    if isinstance(locked_until, (int, float)):
+        if now < locked_until:
+            return {"error": _PIN_CHANGE_WORDS["pin_locked"], "code": "pin_locked",
+                    "wired": False}
+        # An expired lock clears itself with its history, as the
+        # worker gate's does, so the next episode starts clean.
+        business.pop("pin_change_failures", None)
+        business.pop("pin_change_locked_until", None)
+    if current_pin is None:
+        return {"error": _PIN_CHANGE_WORDS["current_pin_required"],
+                "code": "current_pin_required", "wired": False}
+    if verify_pin_hash(stored, current_pin):
+        business.pop("pin_change_failures", None)
+        business.pop("pin_change_locked_until", None)
+        return None
+    horizon = now - _PIN_CHANGE_FAILURE_WINDOW
+    failures = [
+        float(t) for t in business.get("pin_change_failures") or []
+        if isinstance(t, (int, float)) and float(t) > horizon
+    ]
+    failures.append(now)
+    business["pin_change_failures"] = failures
+    if len(failures) >= _PIN_CHANGE_FAILURE_LIMIT:
+        business["pin_change_locked_until"] = now + _PIN_CHANGE_LOCKOUT
+        return {"error": _PIN_CHANGE_WORDS["pin_locked"], "code": "pin_locked",
+                "wired": False}
+    return {"error": _PIN_CHANGE_WORDS["current_pin_incorrect"],
+            "code": "current_pin_incorrect", "wired": False}
 
 
 _DAILY_JOB_KEYS = ("daily_run", "meeting_notes", "notes_upkeep", "urgent_calls")

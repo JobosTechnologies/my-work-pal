@@ -150,7 +150,12 @@ def test_pin_post_replaces_an_existing_hash(api, bridge):
     status, _ = call(api, "POST", "/internal/pin", body={"pin_hash": PIN_HASH})
     assert status == 200
     newer = hash_pin("246810")
+    # WP51: replacing a set PIN needs the current one, through the route.
     status, payload = call(api, "POST", "/internal/pin", body={"pin_hash": newer})
+    assert (status, payload["error"]) == (409, "current_pin_required")
+    status, payload = call(
+        api, "POST", "/internal/pin", body={"pin_hash": newer, "current_pin": PIN}
+    )
     assert status == 200
     assert payload == {"pin_configured": True}
     text = (bridge.root / "company.yaml").read_text(encoding="utf-8")
@@ -185,9 +190,9 @@ def test_pin_post_refuses_a_malformed_hash_and_writes_nothing(api, bridge, body)
 
 
 def test_app_door_judges_against_the_pin_set_through_the_route(bridge):
-    # Built with no PIN (the pilot's shape before WP45): a critical
-    # approval proceeds without one. After the route sets a PIN the
-    # SAME service demands it — no restart, no rebuild.
+    # Built with no PIN (the pilot's shape before WP45): since WP51 a
+    # critical approval is refused as pin_not_set. After the route
+    # sets a PIN the SAME service judges it — no restart, no rebuild.
     service = WorkspaceApiService(bridge, pin_configured=False, env={})
     server, port = serve(service)
     try:
@@ -198,8 +203,8 @@ def test_app_door_judges_against_the_pin_set_through_the_route(bridge):
             f"/internal/queue/{follow_up['id']}/approve",
             body={"readback_confirmed": True},
         )
-        assert status == 200
-        assert payload["state"] == "executed"
+        assert status == 409
+        assert payload["error"] == "pin_not_set"
 
         status, _ = call(port, "POST", "/internal/pin", body={"pin_hash": PIN_HASH})
         assert status == 200

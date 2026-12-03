@@ -2212,6 +2212,7 @@ Sample Co</div>
           <h2 class="settings-h2">Call PIN</h2>
           <p class="settings-note">Your PIN is how you approve sensitive actions by phone, typed on the keypad during a call. WorkPal asks for it before anything important goes out.</p>
           <div class="settings-row"><span class="settings-row__label">Call PIN</span><span class="settings-row__value" id="pin-status">Not set</span></div>
+          <div class="settings-row" id="pin-current-row" hidden><label class="settings-row__label" for="pin-current">Current PIN</label><input class="settings-control" id="pin-current" type="password" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="Your PIN now"></div>
           <div class="settings-row"><label class="settings-row__label" for="pin-new">New PIN</label><input class="settings-control" id="pin-new" type="password" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="6 to 12 digits"></div>
           <div class="settings-row"><label class="settings-row__label" for="pin-confirm">New PIN again</label><input class="settings-control" id="pin-confirm" type="password" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="Same PIN again"></div>
           <div class="account-actions">
@@ -5830,12 +5831,17 @@ Sample Co</div>
     var statusEl = document.getElementById('pin-status');
     var newEl = document.getElementById('pin-new');
     var confirmEl = document.getElementById('pin-confirm');
+    // WP51: changing a set PIN needs the current one; a first-time
+    // set does not, so the row shows only once a PIN is set.
+    var currentRow = document.getElementById('pin-current-row');
+    var currentEl = document.getElementById('pin-current');
     var button = document.getElementById('pin-save');
     var msg = document.getElementById('pin-saved');
     function say(text){ if (msg) msg.textContent = text; }
     function showConfigured(configured){
       if (statusEl) statusEl.textContent = configured ? 'Set' : 'Not set';
       if (button) button.textContent = configured ? 'Change PIN' : 'Set PIN';
+      if (currentRow) currentRow.hidden = !configured;
     }
     fetch('/api/me', { credentials: 'same-origin' }).then(function(r){
       return r.ok ? r.json() : null;
@@ -5855,12 +5861,16 @@ Sample Co</div>
       if (!/^[0-9]+$/.test(pin)) { say('Your PIN can only be digits.'); return; }
       if (pin.length < 6 || pin.length > 12) { say('Your PIN needs 6 to 12 digits.'); return; }
       if (pin !== confirm) { say('The two PINs do not match. Type the same PIN twice.'); return; }
+      var current = currentEl && currentRow && !currentRow.hidden ? currentEl.value : '';
+      if (currentRow && !currentRow.hidden && !current) { say('Enter your current PIN to change it.'); return; }
+      var body = { pin: pin, confirm: confirm };
+      if (current) body.current_pin = current;
       button.disabled = true;
       say('');
       fetch('/api/settings/pin', {
         method: 'PUT', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin: pin, confirm: confirm })
+        body: JSON.stringify(body)
       }).then(function(r){
         return r.json().catch(function(){ return {}; }).then(function(j){
           if (!r.ok) throw new Error(j.error || '');
@@ -5870,10 +5880,12 @@ Sample Co</div>
         button.disabled = false;
         if (newEl) newEl.value = '';
         if (confirmEl) confirmEl.value = '';
+        if (currentEl) currentEl.value = '';
         showConfigured(true);
         say('Your PIN is set. WorkPal will ask for it on the keypad when something important needs your yes.');
       }).catch(function(err){
         button.disabled = false;
+        if (currentEl) currentEl.value = '';
         say(err && err.message ? err.message : 'Could not save your PIN just now. Try again in a moment.');
       });
     });
@@ -6396,6 +6408,9 @@ Sample Co</div>
     var REASONS = {
       pin_required: 'This one needs your PIN before it can go, so it stays in your queue, unsent.',
       pin_incorrect: 'That PIN did not match, so nothing was sent. It stays in your queue.',
+      pin_not_set: 'Set your call PIN in Settings first. Anything important needs it, so this stays in your queue, unsent.',
+      pin_locked_item: 'Too many wrong PINs for this one, so it is on hold and nothing was sent. Reject it, and ask WorkPal again if you still want it to go.',
+      pin_locked_account: 'Too many wrong PINs, so PIN approvals are paused for now. Nothing was sent. Try again in 30 minutes.',
       readback_required: 'WorkPal still needs to read this one back before it can go. It stays in your queue.',
       not_requested: 'That one is no longer waiting, so there was nothing to approve.',
       approval_refused: 'The approval did not go through, so nothing was sent.',
@@ -6610,9 +6625,17 @@ Sample Co</div>
           setNote('This one needs your PIN before it can go.');
           pinInput.focus();
         } else if (res.status === 409 && res.data.error === 'pin_incorrect'){
-          pinNote.textContent = REASONS.pin_incorrect;
+          // WP51: app attempts count like keypad attempts, so the
+          // owner sees how many are left before the item is held.
+          var left = res.data.attempts_left;
+          pinNote.textContent = REASONS.pin_incorrect + (typeof left === 'number' && left > 0
+            ? ' ' + left + (left === 1 ? ' try' : ' tries') + ' left.' : '');
           pinInput.value = '';
           pinInput.focus();
+        } else if (res.status === 409 && res.data.error === 'pin_locked'){
+          pinInput.value = '';
+          pinBox.hidden = true;
+          stopReadback(res.data.scope === 'item' ? REASONS.pin_locked_item : REASONS.pin_locked_account);
         } else if (res.status === 409){
           stopReadback(REASONS[res.data.error] || 'That did not go through, so nothing was sent.');
         } else if (res.status === 401){

@@ -263,6 +263,120 @@ def test_unmapped_stores_the_hash_on_the_record_only(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# WP51: changing a set PIN needs the current one
+
+
+NEWER = "246810"
+
+
+def test_mapped_change_forwards_the_current_pin_for_the_worker_to_judge(server):
+    cookie = server.login("google")
+    status, _ = server.put_json(
+        "/api/settings/pin", cookie,
+        {"pin": NEWER, "confirm": NEWER, "current_pin": PIN},
+    )
+    assert status == 200
+    body = server.worker.pin_calls()[0][3]
+    # The worker's PinGate judges the current PIN (so failures count
+    # against its account lock); the new PIN still rides as a hash.
+    assert set(body) == {"pin_hash", "current_pin"}
+    assert body["current_pin"] == PIN
+    assert web_auth.verify_pin_hash(body["pin_hash"], NEWER)
+    # Neither PIN is kept on the record.
+    record = json.dumps(server.business(cookie))
+    assert PIN not in record and NEWER not in record
+
+
+@pytest.mark.parametrize(
+    "code, words",
+    [
+        ("current_pin_required", "Enter your current PIN"),
+        ("current_pin_incorrect", "not your current PIN"),
+        ("pin_locked", "Too many wrong PINs"),
+    ],
+)
+def test_mapped_change_refusal_passes_through_in_owner_words(server, code, words):
+    cookie = server.login("google")
+    server.worker.pin_result = (409, {"error": code})
+    status, payload = server.put_json(
+        "/api/settings/pin", cookie,
+        {"pin": NEWER, "confirm": NEWER, "current_pin": "000000"},
+    )
+    assert status == 409
+    assert payload["code"] == code
+    assert words in payload["error"]
+    # Refused: the record keeps no new hash.
+    assert not server.business(cookie).get("pin_hash")
+
+
+@pytest.fixture()
+def unmapped(tmp_path):
+    running = RunningServer(tmp_path, worker_api_base="", worker_api_token="")
+    yield running
+    running.stop()
+
+
+def _put(running, cookie, **extra):
+    return running.put_json(
+        "/api/settings/pin", cookie, {"pin": NEWER, "confirm": NEWER, **extra}
+    )
+
+
+def test_unmapped_change_needs_the_current_pin(unmapped):
+    cookie = unmapped.login("google")
+    assert unmapped.put_json(
+        "/api/settings/pin", cookie, {"pin": PIN, "confirm": PIN}
+    )[0] == 200  # first-time set: nothing to prove
+    first = unmapped.business(cookie)["pin_hash"]
+
+    status, payload = _put(unmapped, cookie)
+    assert (status, payload["code"]) == (409, "current_pin_required")
+    status, payload = _put(unmapped, cookie, current_pin="000000")
+    assert (status, payload["code"]) == (409, "current_pin_incorrect")
+    assert unmapped.business(cookie)["pin_hash"] == first
+
+    status, payload = _put(unmapped, cookie, current_pin=PIN)
+    assert status == 200
+    stored = unmapped.business(cookie)["pin_hash"]
+    assert web_auth.verify_pin_hash(stored, NEWER)
+    # A success clears the failure history.
+    assert "pin_change_failures" not in unmapped.business(cookie)
+
+
+def test_unmapped_change_guessing_locks(unmapped):
+    cookie = unmapped.login("google")
+    unmapped.put_json("/api/settings/pin", cookie, {"pin": PIN, "confirm": PIN})
+    for _ in range(4):
+        assert _put(unmapped, cookie, current_pin="000000")[1]["code"] == "current_pin_incorrect"
+    status, payload = _put(unmapped, cookie, current_pin="000000")
+    assert (status, payload["code"]) == (409, "pin_locked")
+    # Locked: the right PIN does not change it either.
+    status, payload = _put(unmapped, cookie, current_pin=PIN)
+    assert payload["code"] == "pin_locked"
+    record = unmapped.business(cookie)
+    assert web_auth.verify_pin_hash(record["pin_hash"], PIN)
+    # Timestamps only: no digits on the record.
+    assert "000000" not in json.dumps(record)
+
+
+def test_record_lock_expires_and_starts_clean():
+    business = {"pin_hash": web_auth.hash_pin(PIN)}
+    for i in range(5):
+        refusal = web_auth._record_pin_change_refusal(business, "000000", now=1000.0 + i)
+    assert refusal["code"] == "pin_locked"
+    locked_until = business["pin_change_locked_until"]
+    assert web_auth._record_pin_change_refusal(
+        business, PIN, now=locked_until - 1
+    )["code"] == "pin_locked"
+    # After the cooldown the history is gone: one miss is a miss, not a re-lock.
+    later = locked_until + 1
+    assert web_auth._record_pin_change_refusal(
+        business, "000000", now=later
+    )["code"] == "current_pin_incorrect"
+    assert web_auth._record_pin_change_refusal(business, PIN, now=later + 1) is None
+
+
+# ---------------------------------------------------------------------------
 # The app document carries the card
 
 
