@@ -76,9 +76,20 @@ def _today_line(now: Any = None, tz: Any = None) -> str:
     moment = (now or datetime.now(_tz.utc)).astimezone(zone)
     clock = owner_brief.spoken_time(moment)
     name = getattr(zone, "key", None) or str(zone)
+    # WP63: the model miscounted "Monday" by a day on a live call. It
+    # no longer counts: the next seven days are listed, so a weekday
+    # name is looked up, never worked out.
+    from datetime import timedelta
+
+    upcoming = ", ".join(
+        f"{d.strftime('%A')} {d.strftime('%B')} {d.day}"
+        for d in (moment + timedelta(days=i) for i in range(1, 8))
+    )
     return (
         f"It is {moment.strftime('%A')}, {moment.strftime('%B')} {moment.day}, "
-        f"{moment.year}, {clock} ({name}). "
+        f"{moment.year}, {clock} ({name}). The next seven days are: "
+        f"{upcoming}. When the owner names a day of the week, take its "
+        "date from that list; never work it out. "
     )
 
 
@@ -113,8 +124,9 @@ Your one job on this call: politely explain that you cannot share \
 business details on an unverified call, and offer to take a message for \
 the owner. When the caller gives you a message, record it with the \
 leave_message tool, confirm briefly that it is noted, and end the call \
-warmly. If the caller will not leave a message, thank them and end the \
-call. Keep everything short and courteous."""
+warmly with the end_call tool. If the caller will not leave a message, \
+thank them and end the call with the end_call tool. Keep everything short \
+and courteous."""
     today = _today_line(now, tz)
     # WP61: an in-app call (an internet call from the app). The owner
     # is signed in to the app, and the card with the PIN is on screen.
@@ -190,9 +202,22 @@ says the action is not approved, do not argue and do not retry: tell the \
 caller it has not gone out, and ask again.
 - If the caller asks why something happened, check the audit trail and \
 answer from it, not from memory.
+- WorkPal works with the owner's Google mail and calendar today. If the \
+owner asks for something that needs another tool (for example HubSpot, \
+Salesforce, QuickBooks, Slack or Outlook), never just say no: say that \
+tool is not connected to WorkPal yet, and offer to note the request. If \
+they want it noted, use the note_tool_request tool. If Google itself needs \
+reconnecting, say so and point them to Connected Apps in the app.
+- Before you tell the caller where an item stands (waiting, sent, booked, \
+failed), check it with the item_status tool and say what it says. Never \
+say an item is waiting without checking: it may have been approved, or \
+failed, in the app.
 - If the caller goes quiet, remind them once, gently, that you are still \
 there. If there is still no answer, wrap up warmly and end the call \
-rather than holding an open line.""" + ("" if not morning_call else f"""
+rather than holding an open line.
+- When the caller says goodbye, says they are done, or asks you to hang \
+up, call the end_call tool, then say one short goodbye. Do not keep the \
+line open, and do not start anything new.""" + ("" if not morning_call else f"""
 
 The morning call (this call is the morning brief; the target script \
 is docs/morning-call-script.md):
@@ -255,6 +280,8 @@ class FreeCallState:
         # WP61: an in-app call; its critical refusals point at the
         # card on the owner's screen.
         self._in_app = in_app
+        self.discussed_ids: list[str] = []
+        self.run_on_call: set[str] = set()
         self.pending_readback_id: str | None = None
         # The read-back gate (WP22): the pending read-back starts
         # undelivered and becomes delivered only when the conversation
@@ -333,6 +360,33 @@ class FreeCallState:
         """A read-back is now outstanding for this action, undelivered."""
         self.pending_readback_id = action_id
         self._readback_delivered = False
+        # WP63: the call watches every item it discussed, so it can say
+        # when one goes through or fails in the app.
+        if action_id not in self.discussed_ids:
+            self.discussed_ids.append(action_id)
+
+    def note_tool_request(self, tool: str, task: str) -> str:
+        """Note that the owner wants a tool WorkPal is not connected to."""
+        if (refusal := self._refused()) is not None:
+            return refusal
+        self._bridge.note_tool_request(tool, task)
+        return (
+            f"Noted: the owner wants WorkPal to work with {tool}. Tell them "
+            "it is noted, and that today WorkPal works with their Google "
+            "mail and calendar."
+        )
+
+    def item_status(self, action_id: str) -> str:
+        """The item's real state in plain words (never assumed)."""
+        from .item_watch import status_words
+
+        if (refusal := self._refused()) is not None:
+            return refusal
+        try:
+            status = self._bridge.action_status(action_id)
+        except Exception:  # noqa: BLE001 - say we don't know, never guess
+            return f"I could not check item {action_id} just now. Do not guess its state."
+        return status_words(action_id, status)
 
     # -- the approval hook (worker code only; never a tool) ----------------
 
@@ -490,7 +544,7 @@ class FreeCallState:
         note_id = self._bridge.record_caller_note(text, caller=self._caller_number)
         return (
             f"Message noted for the owner (note {note_id}). "
-            "Thank the caller and end the call."
+            "Thank the caller and end the call with the end_call tool."
         )
 
     def morning_brief(self) -> str:
@@ -710,6 +764,11 @@ class FreeCallState:
                 f"Action {action_id} is {state}, not approved, so nothing "
                 "was sent. Read it back and wait for a clear yes first."
             )
+        # Run from the call, so the call reports the outcome itself; the
+        # item watch must not announce it a second time (WP63). Only a
+        # run counts: a refused execute ("tap the card") leaves the item
+        # watched, so a later result in the app is still announced.
+        self.run_on_call.add(action_id)
         outcome = self._bridge.execute(action_id)
         if outcome.ok:
             return f"Done: action {action_id} executed. {outcome.message}"

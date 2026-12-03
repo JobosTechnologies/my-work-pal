@@ -135,6 +135,7 @@ from .app_voice import (
     workspace_id,
 )
 from .idle_watch import IdleWatch, resolve_idle_timing
+from .item_watch import ItemWatch
 from .business_registry import (
     BusinessRecord,
     FileBusinessRegistry,
@@ -510,8 +511,11 @@ class _FreeAgent:
         caller_verified: bool = True,
         morning_call: bool = False,
         in_app: bool = False,
+        end_call: Any = None,
     ) -> Any:
         from livekit.agents import Agent, function_tool
+
+        request_end = end_call
 
         class MyWorkPalFreeAgent(Agent):
             """A real LLM converses; the bridge is its only reach.
@@ -612,7 +616,7 @@ class _FreeAgent:
                 location: str = "",
                 description: str = "",
             ) -> str:
-                """Propose a meeting on the owner's calendar. start is the owner's local time as YYYY-MM-DDTHH:MM. guests is 'Name <address>' entries from find_contact, comma-separated, or empty. location only if the owner named a place. This queues it for approval; it does NOT book or send anything."""
+                """Propose a meeting on the owner's calendar. start is the owner's local time as YYYY-MM-DDTHH:MM; for a weekday name, use the date listed for it in your instructions. guests is 'Name <address>' entries from find_contact, comma-separated, or empty. location only if the owner named a place. This queues it for approval; it does NOT book or send anything."""
                 return self._mwp_state.propose_calendar_invite(
                     title, start, minutes, guests, location, description
                 )
@@ -636,6 +640,26 @@ class _FreeAgent:
             async def audit_lookup(self, action_id: str) -> str:
                 """Look up what the audit trail records for an action, to answer 'why did you do that?'."""
                 return self._mwp_state.audit_lookup(action_id)
+
+            @function_tool()
+            async def note_tool_request(self, tool: str, task: str) -> str:
+                """Note that the owner wants WorkPal to work with a tool it is not connected to (tool is its name; task is what they wanted done)."""
+                return self._mwp_state.note_tool_request(tool, task)
+
+            @function_tool()
+            async def item_status(self, action_id: str) -> str:
+                """Check an item's real state (waiting, approved, sent, booked or failed) before telling the caller where it stands."""
+                return self._mwp_state.item_status(action_id)
+
+            @function_tool()
+            async def end_call(self) -> str:
+                """End the call. Use it when the caller says goodbye, says they are done, or asks you to hang up. Then say one short goodbye; the line closes when you finish speaking."""
+                # WP63: on the first live app call the owner said
+                # goodbye and the call stayed open; nothing could end it.
+                if request_end is None:
+                    return "This call cannot be ended from here."
+                request_end()
+                return "The call ends as soon as you finish speaking. Say one short goodbye now, and nothing else."
 
         return MyWorkPalFreeAgent()
 
@@ -1066,6 +1090,37 @@ def _record_voicemail_outcome(
         logger.exception("voicemail outcome could not be recorded; the call still ends")
 
 
+OWNER_ENDED_REASON = "caller_said_goodbye"
+
+
+async def _end_after_goodbye(
+    session: Any,
+    hang_up: Any,
+    *,
+    sleep: Any = None,
+    max_wait: float = 15.0,
+    poll: float = 0.25,
+) -> None:
+    """Hang up once WorkPal has finished its goodbye (WP63).
+
+    The goodbye is spoken after the end_call tool returns, so this waits
+    for it to start, then for the agent to be quiet for two checks in a
+    row, and never longer than ``max_wait``: a goodbye that never comes
+    still ends the call.
+    """
+    sleep = sleep or asyncio.sleep
+    await sleep(1.0)
+    waited, quiet = 1.0, 0
+    while waited < max_wait:
+        state = str(getattr(session, "agent_state", "listening") or "listening")
+        quiet = quiet + 1 if state in ("listening", "idle") else 0
+        if quiet >= 2:
+            break
+        await sleep(poll)
+        waited += poll
+    await hang_up()
+
+
 async def _hang_up(ctx: Any) -> None:
     """End the call: delete the room (which drops every leg), then shut down."""
     try:
@@ -1340,6 +1395,7 @@ async def _entrypoint(ctx: Any) -> None:
             caller_verified=caller_verified,
             morning_call=morning_call,
             in_app=in_app,
+            end_call=lambda: _request_end(),
         )
     else:
         engine = ConversationEngine(
@@ -1460,6 +1516,28 @@ async def _entrypoint(ctx: Any) -> None:
 
     session.on("user_state_changed", _on_user_state)
     background: list[Any] = []
+    ending: list[Any] = []
+
+    async def _wait_quiet() -> None:
+        # Never talk over WorkPal or the caller: wait for a quiet line,
+        # but never longer than ten seconds.
+        for _ in range(40):
+            if str(getattr(session, "agent_state", "listening")) in ("listening", "idle"):
+                return
+            await asyncio.sleep(0.25)
+
+    def _request_end() -> None:
+        # Asked by the conversation (the caller said goodbye): once.
+        if ending:
+            return
+        idle.cancel()
+        try:
+            bridge.note_call_event(channel, OWNER_ENDED_REASON)
+        except Exception:  # noqa: BLE001 - the audit line never keeps a call open
+            logger.warning("call end: audit record failed", exc_info=True)
+        ending.append(
+            asyncio.ensure_future(_end_after_goodbye(session, lambda: _hang_up(ctx)))
+        )
 
     async def _stop_background(*_: Any) -> None:
         idle.cancel()
@@ -1495,6 +1573,19 @@ async def _entrypoint(ctx: Any) -> None:
         ctx.room.on("track_muted", _owner_mic(True))
         ctx.room.on("track_unmuted", _owner_mic(False))
     await session.start(agent, room=ctx.room)
+    if isinstance(delivery_sink, FreeCallState):
+        # WP63: when an item discussed on this call goes through or
+        # fails (in the app, or on the call), the call says so.
+        watch = ItemWatch(
+            ids=lambda: [
+                i for i in delivery_sink.discussed_ids
+                if i not in delivery_sink.run_on_call
+            ],
+            status_of=bridge.action_status,
+            say=_say_and_wait,
+            wait_quiet=_wait_quiet,
+        )
+        background.append(asyncio.ensure_future(watch.run()))
     if in_app:
         background.append(
             asyncio.ensure_future(

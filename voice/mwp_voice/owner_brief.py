@@ -749,6 +749,24 @@ def enabled(env: Mapping[str, str] | None = None) -> bool:
     return (env.get("MWP_OWNER_BRIEF") or "on").strip().lower() not in ("off", "0", "false", "no")
 
 
+def record_read_health(
+    root: str | Path, briefing: Mapping[str, Any], now: datetime, config: Any = None
+) -> bool:
+    """Record this read's mail and calendar outcome in the health record."""
+    from . import daily_loop
+
+    payload = {
+        "sections": {
+            "briefing": {
+                "live": {"available": True, "sources": dict(briefing.get("sources") or {})}
+            }
+        }
+    }
+    return daily_loop._record_connection_health(
+        daily_loop._load_core(), Path(root), payload, now, config
+    )
+
+
 def build_for_workspace(
     config: Any,
     config_path: str | Path,
@@ -801,6 +819,14 @@ def build_for_workspace(
         "queue": _contained(lambda: core_five.collect_queue_candidates(config), []),
     }
     problems = connection_problems(briefing) if briefing else {}
+    if briefing:
+        # WP63: a read on a call is as real as the scheduled scan's. On
+        # the first live call both reads failed, yet the health record
+        # (and the app's reconnect prompt) still said all was well. The
+        # call's outcome is recorded through the same path the daily
+        # run uses: a failure is recorded (and support alerted once), a
+        # good read clears a stale problem.
+        _contained(lambda: record_read_health(root, briefing, now, config), None)
     alerted = _contained(lambda: core_five.recorded_support_alerts(root), [])
     connection_line = core_five.connection_alert_line(problems, alerted)
     connection_spoken = spoken_connection_line(problems, alerted)
