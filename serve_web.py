@@ -105,6 +105,10 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        # WP57b: API answers carry the owner's own data (the brief has
+        # names, topics and amounts) and depend on the session cookie:
+        # no browser or proxy may keep them.
+        self.send_header("Cache-Control", "no-store")
         for name, value in extra_headers:
             self.send_header(name, value)
         self.end_headers()

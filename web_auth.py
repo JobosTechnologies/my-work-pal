@@ -1538,6 +1538,7 @@ class AuthService:
             "scan": payload.get("scan"),
             "brief": payload.get("brief"),
             "connections": payload.get("connections"),
+            "owner_brief": payload.get("owner_brief"),
         }
 
     def approve_for(

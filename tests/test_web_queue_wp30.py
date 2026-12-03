@@ -444,3 +444,27 @@ def test_scan_passes_connection_health_through(server):
     status, payload = server.get_json("/api/scan", cookie)
     assert status == 200
     assert payload["connections"] == connections
+
+
+def test_scan_passes_the_owner_brief_through(server):
+    # WP57b: the brief card's words reach the mapped owner unchanged.
+    view = {"is_today": True, "label": "From your 7:31 AM call",
+            "sentences": ["At 2 PM, Q1 quote review with Dana Ruiz."],
+            "next_brief": "7:30 AM", "timezone": "America/New_York"}
+    server.worker.scan_result = (200, {**WORKER_SCAN, "owner_brief": view})
+    cookie = server.login("google")
+    status, payload = server.get_json("/api/scan", cookie)
+    assert status == 200
+    assert payload["owner_brief"] == view
+    stranger = server.login("microsoft")
+    status, payload = server.get_json("/api/scan", stranger)
+    assert payload["wired"] is False  # the business-ID mapping refused it
+    assert payload.get("owner_brief") is None  # never another business's brief
+
+
+def test_api_answers_are_never_cached(server):
+    # WP57b: the brief carries the owner's own names and amounts.
+    cookie = server.login("google")
+    status, headers, _ = server.request("GET", "/api/scan", cookie=cookie)
+    assert status == 200
+    assert dict(headers).get("Cache-Control") == "no-store"

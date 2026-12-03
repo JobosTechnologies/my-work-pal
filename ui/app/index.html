@@ -1648,6 +1648,19 @@ body[data-view="customize"] .customview { display: block; }
 .brief-card { margin-top: 0; }
 .brief-card[hidden] { display: none; }
 .brief-card p { margin: 0 0 var(--space-3); color: var(--ink-muted); font: var(--text-body-sm); }
+/* WP57b: today's brief, the same sentences the morning call says. */
+.brief-today-card { margin-top: 0; margin-bottom: var(--space-6); }
+.brief-today-card[hidden] { display: none; }
+.brief-today__meta { margin: 0 0 var(--space-3); color: var(--ink-muted); font: var(--text-body-sm); }
+.brief-today__list { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--space-3); }
+.brief-today__list li { margin: 0; font: var(--text-body); color: var(--ink); overflow-wrap: anywhere; }
+.brief-today__lead { margin: 0 0 var(--space-3); font: var(--text-body); font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.brief-today__lead[hidden], .brief-today__more[hidden] { display: none; }
+.brief-today__more { margin-top: var(--space-3); }
+.brief-today__more summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: var(--ink-muted); font: var(--text-body-sm); }
+.brief-today__more .brief-today__list { margin-top: var(--space-2); }
+.brief-today__next { margin: var(--space-4) 0 0; color: var(--ink-muted); font: var(--text-body-sm); }
+.brief-today__next[hidden] { display: none; }
 .brief-card__foot { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-4); }
 .right .ds { margin-bottom: var(--space-3); }
 .ds-toast-wrap { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 90; width: min(480px, calc(100vw - 32px)); }
@@ -1729,6 +1742,23 @@ body[data-view="customize"] .customview { display: block; }
           </h2>
           <p class="needs-you-line" id="needs-you-empty" hidden>Nothing needs you right now.</p>
           <div class="mwp ds" id="needs-you-list"></div>
+        </section>
+
+        <!-- WP57b: today's brief. Ships hidden; the WP57b script fills
+             it for a signed-in owner from /api/scan's owner_brief: the
+             same sentences the morning call said, in the owner's
+             timezone. An older brief is labelled with its day and the
+             next brief's time; with no brief yet the card stays hidden. -->
+        <section class="mwp-card brief-today-card" id="brief-today-card" aria-labelledby="brief-today-title" hidden>
+          <h2 class="mwp-card__title" id="brief-today-title">Today&rsquo;s brief</h2>
+          <p class="brief-today__meta" id="brief-today-meta"></p>
+          <p class="brief-today__lead" id="brief-today-lead" hidden></p>
+          <ul class="brief-today__list" id="brief-today-list"></ul>
+          <details class="brief-today__more" id="brief-today-more" hidden>
+            <summary id="brief-today-more-label">Show the full brief</summary>
+            <ul class="brief-today__list" id="brief-today-rest"></ul>
+          </details>
+          <p class="brief-today__next" id="brief-today-next" hidden></p>
         </section>
 
         <!-- WP46: the finish-setup checklist. Ships hidden and
@@ -6212,6 +6242,18 @@ Sample Co</div>
   })();
 </script>
 <script>
+  // One /api/scan per page load, shared by the home scripts (WP57b).
+  // Resolves to the payload, or null when it could not load.
+  window.mwpScan = function(){
+    if (!window.mwpScanPromise){
+      window.mwpScanPromise = fetch('/api/scan', { credentials: 'same-origin' }).then(function(r){
+        return r.ok ? r.json() : null;
+      }).catch(function(){ return null; });
+    }
+    return window.mwpScanPromise;
+  };
+</script>
+<script>
   // WP46: the finish-setup checklist at the top of the home view.
   // It appears only for a signed-in owner, and only with steps
   // that are genuinely unfinished, judged from state the web app
@@ -6300,9 +6342,7 @@ Sample Co</div>
             openSettingsPin
           ));
         }
-        return fetch('/api/scan', { credentials: 'same-origin' }).then(function(r){
-          return r.ok ? r.json() : null;
-        }).catch(function(){ return null; }).then(function(scanPayload){
+        return window.mwpScan().then(function(scanPayload){
           var scan = scanPayload && scanPayload.scan ? scanPayload.scan : null;
           // WP53: the last daily run could not read a connected
           // account (expired or revoked access). Only "reconnect"
@@ -6351,6 +6391,68 @@ Sample Co</div>
           rows.forEach(function(r){ list.appendChild(r); });
           card.hidden = false;
         });
+      });
+    }).catch(function(){});
+  })();
+</script>
+<script>
+  // WP57b: today's brief on the home view, for a signed-in owner only.
+  // Text is set with textContent, never as HTML: the sentences carry
+  // names and topics from the owner's own mail. The one thing leads;
+  // three more lines show and the rest fold away. /api/scan is shared
+  // with the finish-setup script (window.mwpScan) so it loads once.
+  (function(){
+    var card = document.getElementById('brief-today-card');
+    if (!card) return;
+    var title = document.getElementById('brief-today-title');
+    var meta = document.getElementById('brief-today-meta');
+    var lead = document.getElementById('brief-today-lead');
+    var list = document.getElementById('brief-today-list');
+    var more = document.getElementById('brief-today-more');
+    var moreLabel = document.getElementById('brief-today-more-label');
+    var rest = document.getElementById('brief-today-rest');
+    var next = document.getElementById('brief-today-next');
+    var SHOWN = 3;
+    function fill(ul, sentences){
+      ul.textContent = '';
+      sentences.forEach(function(sentence){
+        var li = document.createElement('li');
+        li.textContent = sentence;
+        ul.appendChild(li);
+      });
+    }
+    fetch('/api/me', { credentials: 'same-origin' }).then(function(r){
+      return r.ok ? r.json() : null;
+    }).then(function(me){
+      if (!me || !me.email) return;
+      return window.mwpScan().then(function(payload){
+        if (!payload){
+          meta.textContent = 'Couldn\u2019t load today\u2019s brief.';
+          card.hidden = false;
+          return;
+        }
+        var brief = payload.owner_brief;
+        if (!brief || !((brief.sentences && brief.sentences.length) || brief.lead)) return;
+        var sentences = brief.sentences || [];
+        title.textContent = brief.is_today ? 'Today\u2019s brief' : 'Your last brief';
+        meta.textContent = brief.label || '';
+        lead.textContent = brief.lead || '';
+        lead.hidden = !brief.lead;
+        fill(list, sentences.slice(0, SHOWN));
+        if (sentences.length > SHOWN){
+          fill(rest, sentences.slice(SHOWN));
+          moreLabel.textContent = 'Show the full brief (' + (sentences.length - SHOWN) + ' more)';
+          more.hidden = false;
+        } else {
+          more.hidden = true;
+        }
+        if (!brief.is_today && brief.next_brief){
+          next.textContent = 'Your next brief is at ' + brief.next_brief + '.';
+          next.hidden = false;
+        } else {
+          next.hidden = true;
+        }
+        card.hidden = false;
       });
     }).catch(function(){});
   })();
