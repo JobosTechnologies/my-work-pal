@@ -42,7 +42,9 @@ class TestConfigLoading:
         d = get_config_dir()
         assert d.name == "config"
         assert d.parent.name == "shared"
-        assert "chief-of-staff" in str(d)
+        # WP54: the checkout folder's name is not part of the contract (the
+        # repo was renamed from chief-of-staff); config sits under the root.
+        assert d == d.parent.parent / "shared" / "config"
 
     def test_get_project_root(self, sample_company_yaml):
         config = load_config(str(sample_company_yaml))

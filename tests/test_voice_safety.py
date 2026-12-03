@@ -480,7 +480,12 @@ def test_real_number_scrubbed_from_the_working_tree():
     needle = "173231" + "89987"  # split so this test does not flag itself
     offenders = []
     for path in ROOT.rglob("*"):
-        if path.is_dir() or ".venv" in path.parts or ".git" in path.parts:
+        if path.is_dir() or path.is_symlink() or ".venv" in path.parts or ".git" in path.parts:
+            continue
+        # CI points TMPDIR at <checkout>/tmp; other tests' scratch trees
+        # live there and come and go mid-walk. They are not the working
+        # tree this guard protects (WP54).
+        if path.relative_to(ROOT).parts[0] == "tmp":
             continue
         if "__pycache__" in path.parts or path.suffix not in {".py", ".md", ".txt", ".yaml", ".yml"}:
             continue

@@ -236,3 +236,23 @@ def test_event_schema_event_link_optional():
         "end": "2026-08-24T10:00:00+00:00",
     })
     assert event.get("event_link") is None or "event_link" not in event
+
+def test_render_html_pipeline_stale_count_from_the_real_producer():
+    """briefing_sources emits stale_deals as a count; HTML must not crash (WP54).
+
+    The HTML renderer once iterated it as a list, so any business with a
+    stale deal got a TypeError instead of an HTML brief.
+    """
+    from briefing_renderer import render_html
+
+    briefing = _sample_briefing()
+    briefing["sections"]["pipeline"] = {
+        "active_deals": 4,
+        "stale_deals": 2,
+        "oldest_stale_id": "D-7",
+        "oldest_stale_stage": "proposal",
+        "oldest_stale_days": 21,
+    }
+    html = render_html(briefing)
+    assert "Stale deals:</strong> 2" in html
+    assert "D-7" in html and "21 days inactive" in html
