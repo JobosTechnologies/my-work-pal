@@ -65,9 +65,10 @@ def _demo_mailbox_class():
         def __init__(self, config: Any) -> None:
             self.config = config
             self.sent: list[dict[str, Any]] = []
+            self.events: list[dict[str, Any]] = []
 
         def supports(self, action: str) -> bool:
-            return action in {"gmail.send", "mail.send"}
+            return action in {"gmail.send", "mail.send", "calendar.create"}
 
         def acting_identity(self, family: str) -> str | None:
             return None
@@ -76,6 +77,17 @@ def _demo_mailbox_class():
         def mail_send(self, to: str, subject: str, body: str, cc: str | None = None) -> dict[str, Any]:
             self.sent.append({"to": to, "subject": subject})
             return {"message_id": f"demo-{len(self.sent):04d}", "simulated": True}
+
+        @guarded("calendar.create", target_arg="title", audit_provider="demo", audit_tool="demo-mailbox")
+        def calendar_create(self, title: str, start: str, end: str,
+                            attendees: list[str] | None = None,
+                            description: str | None = None,
+                            location: str | None = None,
+                            timezone: str | None = None) -> dict[str, Any]:
+            self.events.append({"title": title, "start": start, "end": end,
+                                "attendees": list(attendees or [])})
+            return {"id": f"demo-event-{len(self.events):04d}", "simulated": True,
+                    "invite_sent_to": list(attendees or [])}
 
     return DemoMailbox
 

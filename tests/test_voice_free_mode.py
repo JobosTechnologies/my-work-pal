@@ -365,6 +365,8 @@ def test_free_agent_exposes_the_bridge_tools(tmp_path, monkeypatch):
         "morning_brief",
         "review_queue",
         "propose_email",
+        "find_contact",
+        "propose_calendar_invite",
         "read_back",
         "execute_action",
         "cancel_action",

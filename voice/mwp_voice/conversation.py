@@ -440,7 +440,13 @@ class ConversationEngine:
         item = self._current()
         if item is None or item.action_id != self._readback_action_id:
             return False
-        if item.to and item.subject and item.to in text and item.subject in text:
+        spoken_in = getattr(item, "readback_spoken_in", None)
+        carried = (
+            spoken_in(text)
+            if spoken_in is not None
+            else bool(item.to and item.subject and item.to in text and item.subject in text)
+        )
+        if carried:
             self._readback_delivered = True
             return True
         return False

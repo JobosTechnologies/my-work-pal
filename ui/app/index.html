@@ -6614,7 +6614,8 @@ Sample Co</div>
       readback_required: 'WorkPal still needs to read this one back before it can go. It stays in your queue.',
       not_requested: 'That one is no longer waiting, so there was nothing to approve.',
       approval_refused: 'The approval did not go through, so nothing was sent.',
-      not_actionable: 'That one is no longer waiting, so there was nothing to settle.'
+      not_actionable: 'That one is no longer waiting, so there was nothing to settle.',
+      not_runnable: 'This one can\u2019t be booked as it is, so nothing was approved. Reject it and ask WorkPal to set it up again.'
     };
     var containers = [];
     var sections = [];
@@ -6684,7 +6685,25 @@ Sample Co</div>
       if (item.risk_level) head.appendChild(make('span', riskClass(item.risk_level), riskLabel(item.risk_level)));
       card.appendChild(head);
       card.appendChild(make('h3', 'mwp-heading', item.summary));
-      if (item.to || item.subject){
+      // WP60: a calendar invite shows when, who and where instead of
+      // an email envelope; one that can never run says so and offers
+      // no approve button.
+      var isCal = item.kind === 'calendar';
+      function guestText(g){ return g.name ? g.name + ' (' + g.address + ')' : g.address; }
+      if (isCal){
+        var calEnv = make('dl', 'mwp-envelope');
+        if (item.when){ calEnv.appendChild(make('dt', null, 'When')); calEnv.appendChild(make('dd', null, item.when)); }
+        if (item.guests && item.guests.length){
+          calEnv.appendChild(make('dt', null, 'Guests'));
+          calEnv.appendChild(make('dd', null, item.guests.map(guestText).join(', ')));
+        }
+        if (item.location){ calEnv.appendChild(make('dt', null, 'Where')); calEnv.appendChild(make('dd', null, item.location)); }
+        else if (item.video){ calEnv.appendChild(make('dt', null, 'Video')); calEnv.appendChild(make('dd', null, item.video)); }
+        if (calEnv.childNodes.length) card.appendChild(calEnv);
+        if (item.description) card.appendChild(make('div', 'mwp-draft', item.description));
+        if (item.problem) card.appendChild(make('p', 'mwp-meta', 'This can\u2019t be booked: ' + item.problem + '. Reject it and ask WorkPal to set it up again.'));
+      }
+      if (!isCal && (item.to || item.subject)){
         var env = make('dl', 'mwp-envelope');
         if (item.to){ env.appendChild(make('dt', null, 'To')); env.appendChild(make('dd', null, item.to)); }
         if (item.subject){ env.appendChild(make('dt', null, 'Subject')); env.appendChild(make('dd', null, item.subject)); }
@@ -6700,7 +6719,7 @@ Sample Co</div>
       rb.appendChild(rbLines);
       var rbFoot = make('div', 'mwp-readback__foot');
       rbFoot.hidden = true;
-      var yesBtn = make('button', 'mwp-btn mwp-btn--primary', 'Yes, send it');
+      var yesBtn = make('button', 'mwp-btn mwp-btn--primary', isCal ? 'Yes, book it' : 'Yes, send it');
       yesBtn.type = 'button';
       var noBtn = make('button', 'mwp-btn mwp-btn--secondary', 'Not yet');
       noBtn.type = 'button';
@@ -6742,8 +6761,9 @@ Sample Co</div>
       card.appendChild(pinBox);
 
       var actions = make('div', 'mwp-panel__foot');
-      var approveBtn = make('button', 'mwp-btn mwp-btn--primary', 'Approve and send');
+      var approveBtn = make('button', 'mwp-btn mwp-btn--primary', isCal ? 'Approve and book' : 'Approve and send');
       approveBtn.type = 'button';
+      if (isCal && item.problem) approveBtn.hidden = true;
       var rejectBtn = make('button', 'mwp-btn mwp-btn--secondary', 'Reject');
       rejectBtn.type = 'button';
       actions.appendChild(approveBtn);
@@ -6763,7 +6783,9 @@ Sample Co</div>
       var note = make('div', 'decision-note');
       note.setAttribute('role', 'status');
       card.appendChild(note);
-      card.appendChild(make('p', 'mwp-meta', 'Nothing sends until you approve. WorkPal reads it back and waits for your yes.'));
+      card.appendChild(make('p', 'mwp-meta', isCal
+        ? 'Nothing is booked or sent until you approve with your PIN.'
+        : 'Nothing sends until you approve. WorkPal reads it back and waits for your yes.'));
 
       var timer = null;
       function setNote(text){
@@ -6772,6 +6794,15 @@ Sample Co</div>
       }
       function readbackLines(){
         var lines = [];
+        if (isCal){
+          if (item.when) lines.push('When: ' + item.when);
+          (item.guests || []).forEach(function(g){ lines.push('Guest: ' + guestText(g)); });
+          if (!(item.guests || []).length) lines.push('No one else is invited.');
+          if (item.location) lines.push('Where: ' + item.location);
+          else if (item.video) lines.push('Video: ' + item.video);
+          if (item.description) lines.push(item.description);
+          return lines;
+        }
         if (item.to) lines.push('To: ' + item.to);
         if (item.subject) lines.push('Subject: ' + item.subject);
         if (item.body){
@@ -6841,7 +6872,7 @@ Sample Co</div>
       }
       approveBtn.addEventListener('click', startReadback);
       noBtn.addEventListener('click', function(){
-        stopReadback('Not sent. It stays in your queue, waiting for your yes.');
+        stopReadback(isCal ? 'Not booked. It stays in your queue, waiting for your yes.' : 'Not sent. It stays in your queue, waiting for your yes.');
       });
       function handleApprove(res){
         yesBtn.disabled = false;
@@ -6852,8 +6883,14 @@ Sample Co</div>
           pinBox.hidden = true;
           if (res.data.state === 'executed'){
             chip.className = 'mwp-status mwp-status--positive';
-            chip.textContent = 'Sent';
-            setNote('Sent. It is on the record in your audit log.');
+            chip.textContent = isCal ? 'Booked' : 'Sent';
+            setNote(isCal
+              ? ((item.guests || []).length ? 'Done. It is on your calendar, and Google sent the invite.' : 'Done. It is on your calendar.')
+              : 'Sent. It is on the record in your audit log.');
+          } else if (isCal && res.data.execution && res.data.execution.message){
+            chip.className = 'mwp-status';
+            chip.textContent = (['call', 'provider'].indexOf(res.data.execution.stage) >= 0) ? 'Check calendar' : 'Not booked';
+            setNote(res.data.execution.message);
           } else {
             chip.className = 'mwp-status';
             chip.textContent = 'Approved';
@@ -6920,7 +6957,7 @@ Sample Co</div>
       });
       pinCancel.addEventListener('click', function(){
         pinInput.value = '';
-        stopReadback('Not sent. It stays in your queue, waiting for your yes.');
+        stopReadback(isCal ? 'Not booked. It stays in your queue, waiting for your yes.' : 'Not sent. It stays in your queue, waiting for your yes.');
       });
       rejectBtn.addEventListener('click', function(){
         rejectBtn.disabled = true;

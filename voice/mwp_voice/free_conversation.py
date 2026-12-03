@@ -65,6 +65,22 @@ from .foundation_bridge import ApprovalRefused, SpokenPreview, VoiceBridge
 from .pin_gate import PinGate, is_critical_risk
 
 
+def _today_line(now: Any = None, tz: Any = None) -> str:
+    """'It is Wednesday, December 3, 2026, 7:31 AM (America/New_York). '"""
+    from datetime import datetime, timezone as _tz
+
+    from . import owner_brief
+
+    zone = tz if tz is not None else owner_brief.owner_timezone({})
+    moment = (now or datetime.now(_tz.utc)).astimezone(zone)
+    clock = owner_brief.spoken_time(moment)
+    name = getattr(zone, "key", None) or str(zone)
+    return (
+        f"It is {moment.strftime('%A')}, {moment.strftime('%B')} {moment.day}, "
+        f"{moment.year}, {clock} ({name}). "
+    )
+
+
 def build_instructions(
     *,
     assistant_name: str,
@@ -72,8 +88,14 @@ def build_instructions(
     owner_name: str,
     caller_verified: bool = True,
     morning_call: bool = False,
+    now: Any = None,
+    tz: Any = None,
 ) -> str:
-    """The free-mode system prompt: conduct, not steps."""
+    """The free-mode system prompt: conduct, not steps.
+
+    WP60: the verified prompt opens with the owner's local date and
+    time, so "tomorrow at 2" resolves to a real day in their timezone.
+    """
     if not caller_verified:
         # Limited mode (WP22): the caller's number did not match the
         # owner's, so this may be anyone. The state layer refuses every
@@ -91,8 +113,9 @@ the owner. When the caller gives you a message, record it with the \
 leave_message tool, confirm briefly that it is noted, and end the call \
 warmly. If the caller will not leave a message, thank them and end the \
 call. Keep everything short and courteous."""
+    today = _today_line(now, tz)
     return f"""You are {assistant_name}, the voice assistant for {business_name}, \
-speaking on a phone call. Talk like a person: listen first, understand what \
+speaking on a phone call. {today}Talk like a person: listen first, understand what \
 the caller means, and answer naturally and briefly, the way a good chief of \
 staff would. There is no script and no fixed order. If the caller changes \
 the subject, follow them. If you do not know something, say so plainly. \
@@ -108,14 +131,23 @@ figures, no names, no queue items.
 - Keep answers short enough for a phone call: one idea at a time, plain \
 words, no lists read out loud unless the caller asks.
 - You can read the morning brief and the review queue, propose an email, \
-and run an approved action. Proposing never sends anything; a proposed \
-email simply waits in the queue.
+propose a calendar invite, and run an approved action. Proposing never \
+sends or books anything; a proposed item simply waits in the queue.
+- To set up a meeting with someone, first look them up with the \
+find_contact tool, by the name the owner said. Never make up or guess an \
+email address. If it finds one person, use that address. If it finds \
+more than one, ask the owner which one they mean. If it finds no one, \
+say you don't have their email, and offer to put the meeting on the \
+owner's calendar with no invite, or to let the owner add the guest in \
+the app. Meetings are 30 minutes unless the owner says otherwise. Pass \
+times as the owner's local time. Then read the invite back exactly as \
+the tool gives it, including the spelled-out address.
 - Before anything is sent, read it back in full: who it goes to, the \
 subject, and what it says. Then ask plainly whether to send it. Only a \
 clear yes counts. If the answer is vague, unclear, or about something \
 else, it is not a yes: ask again, simply. If they say no, leave the item \
 waiting and move on.
-- Some items are critical (sending an email is one). For those, a clear \
+- Some items are critical (sending an email or a calendar invite). For those, a clear \
 yes may not be the last step: if the owner has set a call PIN, ask them \
 to type it on the phone keypad after the yes, and wait for it. A spoken \
 PIN never counts — never ask them to say it, and if they do, ask them \
@@ -249,9 +281,9 @@ class FreeCallState:
         if self.pending_readback_id is None:
             return False
         preview = self._preview(self.pending_readback_id)
-        if preview is None or not preview.to or not preview.subject:
+        if preview is None:
             return False
-        if preview.to in text and preview.subject in text:
+        if preview.readback_spoken_in(text):
             self._readback_delivered = True
             return True
         return False
@@ -456,6 +488,78 @@ class FreeCallState:
             f"Proposed, not sent. Action id {action_id} is waiting in the "
             f"review queue. Read this back to the owner and ask for a clear "
             f"yes before anything is sent:\n{readback}"
+        )
+
+    def find_contact(self, name: str) -> str:
+        """WP60: look a guest up among the people the owner has mailed."""
+        if (refusal := self._refused()) is not None:
+            return refusal
+        finder = getattr(self._bridge, "find_guests", None)
+        matches = finder(name) if finder is not None else []
+        if not matches:
+            return (
+                f"No one called {name} turned up in the owner's email, so "
+                "there is no address to invite. Do not guess one. Offer to "
+                "put the meeting on the owner's calendar with no invite, or "
+                "to let them add the guest in the app."
+            )
+        if len(matches) == 1:
+            m = matches[0]
+            label = f"{m.name} <{m.address}>" if m.name else m.address
+            return (
+                f"One match: {label}. Use exactly this as the guest. The "
+                "invite read-back will spell the address out for the owner "
+                "to check."
+            )
+        options = "; ".join(
+            f"{m.name or 'no name'} at {m.address.split('@', 1)[1]}" for m in matches
+        )
+        return (
+            f"More than one person matches {name}: {options}. Ask the owner "
+            "which one they mean, by name and company. Do not pick one "
+            "yourself."
+        )
+
+    def propose_calendar_invite(
+        self,
+        title: str,
+        start: str,
+        minutes: int = 30,
+        guests: str = "",
+        location: str = "",
+        description: str = "",
+    ) -> str:
+        """WP60: queue a calendar invite and return its exact read-back."""
+        from email.utils import getaddresses
+
+        from .calendar_invite import InviteRefused
+
+        if (refusal := self._refused()) is not None:
+            return refusal
+        parsed = [
+            {"name": display, "address": address}
+            for display, address in getaddresses([guests or ""])
+            if address
+        ]
+        try:
+            action = self._bridge.propose_calendar_invite(
+                title=title,
+                start=start,
+                minutes=minutes,
+                guests=parsed,
+                location=location,
+                description=description,
+            )
+        except InviteRefused as exc:
+            return f"Nothing was queued. Tell the owner: {exc}"
+        action_id = str(action["id"])
+        self._register_readback(action_id)
+        preview = self._preview(action_id)
+        readback = preview.readback() if preview is not None else ""
+        return (
+            f"Proposed, not booked. Action id {action_id} is waiting in the "
+            f"review queue. Read this back to the owner, word for word, and "
+            f"ask for a clear yes before anything is booked or sent:" + "\n" + readback
         )
 
     def read_back(self, action_id: str) -> str:

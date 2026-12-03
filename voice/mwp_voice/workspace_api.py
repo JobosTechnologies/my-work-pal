@@ -504,6 +504,10 @@ class WorkspaceApiService:
                 "subject": item.subject,
                 "body": item.body,
                 "state": "requested",
+                # WP60: "email" or "calendar"; a calendar item also
+                # carries when / guests / location / video / problem.
+                "kind": getattr(item, "kind", "email") or "email",
+                **(getattr(item, "calendar", None) or {}),
             }
             for item in self._bridge.queue_items()
         ]
@@ -930,6 +934,16 @@ class WorkspaceApiService:
                 "error": "readback_required",
                 "id": action_id,
                 "state": state,
+            }
+        problem_of = getattr(self._bridge, "action_problem", None)
+        problem = problem_of(action_id) if problem_of is not None else None
+        if problem:
+            # WP60: never approve what can never run (nothing claimed).
+            return 409, {
+                "error": "not_runnable",
+                "id": action_id,
+                "state": state,
+                "detail": problem,
             }
         critical = is_critical_risk(self._bridge.risk_level(action_id))
         if critical:

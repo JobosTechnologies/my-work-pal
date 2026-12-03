@@ -297,6 +297,18 @@ def _graph_datetime(value: str, default_time: str = "10:00:00") -> str:
         v = f"{v}T{default_time}"
     if v.endswith("Z"):
         v = v[:-1]
+    # WP60: an offset-aware time (the voice bridge sends the owner's
+    # local time with its offset) is converted to UTC, because the
+    # caller pairs this value with timeZone "UTC". Stripping the offset
+    # instead would shift a 2 PM New York meeting to 2 PM UTC.
+    try:
+        from datetime import datetime as _dt, timezone as _tz
+
+        parsed = _dt.fromisoformat(v)
+    except ValueError:
+        return v
+    if parsed.tzinfo is not None:
+        return parsed.astimezone(_tz.utc).replace(tzinfo=None).isoformat()
     return v
 
 
@@ -1237,7 +1249,11 @@ class M365GraphClient(WorkspaceClient):
     @guarded("calendar.create", target_arg="title", audit_provider="m365", audit_tool="graph_api")
     def calendar_create(self, title: str, start: str, end: str,
                         attendees: list[str] | None = None,
-                        description: str | None = None) -> dict[str, Any]:
+                        description: str | None = None,
+                        location: str | None = None,
+                        timezone: str | None = None) -> dict[str, Any]:
+        # Graph sends the invitations to attendees itself; ``timezone``
+        # is accepted for the shared signature, times go over as UTC.
         payload: dict[str, Any] = {
             "subject": title,
             "start": {"dateTime": _graph_datetime(start, "10:00:00"), "timeZone": "UTC"},
@@ -1249,6 +1265,8 @@ class M365GraphClient(WorkspaceClient):
             ]
         if description:
             payload["body"] = {"contentType": "Text", "content": description}
+        if location:
+            payload["location"] = {"displayName": location}
         return self._request("POST", f"{self._user_base()}/events", json_body=payload)
 
     @guarded("calendar.update", target_arg="event_id", audit_provider="m365", audit_tool="graph_api")
