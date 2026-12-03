@@ -30,7 +30,7 @@ handful of routes before the file server sees them:
     POST /api/billing/portal                         Stripe billing portal (WP32)
     POST /api/billing/webhook                        Stripe webhooks (WP32)
     POST /api/admin/import-google-token              token relay (WP44)
-    POST /auth/logout                                clear the cookie
+    POST /auth/logout                                end sessions everywhere (WP52)
 
 WP41 adds the onboarding gate on top: a sign-in callback sends a
 wizard-incomplete owner to the setup wizard (/#/welcome/1) instead
@@ -595,6 +595,9 @@ class Handler(SimpleHTTPRequestHandler):
         self._send_json(status, result)
 
     def _logout(self) -> None:
+        # WP52: end the session on the server too — every cookie this
+        # owner holds, on every device — not just this browser's copy.
+        self._auth.sign_out(self._session_cookie_value())
         body = b'{"ok": true}'
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -770,9 +773,34 @@ class Handler(SimpleHTTPRequestHandler):
             self.directory = str(LANDING_ROOT)
         return super().send_head()
 
-    def log_message(self, fmt, *args):  # keep logs to real errors
-        if args and str(args[1]) not in ('"200"', '"304"'):
-            super().log_message(fmt, *args)
+    def log_request(self, code="-", size="-"):
+        # Keep the access log to real errors (4xx/5xx). The old filter
+        # compared against '"200"' and never matched, so every request
+        # — OAuth callbacks with their code and state included — was
+        # logged (WP52).
+        try:
+            status = int(getattr(code, "value", code))
+        except (TypeError, ValueError):
+            status = 0
+        if status and status < 400:
+            return
+        super().log_request(code, size)
+
+    def log_message(self, fmt, *args):
+        # WP52: no query string ever reaches the log. Callback URLs
+        # carry OAuth codes and states, and other routes may carry
+        # anything; the path alone is enough to debug with.
+        super().log_message(fmt, *(_redact_query(a) for a in args))
+
+
+_QUERY = re.compile(r"\?\S*")
+
+
+def _redact_query(value):
+    """A log argument with every query string replaced (WP52)."""
+    if isinstance(value, str):
+        return _QUERY.sub("?[redacted]", value)
+    return value
 
 
 def make_server(port: int, auth_service: AuthService | None = None) -> ThreadingHTTPServer:
