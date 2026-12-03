@@ -820,6 +820,38 @@ class WorkspaceApiService:
                 return 409, {"error": "pin_locked", "scope": "account"}
             if not check.verified:
                 return 409, {"error": "current_pin_incorrect"}
+        return self._write_pin_hash(pin_hash)
+
+    def reset_pin(self, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """Set a new PIN hash after a re-sign-in reset (WP56).
+
+        The web tier only calls this after the owner signed in again
+        with their own Google or Microsoft account and spent a
+        single-use reset grant; this API trusts that, as it trusts the
+        web tier's session for every other route (shared bearer
+        token). No current PIN is asked — the owner forgot it — and
+        the PIN lockouts are cleared, since the fresh sign-in is the
+        proof they guard. The reset is on the audit record.
+        """
+        with self._mutation_lock:
+            pin_hash = body.get("pin_hash")
+            if not is_pin_hash(pin_hash):
+                return 400, {"error": "invalid_pin_hash"}
+            if resolve_effective_pin_hash(self._env, {}) is not None:
+                # An operator override (MWP_OWNER_PIN_HASH) outranks
+                # the workspace hash: a reset here would never be the
+                # PIN judged. Refuse before writing anything, so a PIN
+                # the owner was told failed can't quietly go live when
+                # the override is later removed.
+                logger.warning("workspace api: PIN reset refused: environment override set")
+                return 409, {"error": "pin_overridden"}
+            status, payload = self._write_pin_hash(pin_hash)
+            if status != 200:
+                return status, payload
+            self._bridge.make_pin_gate(self._pin_hash).reset_after_reauth()
+            return status, payload
+
+    def _write_pin_hash(self, pin_hash: str) -> tuple[int, dict[str, Any]]:
         path = self._bridge.root / "company.yaml"
         try:
             text = path.read_text(encoding="utf-8")
@@ -1072,6 +1104,11 @@ def make_handler(service: WorkspaceApiService, token: str) -> type[BaseHTTPReque
                         status, payload = 400, {"error": "bad_json"}
                     else:
                         status, payload = service.update_settings(body)
+                elif method == "POST" and path == "/internal/pin/reset":
+                    if body is None:
+                        status, payload = 400, {"error": "bad_json"}
+                    else:
+                        status, payload = service.reset_pin(body)
                 elif method == "POST" and path == "/internal/pin":
                     if body is None:
                         status, payload = 400, {"error": "bad_json"}
