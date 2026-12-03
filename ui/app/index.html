@@ -6689,19 +6689,44 @@ Sample Co</div>
       // an email envelope; one that can never run says so and offers
       // no approve button.
       var isCal = item.kind === 'calendar';
-      function guestText(g){ return g.name ? g.name + ' (' + g.address + ')' : g.address; }
+      function guestText(g){ return g.name ? g.name + ' \u00b7 ' + g.address : g.address; }
+      function guestRow(g){
+        var dd = make('dd');
+        if (g.name){
+          dd.appendChild(document.createTextNode(g.name + ' \u00b7 '));
+          dd.appendChild(make('span', 'mwp-meta', g.address));
+        } else {
+          dd.textContent = g.address;
+        }
+        return dd;
+      }
+      var calProblem = isCal && item.problem ? String(item.problem).replace(/[.\s]+$/, '') : '';
       if (isCal){
+        if (calProblem){
+          card.appendChild(make('div', 'mwp-notice mwp-notice--critical',
+            'This can\u2019t be booked: ' + calProblem + '. Reject it and ask WorkPal to set it up again.'));
+          chip.className = 'mwp-status mwp-status--critical';
+          chip.textContent = 'Can\u2019t book';
+        }
         var calEnv = make('dl', 'mwp-envelope');
         if (item.when){ calEnv.appendChild(make('dt', null, 'When')); calEnv.appendChild(make('dd', null, item.when)); }
-        if (item.guests && item.guests.length){
+        var guests = item.guests || [];
+        if (guests.length){
           calEnv.appendChild(make('dt', null, 'Guests'));
-          calEnv.appendChild(make('dd', null, item.guests.map(guestText).join(', ')));
+          guests.slice(0, 3).forEach(function(g){ calEnv.appendChild(guestRow(g)); });
+          if (guests.length > 3){
+            var moreDd = make('dd');
+            var more = make('details');
+            more.appendChild(make('summary', null, 'and ' + (guests.length - 3) + ' more'));
+            guests.slice(3).forEach(function(g){ more.appendChild(make('div', null, guestText(g))); });
+            moreDd.appendChild(more);
+            calEnv.appendChild(moreDd);
+          }
         }
         if (item.location){ calEnv.appendChild(make('dt', null, 'Where')); calEnv.appendChild(make('dd', null, item.location)); }
-        else if (item.video){ calEnv.appendChild(make('dt', null, 'Video')); calEnv.appendChild(make('dd', null, item.video)); }
+        if (item.video){ calEnv.appendChild(make('dt', null, 'Video')); calEnv.appendChild(make('dd', null, item.video)); }
+        if (item.description){ calEnv.appendChild(make('dt', null, 'Note on the invite')); calEnv.appendChild(make('dd', null, item.description)); }
         if (calEnv.childNodes.length) card.appendChild(calEnv);
-        if (item.description) card.appendChild(make('div', 'mwp-draft', item.description));
-        if (item.problem) card.appendChild(make('p', 'mwp-meta', 'This can\u2019t be booked: ' + item.problem + '. Reject it and ask WorkPal to set it up again.'));
       }
       if (!isCal && (item.to || item.subject)){
         var env = make('dl', 'mwp-envelope');
@@ -6763,8 +6788,8 @@ Sample Co</div>
       var actions = make('div', 'mwp-panel__foot');
       var approveBtn = make('button', 'mwp-btn mwp-btn--primary', isCal ? 'Approve and book' : 'Approve and send');
       approveBtn.type = 'button';
-      if (isCal && item.problem) approveBtn.hidden = true;
-      var rejectBtn = make('button', 'mwp-btn mwp-btn--secondary', 'Reject');
+      if (calProblem) approveBtn.hidden = true;
+      var rejectBtn = make('button', calProblem ? 'mwp-btn mwp-btn--primary' : 'mwp-btn mwp-btn--secondary', 'Reject');
       rejectBtn.type = 'button';
       actions.appendChild(approveBtn);
       actions.appendChild(rejectBtn);
@@ -6783,7 +6808,9 @@ Sample Co</div>
       var note = make('div', 'decision-note');
       note.setAttribute('role', 'status');
       card.appendChild(note);
-      card.appendChild(make('p', 'mwp-meta', isCal
+      card.appendChild(make('p', 'mwp-meta', calProblem
+        ? 'This can\u2019t be booked, so nothing will happen. Reject it to clear it.'
+        : isCal
         ? 'Nothing is booked or sent until you approve with your PIN.'
         : 'Nothing sends until you approve. WorkPal reads it back and waits for your yes.'));
 
@@ -6799,8 +6826,8 @@ Sample Co</div>
           (item.guests || []).forEach(function(g){ lines.push('Guest: ' + guestText(g)); });
           if (!(item.guests || []).length) lines.push('No one else is invited.');
           if (item.location) lines.push('Where: ' + item.location);
-          else if (item.video) lines.push('Video: ' + item.video);
-          if (item.description) lines.push(item.description);
+          if (item.video) lines.push('Video: ' + item.video);
+          if (item.description) lines.push('Note on the invite: ' + item.description);
           return lines;
         }
         if (item.to) lines.push('To: ' + item.to);
@@ -6888,9 +6915,10 @@ Sample Co</div>
               ? ((item.guests || []).length ? 'Done. It is on your calendar, and Google sent the invite.' : 'Done. It is on your calendar.')
               : 'Sent. It is on the record in your audit log.');
           } else if (isCal && res.data.execution && res.data.execution.message){
-            chip.className = 'mwp-status';
-            chip.textContent = (['call', 'provider'].indexOf(res.data.execution.stage) >= 0) ? 'Check calendar' : 'Not booked';
-            setNote(res.data.execution.message);
+            var reached = ['call', 'provider'].indexOf(res.data.execution.stage) >= 0;
+            chip.className = reached ? 'mwp-status mwp-status--attention' : 'mwp-status mwp-status--critical';
+            chip.textContent = reached ? 'Check calendar' : 'Not booked';
+            setNote(chip.textContent + '. ' + res.data.execution.message);
           } else {
             chip.className = 'mwp-status';
             chip.textContent = 'Approved';
@@ -6968,6 +6996,8 @@ Sample Co</div>
             chip.textContent = 'Rejected';
             actions.style.display = 'none';
             setNote('Rejected. It is settled in your queue and will not send.');
+            note.tabIndex = -1;
+            note.focus();
             setTimeout(refresh, 1600);
           } else if (res.status === 409){
             setNote(REASONS[res.data.error] || 'That one is no longer waiting.');
