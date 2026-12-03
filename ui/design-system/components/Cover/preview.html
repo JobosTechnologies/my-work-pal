@@ -1,0 +1,36 @@
+<!-- @dsCard height=320 -->
+<div class="cv">
+  <style>
+    .cv { position: relative; width: 960px; height: 320px; overflow: hidden; background: var(--surface-100); }
+    .cv svg { position: absolute; inset: 0; }
+    .b-amber { fill: var(--amber-500); }
+    .b-teal { fill: var(--teal-700); }
+    .b-tint { fill: var(--amber-border); }
+    .b-live { fill: var(--live); }
+    .s-wave { fill: none; stroke: var(--on-teal); stroke-width: 8px; stroke-linecap: round; }
+    .r-lg { rx: var(--radius-lg); }
+    .r-xl { rx: var(--radius-xl); }
+    .cv-text { position: absolute; left: 48px; bottom: 32px; max-width: 440px; }
+    .cv-name { margin: 0; font-family: var(--font-display); font-weight: 700; font-size: 104px; line-height: 0.95; letter-spacing: -0.02em; color: var(--ink); }
+    .cv-tag { margin: 16px 0 0; font: 400 14px/20px var(--font-sans); color: var(--ink-muted); }
+  </style>
+  <svg viewBox="0 0 960 320" width="960" height="320" aria-hidden="true">
+    <!--
+      blocks: teal-700 212x300 slab, amber-500 192x192 (space-12 x4), amber-border 240x96 (space-12 x5 by x2), live disc r16
+      arrangement: one tall teal slab bleeding off the top and right edges, amber square bleeding off the top, tint bar low left, all right of x=480
+      pattern: literal motif, three quarter-arcs of a call signal from the live disc, because WorkPal answers a real phone line
+      scales: arc pitch space-8 (32px), stroke space-2 (8px); corners radius-lg 16 and radius-xl 20
+    -->
+    <rect class="b-tint r-xl" x="496" y="208" width="240" height="96"/>
+    <rect class="b-amber r-lg" x="560" y="-16" width="192" height="192"/>
+    <rect class="b-teal r-xl" x="768" y="-20" width="212" height="300"/>
+    <circle class="b-live" cx="808" cy="224" r="16"/>
+    <path class="s-wave" d="M856 224 A48 48 0 0 0 808 176"/>
+    <path class="s-wave" d="M888 224 A80 80 0 0 0 808 144"/>
+    <path class="s-wave" d="M920 224 A112 112 0 0 0 808 112"/>
+  </svg>
+  <div class="cv-text">
+    <h1 class="cv-name">My Work<br>Pal</h1>
+    <p class="cv-tag">The work assistant that answers your phone and waits for your yes.</p>
+  </div>
+</div>

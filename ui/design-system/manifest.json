@@ -1,0 +1,79 @@
+{
+  "manifestVersion": 3,
+  "name": "My Work Pal",
+  "namespace": "MyWorkPal",
+  "files": [
+    "components/AgendaList/README.md",
+    "components/ApprovalCard/README.md",
+    "components/Badge/README.md",
+    "components/Button/README.md",
+    "components/CallCard/README.md",
+    "components/Composer/README.md",
+    "components/JobCard/README.md",
+    "components/NavItem/README.md",
+    "components/QuickAction/README.md",
+    "components/StatusBar/README.md",
+    "components/ThemePicker/README.md",
+    "components/bundle.css",
+    "tokens.css"
+  ],
+  "libraries": [],
+  "components": [
+    {
+      "name": "AgendaList",
+      "group": "Cards",
+      "summary": "The agenda list shows the owner's next meetings, each with the one thing still open."
+    },
+    {
+      "name": "ApprovalCard",
+      "group": "Cards",
+      "summary": "The approval card holds one message WorkPal has drafted and will not send until the owner approves it."
+    },
+    {
+      "name": "Badge",
+      "group": "Status",
+      "summary": "Badges label state: demo data, items waiting, and whether the phone line is live."
+    },
+    {
+      "name": "Button",
+      "group": "Actions",
+      "summary": "Buttons start an action: send, hold, call, add."
+    },
+    {
+      "name": "CallCard",
+      "group": "Cards",
+      "summary": "The call card gives the owner WorkPal's phone number and one button to dial it."
+    },
+    {
+      "name": "Composer",
+      "group": "Input",
+      "summary": "The composer is where the owner types or speaks a request to WorkPal."
+    },
+    {
+      "name": "JobCard",
+      "group": "Cards",
+      "summary": "A job card suggests a recurring task WorkPal can take over, with one button to add it."
+    },
+    {
+      "name": "NavItem",
+      "group": "Navigation",
+      "summary": "Nav items move the owner between the app's main areas from the sidebar."
+    },
+    {
+      "name": "QuickAction",
+      "group": "Actions",
+      "summary": "Quick actions are one-tap starts for the jobs an owner asks for most."
+    },
+    {
+      "name": "StatusBar",
+      "group": "Status",
+      "summary": "The status bar tells the owner, in one line, how WorkPal is set to reach them."
+    },
+    {
+      "name": "ThemePicker",
+      "group": "Settings",
+      "summary": "The theme picker lets each user choose how My Work Pal looks, under Settings > Appearance."
+    }
+  ],
+  "assetGroups": []
+}

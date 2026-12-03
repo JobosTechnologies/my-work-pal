@@ -1,0 +1,52 @@
+<!-- @dsCard group="Settings" height=300 subtitle="Settings > Appearance. Pick one to switch this preview." -->
+<div class="mwp mwp-canvas">
+  <fieldset class="mwp-theme-picker" id="picker">
+    <legend>Theme</legend>
+    <label class="mwp-theme-option">
+      <input type="radio" name="theme" value="system">
+      <span class="mwp-theme-swatch mwp-theme-swatch--split">
+        <span data-theme="dark"><span class="mwp-theme-swatch__bar"></span><span class="mwp-theme-swatch__bar mwp-theme-swatch__bar--muted"></span><span class="mwp-theme-swatch__row"><span class="mwp-theme-swatch__chip mwp-theme-swatch__chip--amber"></span></span></span>
+        <span data-theme="light"><span class="mwp-theme-swatch__bar"></span><span class="mwp-theme-swatch__bar mwp-theme-swatch__bar--muted"></span><span class="mwp-theme-swatch__row"><span class="mwp-theme-swatch__chip mwp-theme-swatch__chip--teal"></span></span></span>
+      </span>
+      <span class="mwp-theme-option__name"><span class="mwp-theme-option__check"></span>Match my device</span>
+    </label>
+    <label class="mwp-theme-option">
+      <input type="radio" name="theme" value="dark" checked>
+      <span class="mwp-theme-swatch" data-theme="dark"><span class="mwp-theme-swatch__bar"></span><span class="mwp-theme-swatch__bar mwp-theme-swatch__bar--muted"></span><span class="mwp-theme-swatch__row"><span class="mwp-theme-swatch__chip mwp-theme-swatch__chip--amber"></span><span class="mwp-theme-swatch__chip mwp-theme-swatch__chip--teal"></span><span class="mwp-theme-swatch__chip mwp-theme-swatch__chip--card"></span></span></span>
+      <span class="mwp-theme-option__name"><span class="mwp-theme-option__check"></span>Dark</span>
+    </label>
+    <label class="mwp-theme-option">
+      <input type="radio" name="theme" value="light">
+      <span class="mwp-theme-swatch" data-theme="light"><span class="mwp-theme-swatch__bar"></span><span class="mwp-theme-swatch__bar mwp-theme-swatch__bar--muted"></span><span class="mwp-theme-swatch__row"><span class="mwp-theme-swatch__chip mwp-theme-swatch__chip--amber"></span><span class="mwp-theme-swatch__chip mwp-theme-swatch__chip--teal"></span><span class="mwp-theme-swatch__chip mwp-theme-swatch__chip--card"></span></span></span>
+      <span class="mwp-theme-option__name"><span class="mwp-theme-option__check"></span>Light</span>
+    </label>
+    <label class="mwp-theme-option">
+      <input type="radio" name="theme" value="midnight">
+      <span class="mwp-theme-swatch" data-theme="midnight"><span class="mwp-theme-swatch__bar"></span><span class="mwp-theme-swatch__bar mwp-theme-swatch__bar--muted"></span><span class="mwp-theme-swatch__row"><span class="mwp-theme-swatch__chip mwp-theme-swatch__chip--amber"></span><span class="mwp-theme-swatch__chip mwp-theme-swatch__chip--teal"></span><span class="mwp-theme-swatch__chip mwp-theme-swatch__chip--card"></span></span></span>
+      <span class="mwp-theme-option__name"><span class="mwp-theme-option__check"></span>Midnight</span>
+    </label>
+    <label class="mwp-theme-option">
+      <input type="radio" name="theme" value="sand">
+      <span class="mwp-theme-swatch" data-theme="sand"><span class="mwp-theme-swatch__bar"></span><span class="mwp-theme-swatch__bar mwp-theme-swatch__bar--muted"></span><span class="mwp-theme-swatch__row"><span class="mwp-theme-swatch__chip mwp-theme-swatch__chip--amber"></span><span class="mwp-theme-swatch__chip mwp-theme-swatch__chip--teal"></span><span class="mwp-theme-swatch__chip mwp-theme-swatch__chip--card"></span></span></span>
+      <span class="mwp-theme-option__name"><span class="mwp-theme-option__check"></span>Sand</span>
+    </label>
+    <label class="mwp-theme-option">
+      <input type="radio" name="theme" value="contrast">
+      <span class="mwp-theme-swatch" data-theme="contrast"><span class="mwp-theme-swatch__bar"></span><span class="mwp-theme-swatch__bar mwp-theme-swatch__bar--muted"></span><span class="mwp-theme-swatch__row"><span class="mwp-theme-swatch__chip mwp-theme-swatch__chip--amber"></span><span class="mwp-theme-swatch__chip mwp-theme-swatch__chip--teal"></span><span class="mwp-theme-swatch__chip mwp-theme-swatch__chip--card"></span></span></span>
+      <span class="mwp-theme-option__name"><span class="mwp-theme-option__check"></span>High contrast</span>
+    </label>
+  </fieldset>
+</div>
+<script>
+  (function () {
+    var root = document.documentElement;
+    var dark = window.matchMedia('(prefers-color-scheme: dark)');
+    var current = root.getAttribute('data-theme') || 'dark';
+    var match = document.querySelector('#picker input[value="' + current + '"]');
+    if (match) match.checked = true;
+    document.getElementById('picker').addEventListener('change', function (e) {
+      var v = e.target.value;
+      root.setAttribute('data-theme', v === 'system' ? (dark.matches ? 'dark' : 'light') : v);
+    });
+  })();
+</script>

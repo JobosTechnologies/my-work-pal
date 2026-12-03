@@ -1,0 +1,248 @@
+/* My Work Pal — generated from tokens.json */
+:root, [data-theme="dark"] {
+  --surface-000: #0b100e; /* App frame and sidebar. The darkest ground, behind surface-100. */
+  --surface-100: #0f1512; /* Main canvas behind the greeting, composer and cards. */
+  --surface-200: #151d19; /* Cards, composer, chips and secondary buttons. */
+  --surface-300: #1b2520; /* Inset areas inside a card (the draft box) and hover fills. */
+  --surface-selected: #2a2414; /* The active sidebar item. Warm, so it reads as part of the amber family. */
+  --border: #26302b; /* 1px card borders and row dividers. The system uses borders, not shadows, to separate surfaces. */
+  --border-strong: #36423b; /* Borders on interactive surfaces: composer, chips, secondary buttons. */
+  --ink: #f3efe6; /* Primary text and headlines on any surface token. */
+  --ink-muted: #a7b0aa; /* Body copy under titles, sidebar labels, icons. */
+  --ink-subtle: #808b85; /* Metadata: durations, job cadence, placeholders. Passes 4.5:1 on surface-100 and surface-200. */
+  --amber-500: #f0b43c; /* Brand fill. Primary buttons, the send button, count badges. One amber action per view. */
+  --amber-600: #e0a024; /* Hover and pressed state of amber-500 fills. */
+  --on-amber: #1a1406; /* Text and icons on amber-500 and amber-600. */
+  --amber-text: #f2b33d; /* Amber as text: the italic brand word in headlines, DRAFT labels, chip icons. Darker in light theme for 5.5:1. */
+  --amber-surface: #2a2210; /* Fill behind amber-text badges such as Sample data. */
+  --amber-border: #5a4718; /* Border of the approval card and amber badges. Marks anything waiting on the owner. */
+  --teal-700: #0f5a49; /* The phone line. Fill of the Talk to WorkPal card. Use only for voice and calling surfaces. */
+  --teal-border: #1d7a63; /* Border on teal-700 cards and the Call chip. */
+  --teal-surface: #10241e; /* Tinted fill of the Call WorkPal chip. */
+  --on-teal: #f3efe6; /* Text on teal-700, including the phone number. */
+  --on-teal-muted: #b9dccf; /* Secondary text and eyebrows on teal-700. Passes 5:1. */
+  --green-text: #4cc796; /* Eyebrows (FRIDAY, NOVEMBER 27), live labels, call icons on neutral surfaces. */
+  --live: #34d399; /* The live dot. Means the phone line is answering right now. Never decorative. */
+  --live-halo: rgba(52, 211, 153, 0.18); /* Ring around the live dot. */
+  --danger: #f87171; /* Errors and failed sends only. */
+  --focus-ring: #f0b43c; /* 2px keyboard focus outline. 3:1 or better against every surface. */
+  --shadow-focus: 0 0 0 3px rgba(240, 180, 60, 0.28); /* Composer focus-within glow, paired with an amber-border border. */
+  --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.45); /* Menus, popovers and toasts only. */
+}
+[data-theme="light"] {
+  --surface-000: #efece4;
+  --surface-100: #f7f5ef;
+  --surface-200: #ffffff;
+  --surface-300: #f1eee6;
+  --surface-selected: #f6ecd3;
+  --border: #e2ddd0;
+  --border-strong: #cfc8b8;
+  --ink: #15201b;
+  --ink-muted: #4b5650;
+  --ink-subtle: #5f6a64;
+  --amber-500: #f0b43c;
+  --amber-600: #dd9f22;
+  --on-amber: #1a1406;
+  --amber-text: #8a5a00;
+  --amber-surface: #fbf0d6;
+  --amber-border: #e8cf8f;
+  --teal-700: #0f6b55;
+  --teal-border: #0b5848;
+  --teal-surface: #e3f1ec;
+  --on-teal: #ffffff;
+  --on-teal-muted: #d4ece3;
+  --green-text: #0f7a5c;
+  --live: #12a171;
+  --live-halo: rgba(18, 161, 113, 0.16);
+  --danger: #b42318;
+  --focus-ring: #8a5a00;
+  --shadow-focus: 0 0 0 3px rgba(138, 90, 0, 0.22);
+  --shadow-pop: 0 12px 32px rgba(21, 32, 27, 0.12);
+}
+[data-theme="midnight"] {
+  --surface-000: #0a0e17;
+  --surface-100: #0d1220;
+  --surface-200: #131a2b;
+  --surface-300: #1a2336;
+  --surface-selected: #2a2516;
+  --border: #232c40;
+  --border-strong: #33405a;
+  --ink: #eef1f7;
+  --ink-muted: #a6afc2;
+  --ink-subtle: #8590a6;
+  --amber-500: #f0b43c;
+  --amber-600: #e0a024;
+  --on-amber: #1a1406;
+  --amber-text: #f2b33d;
+  --amber-surface: #2a2312;
+  --amber-border: #5a4718;
+  --teal-700: #0f5560;
+  --teal-border: #1f7684;
+  --teal-surface: #0f2029;
+  --on-teal: #eef1f7;
+  --on-teal-muted: #b7d9df;
+  --green-text: #4cc796;
+  --live: #34d399;
+  --live-halo: rgba(52, 211, 153, 0.18);
+  --danger: #f87171;
+  --focus-ring: #f0b43c;
+  --shadow-focus: 0 0 0 3px rgba(240, 180, 60, 0.28);
+  --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.55);
+}
+[data-theme="sand"] {
+  --surface-000: #ebe3d3;
+  --surface-100: #f6f0e4;
+  --surface-200: #fffaf1;
+  --surface-300: #efe6d6;
+  --surface-selected: #f3e2b8;
+  --border: #ddd1bb;
+  --border-strong: #c9b99c;
+  --ink: #231a10;
+  --ink-muted: #574a3a;
+  --ink-subtle: #6b5d4b;
+  --amber-500: #f0b43c;
+  --amber-600: #dd9f22;
+  --on-amber: #1a1406;
+  --amber-text: #84530a;
+  --amber-surface: #f8e7bf;
+  --amber-border: #e0c27a;
+  --teal-700: #0f6b55;
+  --teal-border: #0b5848;
+  --teal-surface: #dcefe7;
+  --on-teal: #ffffff;
+  --on-teal-muted: #d4ece3;
+  --green-text: #0f7a5c;
+  --live: #12a171;
+  --live-halo: rgba(18, 161, 113, 0.16);
+  --danger: #b42318;
+  --focus-ring: #84530a;
+  --shadow-focus: 0 0 0 3px rgba(132, 83, 10, 0.22);
+  --shadow-pop: 0 12px 32px rgba(35, 26, 16, 0.14);
+}
+[data-theme="contrast"] {
+  --surface-000: #000000;
+  --surface-100: #000000;
+  --surface-200: #0b0b0b;
+  --surface-300: #161616;
+  --surface-selected: #3a2c00;
+  --border: #8a8a8a;
+  --border-strong: #c8c8c8;
+  --ink: #ffffff;
+  --ink-muted: #e6e6e6;
+  --ink-subtle: #c4c4c4;
+  --amber-500: #ffc24d;
+  --amber-600: #ffb020;
+  --on-amber: #000000;
+  --amber-text: #ffcc66;
+  --amber-surface: #2b2000;
+  --amber-border: #ffc24d;
+  --teal-700: #00594a;
+  --teal-border: #5fe0bd;
+  --teal-surface: #002b23;
+  --on-teal: #ffffff;
+  --on-teal-muted: #e6fff7;
+  --green-text: #5fe0bd;
+  --live: #3ef0a8;
+  --live-halo: rgba(62, 240, 168, 0.30);
+  --danger: #ff8a8a;
+  --focus-ring: #ffcc66;
+  --shadow-focus: 0 0 0 3px rgba(255, 204, 102, 0.55);
+  --shadow-pop: 0 0 0 1px #ffffff;
+}
+:root {
+  --space-1: 4px; /* Icon to dot, tight label gaps. */
+  --space-2: 8px; /* Icon to label in buttons and chips; gap between buttons. */
+  --space-3: 12px; /* Nav item padding, gap between chips. */
+  --space-4: 16px; /* Draft box padding, agenda row padding, composer padding. */
+  --space-5: 20px; /* Card padding. */
+  --space-6: 24px; /* Gap between cards and between stacked sections. */
+  --space-8: 32px; /* Gap between the greeting and the composer. */
+  --space-12: 48px; /* Top padding of the main column. */
+  --radius-sm: 8px; /* Small icon buttons and avatars on a square grid. */
+  --radius-md: 12px; /* Buttons, nav items, the draft box. */
+  --radius-lg: 16px; /* Cards: agenda, call card, job cards, approval card. */
+  --radius-xl: 20px; /* The composer, the largest input on the page. */
+  --radius-pill: 999px; /* Chips, badges, the status bar, Add job and Call now buttons. */
+  --font-display: "Fraunces", Georgia, "Times New Roman", serif;
+  --font-sans: "Figtree", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --text-display-xl: 700 44px/48px var(--font-display); /* The home greeting. One per screen. Italicize one word in amber-text at most. */
+  --text-display-lg: 700 32px/38px var(--font-display); /* Page titles on empty states and onboarding. */
+  --text-display-number: 700 28px/34px var(--font-display); /* Phone numbers and single headline figures. */
+  --text-title: 600 17px/24px var(--font-sans); /* Section headers in the right rail and app bar title. */
+  --text-card-title: 600 16px/22px var(--font-sans); /* Card and agenda item titles. */
+  --text-body: 400 15px/22px var(--font-sans); /* Default text, composer input, sidebar items. */
+  --text-body-sm: 400 14px/20px var(--font-sans); /* Card descriptions and draft text. */
+  --text-label: 600 14px/20px var(--font-sans); /* Buttons and chips. */
+  --text-caption: 400 13px/18px var(--font-sans); /* Status bar, metadata, durations. */
+  --text-eyebrow: 600 12px/16px var(--font-sans); /* Uppercase section labels above cards and headlines. Set text-transform: uppercase in CSS. Color green-text, or amber-text for DRAFT. */
+}
+.display-xl {
+  font-family: var(--font-display);
+  font-size: 44px;
+  line-height: 48px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.display-lg {
+  font-family: var(--font-display);
+  font-size: 32px;
+  line-height: 38px;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+.display-number {
+  font-family: var(--font-display);
+  font-size: 28px;
+  line-height: 34px;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+.title {
+  font-family: var(--font-sans);
+  font-size: 17px;
+  line-height: 24px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.card-title {
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.body {
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.body-sm {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.label {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.caption {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.eyebrow {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+}
