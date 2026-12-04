@@ -93,6 +93,10 @@ Endpoints (all require ``Authorization: Bearer <token>``):
   DailyJobs resolution over the config's ``daily_jobs`` section,
   every switch defaulting to on), which the app's Everyday jobs
   page reads and the daily loop honours.
+* ``POST /internal/slack/event`` (WP70a) — one Slack event, checked
+  and forwarded by the web service. Off (404) unless
+  MWP_SLACK_EVENTS=1; answered at once, the reply runs in the
+  background (slack_events.py).
 * ``POST /internal/jobs`` (WP47) — start a starter job: the body
   carries ``{"kind": ...}``, one of jobs.JOB_KINDS. The job is
   recorded pending in the workspace's jobs store and the daily
@@ -501,6 +505,9 @@ class WorkspaceApiService:
         self._voice_room: str | None = None
         self._mint = mint_app_session
         self._close_room = close_room
+        # WP70a: built on the first Slack event (slack_events.py).
+        self._slack: Any = None
+        self._slack_lock = threading.Lock()
 
     # -- in-app voice (WP61) -------------------------------------------
 
@@ -1159,6 +1166,33 @@ class WorkspaceApiService:
         return status, payload
 
 
+    # -- WP70a: Slack (POST /internal/slack/event) ---------------------------
+
+    def slack_event(self, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """One Slack event the web service checked and forwarded.
+
+        Off (404) unless MWP_SLACK_EVENTS=1. Serves this worker's own
+        workspace (the pilot) only; see slack_events.py for the checks.
+        """
+        from .slack_events import SlackEventService
+
+        with self._slack_lock:
+            if self._slack is None:
+                self._slack = self._build_slack(SlackEventService)
+        return self._slack.accept(body)
+
+    def _build_slack(self, SlackEventService: Any) -> Any:
+        env = self._voice_env()
+        return SlackEventService(
+            self._bridge,
+            env=env,
+            names={
+                "assistant_name": resolve_assistant_name(self._env, self._bridge.config),
+                "business_name": env.get("MWP_BUSINESS_NAME", "your business"),
+                "owner_name": env.get("MWP_OWNER_NAME", "the owner"),
+            },
+        )
+
     # -- WP78: the Composio bridge (POST /internal/composio/<step>) ----------
 
     def composio(self, step: str, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -1296,6 +1330,11 @@ def make_handler(service: WorkspaceApiService, token: str) -> type[BaseHTTPReque
                         status, payload = 400, {"error": "bad_json"}
                     else:
                         status, payload = service.voice_session(body)
+                elif method == "POST" and path == "/internal/slack/event":
+                    if body is None:
+                        status, payload = 400, {"error": "bad_json"}
+                    else:
+                        status, payload = service.slack_event(body)
                 elif method == "POST" and path.startswith("/internal/composio/"):
                     if body is None:
                         status, payload = 400, {"error": "bad_json"}

@@ -445,6 +445,76 @@ class SlackWorkspaceClient:
         }
 
 
+    # -- WP70a: WorkPal talking in Slack ----------------------------------
+    # Two narrow writes, deliberately NOT post_message: neither takes a
+    # free channel. reply_to_owner can only reach the owner's own DM
+    # (it opens it from the configured owner id), the way WorkPal speaks
+    # to the owner on a call. teammate_notice posts one fixed line, with
+    # no model text and no business data, where a teammate asked.
+    # Anything else WorkPal would post stays the queued, approved
+    # slack.post above.
+
+    def _owner_dm(self) -> str:
+        owner = self.owner_user_id()
+        if not owner:
+            raise SlackNotConfiguredError(
+                "connections.slack.owner_user_id is not set: WorkPal does not "
+                "know who the owner is in Slack."
+            )
+        payload = self._call("conversations.open", json_body={"users": owner})
+        channel = payload.get("channel") if isinstance(payload.get("channel"), Mapping) else {}
+        channel_id = str(channel.get("id") or "")
+        if not channel_id:
+            raise SlackError("Slack conversations.open returned no channel.")
+        return channel_id
+
+    def reply_to_owner(self, text: str, thread_ts: str | None = None) -> dict[str, Any]:
+        """Post to the owner's own DM with WorkPal, and nowhere else."""
+        if not str(text or "").strip():
+            raise ValueError("a reply needs text")
+        channel = self._owner_dm()
+        # No previews: a link the model was led to write (say, by an
+        # email it read) must never be fetched by Slack's servers.
+        body: dict[str, Any] = {"channel": channel, "text": str(text)[:3500],
+                                "unfurl_links": False, "unfurl_media": False}
+        if thread_ts:
+            body["thread_ts"] = thread_ts
+        payload = self._call("chat.postMessage", json_body=body)
+        return {"channel": channel, "ts": str(payload.get("ts") or "")}
+
+    def teammate_notice(self, channel: str, line: str,
+                        thread_ts: str | None = None) -> dict[str, Any]:
+        """Post the one fixed teammate line where the teammate asked.
+
+        ``line`` must be :data:`TEAMMATE_LINE` filled with the owner's
+        first name: anything else is refused, so no model text or
+        business data can ride this road.
+        """
+        if not str(channel or "").strip():
+            raise ValueError("a notice needs a channel")
+        first = self.owner_first_name()
+        if line != TEAMMATE_LINE.format(owner=first):
+            raise ValueError("only the fixed teammate line may be posted here")
+        body: dict[str, Any] = {"channel": channel, "text": line,
+                                "unfurl_links": False, "unfurl_media": False}
+        if thread_ts:
+            body["thread_ts"] = thread_ts
+        payload = self._call("chat.postMessage", json_body=body)
+        return {"channel": channel, "ts": str(payload.get("ts") or "")}
+
+    def owner_first_name(self) -> str:
+        """The owner's name for the teammate line ("the owner" if unset)."""
+        name = str(self._section.get("owner_name") or self._env.get("MWP_OWNER_NAME") or "").strip()
+        return name.split()[0] if name else "the owner"
+
+
+# WP70a: the only words WorkPal says to someone other than the owner.
+TEAMMATE_LINE = (
+    "Hi! I only work for {owner} right now, so I can't help with this here. "
+    "I've let {owner} know you asked."
+)
+
+
 def get_slack_client(config: Any, env: Mapping[str, str] | None = None,
                      http: Any = None) -> SlackWorkspaceClient:
     """Factory mirroring get_workspace_client's shape, for Slack."""

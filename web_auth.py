@@ -118,7 +118,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from web_billing import BillingError, BillingService
 
@@ -222,6 +222,10 @@ class WebAuthConfig:
     # service and the worker both set MWP_COMPOSIO_GOOGLE=1. The web
     # holds no Composio key: the worker makes every Composio call.
     composio_google: bool = False
+    # WP70a: Slack events. On only with MWP_SLACK_EVENTS=1 here and on
+    # the worker. The signing secret is a secret: env only, never logged.
+    slack_events: bool = False
+    slack_signing_secret: str = ""
 
     @classmethod
     def from_env(cls, env: dict | None = None) -> "WebAuthConfig":
@@ -250,6 +254,8 @@ class WebAuthConfig:
             stripe_price_workpal=env.get("STRIPE_PRICE_WORKPAL", ""),
             stripe_price_team=env.get("STRIPE_PRICE_TEAM", ""),
             composio_google=str(env.get("MWP_COMPOSIO_GOOGLE", "")).strip() == "1",
+            slack_events=str(env.get("MWP_SLACK_EVENTS", "")).strip() == "1",
+            slack_signing_secret=env.get("MWP_SLACK_SIGNING_SECRET", ""),
         )
 
     def worker_mappings(self) -> list[WorkerApiMapping]:
@@ -549,6 +555,10 @@ class WorkerApiClient:
     def usage(self) -> tuple[int, dict]:
         """WP48: the workspace's usage summary, from its own records."""
         return self._call("GET", "/internal/usage")
+
+    def slack_event(self, body: dict) -> tuple[int, dict]:
+        """WP70a: one checked, slimmed Slack event for the worker."""
+        return self._call("POST", "/internal/slack/event", body)
 
     def composio(self, step: str, body: dict) -> tuple[int, dict]:
         """WP78b: link, confirm, status or disconnect one business's
@@ -2120,6 +2130,44 @@ class AuthService:
         if status != 200:
             return 502, {"error": "not_disconnected"}
         return 200, {"removed": bool(result.get("removed"))}
+
+    # -- WP70a: Slack events ------------------------------------------------
+
+    def slack_events(self, raw: bytes, headers: Any) -> tuple[int, dict]:
+        """(status, payload) for POST /slack/events (see web_slack.py).
+
+        Slack must hear back within 3 seconds, so the event is handed to
+        the worker on a background thread and the answer is immediate.
+        The worker serves the pilot only at launch (WP70a).
+        """
+        import threading
+
+        import web_slack
+
+        def forward(event: dict) -> None:
+            client = self._deployment_worker()
+            if client is None:
+                return
+
+            def send() -> None:
+                try:
+                    client.slack_event(event)
+                except WorkerApiUnreachable:
+                    # No body or ids: just that one was dropped. Slack
+                    # retries, and the retry is forwarded.
+                    import logging
+
+                    logging.getLogger("web_auth").warning(
+                        "slack: the worker did not answer; event not delivered")
+
+            threading.Thread(target=send, name="slack-forward", daemon=True).start()
+
+        return web_slack.handle(
+            raw, headers,
+            enabled=self.config.slack_events,
+            secret=self.config.slack_signing_secret,
+            forward=forward,
+        )
 
     def import_google_token(
         self, payload: object, key: str | None

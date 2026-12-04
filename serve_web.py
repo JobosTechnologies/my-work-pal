@@ -603,6 +603,20 @@ class Handler(SimpleHTTPRequestHandler):
         )
         self._send_json(status, payload)
 
+    def _slack_events(self) -> None:
+        # WP70a: Slack is the caller; its signature over the raw body is
+        # the credential (web_slack.py). No session, no cookie.
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length > 200_000:
+            self._send_json(413, {"error": "too large"})
+            return
+        raw = self.rfile.read(length) if length > 0 else b""
+        status, payload = self._auth.slack_events(raw, self.headers)
+        self._send_json(status, payload)
+
     # -- WP44 routes ------------------------------------------------------
 
     def _api_admin_import_google_token(self) -> None:
@@ -756,6 +770,9 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if parts.path == "/api/billing/webhook":
             self._api_billing_webhook()
+            return
+        if parts.path == "/slack/events":
+            self._slack_events()
             return
         if parts.path == "/api/admin/import-google-token":
             self._api_admin_import_google_token()
