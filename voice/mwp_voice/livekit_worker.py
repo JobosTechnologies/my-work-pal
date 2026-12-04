@@ -643,7 +643,7 @@ class _FreeAgent:
 
             @function_tool()
             async def note_tool_request(self, tool: str, task: str) -> str:
-                """Note that the owner wants WorkPal to work with a tool it is not connected to (tool is its name; task is what they wanted done)."""
+                """Call straight away when the owner asks for a tool WorkPal is not connected to: notes the request and shows it in the app (tool is its name; task is what they wanted done)."""
                 return self._mwp_state.note_tool_request(tool, task)
 
             @function_tool()

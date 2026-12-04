@@ -557,12 +557,20 @@ class VoiceBridge:
 
         return state_db.get_pending_summary(self._config)
 
-    def note_tool_request(self, tool: str, task: str) -> None:
+    def note_tool_request(self, tool: str, task: str) -> str:
         """WP63: the owner asked for a tool WorkPal is not connected to.
 
         Recorded on the audit trail, so the request is kept, never a
-        flat no. Best-effort: a failed write never breaks the call.
+        flat no, and (WP64) put in the app as a card. Best-effort: a
+        failed write never breaks the call. Returns "google" when the
+        tool named is the owner's Google mail or calendar, which ARE
+        connected (nothing is noted), else "noted".
         """
+        from . import connect_cards
+
+        if connect_cards.is_google(tool):
+            return "google"
+        connect_cards.add_notice(self._root, "tool", tool=tool)
         try:
             from workspace_audit import audit_workspace_action
 
@@ -579,6 +587,7 @@ class VoiceBridge:
             logging.getLogger("mwp_voice.foundation_bridge").warning(
                 "tool request not recorded", exc_info=True
             )
+        return "noted"
 
     def support_told(self, label: str) -> bool:
         """WP64: has support been alerted that this connection needs renewing?"""
@@ -1051,8 +1060,15 @@ class VoiceBridge:
                 # expired token that could not be refreshed), so it did
                 # not go through. Say that, say what to do, and put it
                 # on the health record the app reads.
+                from . import connect_cards
+
                 label = "calendar" if is_cal else "email"
                 self._note_connection_problem(label)
+                told = self.support_told(label)
+                # WP64: the same news as a card in the app, in the moment.
+                connect_cards.add_notice(
+                    self._root, "reconnect", what=label, support_told=told
+                )
                 # WP64: the owner cannot reconnect Google from the app;
                 # support renews it. Say which of the two is true now.
                 return ExecutionOutcome(
@@ -1062,7 +1078,7 @@ class VoiceBridge:
                     "reconnecting. Nothing was "
                     + ("booked" if is_cal else "sent")
                     + ". "
-                    + reconnect_help(told := self.support_told(label)),
+                    + reconnect_help(told),
                     support_told=told,
                 )
             if (

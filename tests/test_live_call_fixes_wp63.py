@@ -197,7 +197,7 @@ def test_a_tool_request_is_noted_not_refused(workspace):
 
     state = FreeCallState(workspace, owner_name="Demo Owner")
     reply = state.note_tool_request("HubSpot", "log the call")
-    assert "Noted" in reply and "Google mail and calendar" in reply
+    assert "Noted" in reply and "I've noted that you asked for it" in reply
     log = workspace._root / ".audit" / "workspace.log"
     entries = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines() if x.strip()]
     assert any("tool.requested" in json.dumps(e) and "HubSpot" in json.dumps(e) for e in entries)

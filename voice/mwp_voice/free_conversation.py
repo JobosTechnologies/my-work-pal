@@ -204,9 +204,9 @@ caller it has not gone out, and ask again.
 answer from it, not from memory.
 - WorkPal works with the owner's Google mail and calendar today. If the \
 owner asks for something that needs another tool (for example HubSpot, \
-Salesforce, QuickBooks, Slack or Outlook), never just say no: say that \
-tool is not connected to WorkPal yet, and offer to note the request. If \
-they want it noted, use the note_tool_request tool. If Google itself needs \
+Salesforce, QuickBooks, Slack or Outlook), never just say no. Note it \
+straight away with the note_tool_request tool (no need to ask first), \
+then say what the tool tells you to. If Google itself needs \
 reconnecting, say so: WorkPal's support team reconnects it. Never tell the \
 owner to reconnect it themselves; there is no way to do that in the app yet.
 - Before you tell the caller where an item stands (waiting, sent, booked, \
@@ -370,11 +370,20 @@ class FreeCallState:
         """Note that the owner wants a tool WorkPal is not connected to."""
         if (refusal := self._refused()) is not None:
             return refusal
-        self._bridge.note_tool_request(tool, task)
+        from .connect_cards import clean_tool
+
+        if self._bridge.note_tool_request(tool, task) == "google":
+            return (
+                "Nothing noted: WorkPal IS connected to the owner's Google "
+                "mail and calendar. Do the task with your usual tools. If it "
+                "fails because Google needs reconnecting, say so."
+            )
+        name = clean_tool(tool) or "that tool"
         return (
-            f"Noted: the owner wants WorkPal to work with {tool}. Tell them "
-            "it is noted, and that today WorkPal works with their Google "
-            "mail and calendar."
+            f"Noted. Say: \"I'm not connected to {name} yet, so I can't do "
+            f"that. I've noted that you asked for it.\" Then, only if one "
+            "really fits, offer the nearest thing you can do with their "
+            "Google mail or calendar (for example, send it as an email)."
         )
 
     def item_status(self, action_id: str) -> str:

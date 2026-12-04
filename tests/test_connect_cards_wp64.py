@@ -134,3 +134,117 @@ def test_the_app_shows_the_support_path_with_a_button():
     assert "if (o.support) foot.appendChild(supportLink(o.support));" in html
     assert "reconnectText(true, res.data.execution.support_told)" in html
     assert "reconnectText(false, res.data.execution.support_told)" in html
+
+
+# ---------------------------------------------------------------------------
+# 2. Cards in the moment
+
+
+def test_a_tool_card_is_stored_cleaned_and_never_doubled(tmp_path):
+    from mwp_voice import connect_cards as cc
+
+    cc.add_notice(tmp_path, "tool", tool="  Slack\n<b>x</b>  ")
+    cc.add_notice(tmp_path, "tool", tool="slack <b>x</b>")
+    cards = cc.recent_notices(tmp_path)
+    assert len(cards) == 1 and cards[0]["tool"] == "slack <b>x</b>"
+    assert cc.add_notice(tmp_path, "tool", tool="x" * 200)["tool"] == "x" * 40
+    assert cc.add_notice(tmp_path, "tool", tool="   ") is None
+    assert cc.add_notice(tmp_path, "nonsense") is None
+
+
+def test_cards_are_capped_and_expire(tmp_path):
+    from mwp_voice import connect_cards as cc
+
+    old = datetime.now().astimezone() - timedelta(hours=3)
+    cc.add_notice(tmp_path, "tool", tool="Old", now=old)
+    for i in range(12):
+        cc.add_notice(tmp_path, "tool", tool=f"T{i}")
+    cards = cc.recent_notices(tmp_path)
+    assert len(cards) == cc.MAX_NOTICES
+    assert "Old" not in [c["tool"] for c in cards]
+
+
+def test_a_broken_store_never_breaks_the_call(tmp_path):
+    from mwp_voice import connect_cards as cc
+
+    (tmp_path / cc.FILENAME).write_text("{not json", encoding="utf-8")
+    assert cc.recent_notices(tmp_path) == []
+    assert cc.add_notice(tmp_path / "missing" / "dir", "tool", tool="Slack") is None
+
+
+def test_the_task_text_is_never_stored(workspace):
+    from mwp_voice import connect_cards as cc
+
+    workspace.note_tool_request("HubSpot", "add Dana as a lead, secret deal")
+    raw = (workspace._root / cc.FILENAME).read_text(encoding="utf-8")
+    assert "HubSpot" in raw and "secret deal" not in raw
+
+
+@pytest.mark.parametrize("name", ["Gmail", "google calendar", "Email", " Calendar "])
+def test_google_is_never_called_not_connected(workspace, name):
+    from mwp_voice import connect_cards as cc
+    from mwp_voice.free_conversation import FreeCallState
+
+    reply = FreeCallState(workspace, owner_name="Demo Owner").note_tool_request(name, "x")
+    assert "IS connected" in reply
+    assert cc.recent_notices(workspace._root) == []
+
+
+def test_an_unconnected_tool_is_noted_and_said_plainly(workspace):
+    from mwp_voice import connect_cards as cc
+    from mwp_voice.free_conversation import FreeCallState
+
+    reply = FreeCallState(workspace, owner_name="Demo Owner").note_tool_request("Slack", "post it")
+    assert "I'm not connected to Slack yet" in reply
+    assert "I've noted that you asked for it" in reply
+    assert [c["tool"] for c in cc.recent_notices(workspace._root)] == ["Slack"]
+
+
+def test_the_prompt_notes_straight_away():
+    text = build_instructions(
+        assistant_name="Pal", business_name="Sample Co", owner_name="Demo Owner"
+    )
+    assert "no need to ask first" in text and "offer to note" not in text
+
+
+def test_a_reconnect_on_execute_puts_a_card_in_the_app(workspace, monkeypatch):
+    from mwp_voice import connect_cards as cc
+
+    monkeypatch.setattr(type(workspace), "support_told", lambda self, label: False)
+    _failing_invite(workspace)
+    cards = cc.recent_notices(workspace._root)
+    assert cards[-1]["kind"] == "reconnect" and cards[-1]["what"] == "calendar"
+    assert cards[-1]["support_told"] is False
+
+
+def test_the_queue_carries_the_cards(workspace):
+    from mwp_voice.workspace_api import WorkspaceApiService
+
+    workspace.note_tool_request("Notion", "x")
+    status, data = WorkspaceApiService(workspace).queue()
+    assert status == 200 and [n["tool"] for n in data["notices"]] == ["Notion"]
+
+
+def test_the_web_queue_passes_the_cards_through():
+    src = (ROOT / "web_auth.py").read_text(encoding="utf-8")
+    assert '"notices": payload.get("notices", []),' in src
+
+
+def test_the_app_draws_cards_as_text_with_no_connect_button():
+    html = APP.read_text(encoding="utf-8")
+    start = html.index("function noticeCard(n){")
+    card = html[start: html.index("function outcomeCard(o){", start)]
+    assert "innerHTML" not in card
+    assert "’ isn’t connected yet" not in card and "' isn’t connected yet'" in card
+    assert "I’ve noted that you asked for it." in card
+    assert "Connect" not in card.replace("connected", "").replace("reconnect", "")
+    assert "'Got it'" in card
+    assert "notices.forEach(function(n){ box.appendChild(noticeCard(n)); });" in html
+    assert "callQueue.hidden = !(waiting || kept.length || notices.length);" in html
+
+
+def test_the_apps_dialog_never_fakes_a_connect():
+    html = APP.read_text(encoding="utf-8")
+    assert "sign-in sitting" not in html
+    assert "dlgConnect.textContent = 'Ask for ' + appName;" in html
+    assert "mailto:support@jobos.us?subject=' + encodeURIComponent('Please connect ' + appName" in html
