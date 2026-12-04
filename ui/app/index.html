@@ -7076,6 +7076,38 @@ Sample Co</div>
     var containers = [];
     var sections = [];
     var scanLine = null;
+    // WP63: an approval that failed, or may not have run, stays on
+    // screen with its reason until the owner dismisses it. A refresh
+    // must never make a failure vanish (first live call, 2026-12-03).
+    var outcomes = {};
+    var outcomeOrder = [];
+    function keepOutcome(item, chipClass, chipText, text){
+      if (!outcomes[item.id]) outcomeOrder.push(item.id);
+      outcomes[item.id] = { item: item, chipClass: chipClass, chipText: chipText, text: text };
+    }
+    function outcomeCard(o){
+      var card = make('article', 'mwp-panel mwp-panel--attention');
+      card.setAttribute('data-outcome', o.item.id);
+      card.setAttribute('aria-label', o.chipText + ': ' + o.item.summary);
+      var head = make('div', 'mwp-panel__head');
+      head.appendChild(make('span', o.chipClass, o.chipText));
+      card.appendChild(head);
+      card.appendChild(make('h3', 'mwp-heading', o.item.summary));
+      var msg = make('p', 'mwp-notice mwp-notice--critical', o.text);
+      msg.setAttribute('role', 'status');
+      card.appendChild(msg);
+      var foot = make('div', 'mwp-panel__foot');
+      var dismiss = make('button', 'mwp-btn mwp-btn--secondary', 'Dismiss');
+      dismiss.type = 'button';
+      dismiss.addEventListener('click', function(){
+        delete outcomes[o.item.id];
+        outcomeOrder = outcomeOrder.filter(function(id){ return id !== o.item.id; });
+        refresh();
+      });
+      foot.appendChild(dismiss);
+      card.appendChild(foot);
+      return card;
+    }
     // WP46: the standing Needs you section at the top of the home
     // view is one more surface of this same queue. It is rendered
     // from the same data, through the same buildCard, so an
@@ -7375,11 +7407,29 @@ Sample Co</div>
             chip.className = reached ? 'mwp-status mwp-status--attention' : 'mwp-status mwp-status--critical';
             chip.textContent = reached ? 'Check calendar' : 'Not booked';
             setNote(chip.textContent + '. ' + res.data.execution.message);
+            keepOutcome(item, chip.className, chip.textContent, res.data.execution.stage === 'reconnect'
+              ? 'Not booked. Your Google connection needs reconnecting. Reconnect Google in Connected Apps, then ask WorkPal to try again.'
+              : chip.textContent + '. ' + res.data.execution.message
+                + (reached ? ' Check your calendar before asking WorkPal again.' : ' Nothing was booked. Ask WorkPal to set it up again.'));
           } else {
-            chip.className = 'mwp-status';
-            chip.textContent = 'Approved';
-            var msg = res.data.execution && res.data.execution.message ? res.data.execution.message : '';
-            setNote('Approved, but it did not run' + (msg ? ': ' + msg : '.'));
+            var why = res.data.execution && res.data.execution.message ? res.data.execution.message : '';
+            var failed = res.data.state === 'failed';
+            var stage = res.data.execution ? res.data.execution.stage : '';
+            // Once Gmail was called it may have accepted the message even
+            // though the reply failed: never say "nothing was sent" then.
+            var mayHaveSent = failed && ['call', 'provider'].indexOf(stage) >= 0;
+            chip.className = mayHaveSent ? 'mwp-status mwp-status--attention'
+              : failed ? 'mwp-status mwp-status--critical' : 'mwp-status';
+            chip.textContent = mayHaveSent ? 'Not confirmed' : failed ? 'Did not go through' : 'Approved';
+            var text = stage === 'reconnect'
+              ? 'Not sent. Your Google connection needs reconnecting. Reconnect Google in Connected Apps, then ask WorkPal to try again.'
+              : mayHaveSent
+              ? 'We couldn’t confirm whether this went through. Check your Sent mail before asking WorkPal again.'
+              : failed
+              ? 'It did not go through' + (why ? ': ' + why : '.') + ' Nothing was sent. Ask WorkPal to set it up again.'
+              : 'Approved, but it did not run' + (why ? ': ' + why : '.') + ' Nothing was sent yet.';
+            setNote(text);
+            keepOutcome(item, chip.className, chip.textContent, text);
           }
           setTimeout(refresh, 2000);
         } else if (res.status === 409 && res.data.error === 'pin_required'){
@@ -7409,12 +7459,41 @@ Sample Co</div>
           pinConfigured = false;
           showPinNotSet();
         } else if (res.status === 409){
-          stopReadback(REASONS[res.data.error] || 'That did not go through, so nothing was sent.');
+          var why409 = REASONS[res.data.error] || 'That did not go through, so nothing was sent.';
+          stopReadback(why409);
+          if (res.data.error === 'not_requested' || res.data.error === 'approval_refused'){
+            // It changed underneath the owner: say what it is now, from
+            // the worker's own state, and keep the card on screen.
+            var now = res.data.state;
+            if (now === 'executed'){
+              keepOutcome(item, 'mwp-status mwp-status--positive', isCal ? 'Booked' : 'Sent',
+                'It already went through' + (isCal ? ', and it is on your calendar.' : '.'));
+            } else if (now === 'failed'){
+              keepOutcome(item, 'mwp-status mwp-status--critical', 'Did not go through',
+                'It did not go through, or we couldn’t confirm it. Check '
+                + (isCal ? 'your calendar' : 'your Sent mail') + ' before asking WorkPal again.');
+            } else {
+              keepOutcome(item, 'mwp-status', 'No longer waiting', why409);
+            }
+            setTimeout(refresh, 2000);
+          }
         } else if (res.status === 401){
           stopReadback('Your session has ended. Sign in again to use the real queue.');
         } else {
-          stopReadback('Your WorkPal workspace is not reachable right now. Nothing was sent.');
+          unconfirmed();
         }
+      }
+      // WP63: the approval left the app but no answer came back. It may
+      // have run, so never say "nothing was sent": say we could not
+      // confirm, keep the card, and point at where to check.
+      function unconfirmed(){
+        var text = 'We couldn’t confirm whether this went through. Check '
+          + (isCal ? 'your calendar' : 'your Sent mail') + ' before asking WorkPal again.';
+        stopReadback(text);
+        chip.className = 'mwp-status mwp-status--attention';
+        chip.textContent = 'Not confirmed';
+        keepOutcome(item, chip.className, chip.textContent, text);
+        setTimeout(refresh, 2000);
       }
       function submitApprove(body){
         yesBtn.disabled = true;
@@ -7424,7 +7503,7 @@ Sample Co</div>
           yesBtn.disabled = false;
           noBtn.disabled = false;
           pinBtn.disabled = false;
-          stopReadback('Your WorkPal workspace is not reachable right now. Nothing was sent.');
+          unconfirmed();
         });
       }
       yesBtn.addEventListener('click', function(){
@@ -7524,22 +7603,34 @@ Sample Co</div>
         var empty = section.querySelector('[data-queue-empty]');
         if (empty) empty.hidden = waiting > 0;
       });
+      var live = {};
+      items.forEach(function(item){ live[item.id] = true; });
+      var kept = outcomeOrder.filter(function(id){ return outcomes[id] && !live[id]; });
       containers.forEach(function(box){
         box.innerHTML = '';
+        kept.forEach(function(id){ box.appendChild(outcomeCard(outcomes[id])); });
         items.forEach(function(item){ box.appendChild(buildCard(item)); });
       });
+      sections.forEach(function(section){
+        var empty = section.querySelector('[data-queue-empty]');
+        if (empty && kept.length) empty.hidden = true;
+      });
       // WP61: the call view's "Waiting for you" shows only when
-      // something is waiting.
+      // something is waiting (WP63: or a result still needs reading).
       var callQueue = document.getElementById('call-queue');
-      if (callQueue) callQueue.hidden = !waiting;
+      if (callQueue) callQueue.hidden = !(waiting || kept.length);
     }
 
     function renderUnreachable(){
       // WP46: a queue that cannot load hides Needs you silently —
       // never sample or stale items standing in for the real queue.
       if (needsSection) needsSection.hidden = true;
+      // WP63: results the owner has not read yet stay on screen, above
+      // the note; an unreachable worker is exactly when "Not confirmed"
+      // matters most.
+      var kept = outcomeOrder.filter(function(id){ return outcomes[id]; });
       var callQueue = document.getElementById('call-queue');
-      if (callQueue) callQueue.hidden = true;
+      if (callQueue) callQueue.hidden = !kept.length;
       document.querySelectorAll('[data-approval-count]').forEach(function(elm){
         elm.textContent = '0';
         elm.style.display = 'none';
@@ -7552,6 +7643,7 @@ Sample Co</div>
       });
       containers.forEach(function(box){
         box.innerHTML = '';
+        kept.forEach(function(id){ box.appendChild(outcomeCard(outcomes[id])); });
         box.appendChild(make('p', 'mwp-meta', 'Your WorkPal workspace is not reachable right now, so the queue cannot load. When it answers, your real queue appears here.'));
       });
     }

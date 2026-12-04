@@ -370,6 +370,11 @@ def http_get_json(url: str, access_token: str) -> dict:
 # provider calls above.
 
 WORKER_API_TIMEOUT_SECONDS = 5.0
+# WP63: an approval runs the action inside the same request (a send, or
+# a calendar insert, maybe after a token refresh). Five seconds cut the
+# first live approval off mid-run, and the app then said "nothing was
+# sent" while the worker was still working. Approvals get a minute.
+WORKER_APPROVE_TIMEOUT_SECONDS = 60.0
 
 # WP47: the starter job kinds the app can start. The worker's
 # jobs.JOB_KINDS is the same list; the web validates against its
@@ -441,10 +446,19 @@ class WorkerApiClient:
         self._timeout = timeout
 
     def _call(
-        self, method: str, path: str, body: dict | None = None
+        self,
+        method: str,
+        path: str,
+        body: dict | None = None,
+        *,
+        timeout: float | None = None,
     ) -> tuple[int, dict]:
         return self._http(
-            method, f"{self._base}{path}", self._token, body, self._timeout
+            method,
+            f"{self._base}{path}",
+            self._token,
+            body,
+            self._timeout if timeout is None else timeout,
         )
 
     def queue(self) -> tuple[int, dict]:
@@ -468,6 +482,7 @@ class WorkerApiClient:
             "POST",
             f"/internal/queue/{quoted}/approve",
             body,
+            timeout=max(self._timeout, WORKER_APPROVE_TIMEOUT_SECONDS),
         )
 
     def provision(self, payload: dict) -> tuple[int, dict]:

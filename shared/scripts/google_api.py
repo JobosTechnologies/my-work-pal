@@ -147,7 +147,18 @@ def scopes_for(service: str, command: str) -> tuple[str, ...]:
 
 DEFAULT_TOKEN_PATH = "~/.myworkpal/jobos/google-token.json"
 DEFAULT_CLIENT_ID_ENV = "MWP_GOOGLE_OAUTH_CLIENT_ID"
+# WP63: the web service signs owners in with its registered Google
+# client, whose id it reads from MWP_GOOGLE_CLIENT_ID or this built-in
+# default (web_auth.GOOGLE_CLIENT_ID; a public identifier, not a
+# secret). Tokens it mints can only be refreshed with that same client,
+# so the worker falls back to the same id when MWP_GOOGLE_OAUTH_CLIENT_ID
+# is unset. The secret still has to be in the environment.
+WEB_CLIENT_ID_ENV = "MWP_GOOGLE_CLIENT_ID"
+REGISTERED_CLIENT_ID = "405208189499-3q9gbpc4idggq2eq8bmupncvkk3hk6md.apps.googleusercontent.com"
 DEFAULT_CLIENT_SECRET_ENV = "MWP_GOOGLE_OAUTH_CLIENT_SECRET"
+
+# Google's refusals that mean the owner must sign in again (WP63).
+_AUTH_REFUSALS = ("invalid_grant", "invalid_client", "unauthorized_client")
 
 # Refresh a little early rather than racing an expiry mid-call.
 _EXPIRY_SKEW_SECONDS = 60
@@ -341,17 +352,47 @@ class TokenStore:
             return None
         id_env, secret_env = _oauth_names(self.config)
         client_id = str(self.environ.get(id_env, "") or "").strip()
+        if not client_id and id_env == DEFAULT_CLIENT_ID_ENV:
+            client_id = (
+                str(self.environ.get(WEB_CLIENT_ID_ENV, "") or "").strip()
+                or REGISTERED_CLIENT_ID
+            )
         client_secret = str(self.environ.get(secret_env, "") or "").strip()
         if not client_id or not client_secret:
             return None
-        from google_oauth import OAuthSettings, refresh_token_record, save_token
+        from google_oauth import (
+            GoogleOAuthConfigError,
+            OAuthSettings,
+            refresh_token_record,
+            save_token,
+        )
 
         settings = OAuthSettings(
             client_id=client_id,
             client_secret=client_secret,
             token_path=self.token_path,
         )
-        fresh = refresh_token_record(settings, record, http_post=self._http_post)
+        try:
+            fresh = refresh_token_record(settings, record, http_post=self._http_post)
+        except GoogleOAuthConfigError as exc:
+            # WP63: Google refused the refresh (revoked token, or a
+            # client that did not mint it). That is a reconnect, said
+            # plainly, never a traceback. A token-endpoint outage (5xx,
+            # 429) is not: it is a plain failure the next try may clear.
+            # The message names Google's error code only, never a
+            # credential.
+            if any(code in str(exc) for code in _AUTH_REFUSALS):
+                raise NotAuthenticatedError(
+                    "NOT_AUTHENTICATED: Google refused to refresh the stored "
+                    f"token ({exc}). The owner completes the one-time Google "
+                    "sign-in again."
+                ) from exc
+            # Not the oauth message: its "check the client id/secret" hint
+            # would reach the owner, about settings that are fine.
+            raise GoogleApiError(
+                "Google could not renew access just now; nothing was changed. "
+                "Try again in a few minutes."
+            ) from exc
         save_token(self.token_path, fresh)
         return fresh
 

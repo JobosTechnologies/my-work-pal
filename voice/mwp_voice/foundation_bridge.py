@@ -37,6 +37,7 @@ import logging
 import sys
 from contextlib import ExitStack
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -131,6 +132,16 @@ class ExecutionOutcome:
     stage: str
     message: str
     message_id: str | None = None
+
+
+def _needs_reconnect(error: str) -> bool:
+    """Whether a provider error means the account must be reconnected."""
+    try:
+        import daily_briefing
+
+        return daily_briefing.read_failure_status(error) == "unavailable"
+    except Exception:  # noqa: BLE001 - unknown means "not this case"
+        return "NOT_AUTHENTICATED" in error
 
 
 def _workspace_provider(root: Path, config: Any) -> str:
@@ -527,6 +538,42 @@ class VoiceBridge:
 
         return state_db.get_pending_summary(self._config)
 
+    def note_tool_request(self, tool: str, task: str) -> None:
+        """WP63: the owner asked for a tool WorkPal is not connected to.
+
+        Recorded on the audit trail, so the request is kept, never a
+        flat no. Best-effort: a failed write never breaks the call.
+        """
+        try:
+            from workspace_audit import audit_workspace_action
+
+            audit_workspace_action(
+                self._config,
+                "voice",
+                "tool.requested",
+                "voice",
+                target=str(tool)[:80],
+                status="noted",
+                extra={"tool": str(tool)[:80], "task": str(task)[:300]},
+            )
+        except Exception:  # noqa: BLE001 - noting never blocks the call
+            logging.getLogger("mwp_voice.foundation_bridge").warning(
+                "tool request not recorded", exc_info=True
+            )
+
+    def action_status(self, action_id: str) -> dict[str, str] | None:
+        """WP63: an item's state, type and last error, for the live call."""
+        import state_db
+
+        action = state_db.get_pending_action(self._config, action_id)
+        if action is None:
+            return None
+        return {
+            "state": str(action.get("state") or ""),
+            "type": str(action.get("type") or action.get("action_type") or ""),
+            "error": str(action.get("last_error") or ""),
+        }
+
     def action_state(self, action_id: str) -> str | None:
         import state_db
 
@@ -896,6 +943,28 @@ class VoiceBridge:
 
     # -- acting (only ever on gateway-approved actions) --------------------
 
+    def _note_connection_problem(self, label: str) -> None:
+        """Add one reconnect problem to the health record, keeping the rest."""
+        try:
+            from . import core_five, owner_brief
+
+            current = (core_five.read_connection_health(self._root) or {}).get(
+                "problems"
+            ) or {}
+            status_of = {core_five.RECONNECT: "unavailable", core_five.RETRY: "failed"}
+            sources: dict[str, Any] = {}
+            for source, name in (("gmail", "email"), ("calendar", "calendar")):
+                problem = core_five.RECONNECT if name == label else current.get(name)
+                if problem in status_of:
+                    sources[source] = {"status": status_of[problem]}
+            owner_brief.record_read_health(
+                self._root, {"sources": sources}, datetime.now(timezone.utc), self._config
+            )
+        except Exception:  # noqa: BLE001 - the record never blocks the answer
+            logging.getLogger("mwp_voice.foundation_bridge").warning(
+                "execute: connection health not recorded", exc_info=True
+            )
+
     def execute(self, action_id: str) -> ExecutionOutcome:
         """Run one approved action through the foundation's guarded path."""
         import state_db
@@ -942,6 +1011,22 @@ class VoiceBridge:
         result = run_approved(self._config, action, self._mailbox, call)
         if not result.ok:
             stage = str(result.stage)
+            is_cal = action_type == calendar_invite.CALENDAR_CREATE
+            if _needs_reconnect(str(result.error or "")):
+                # WP63: the connection could not even be used (an
+                # expired token that could not be refreshed), so it did
+                # not go through. Say that, say what to do, and put it
+                # on the health record the app reads.
+                self._note_connection_problem("calendar" if is_cal else "email")
+                return ExecutionOutcome(
+                    False,
+                    "reconnect",
+                    "It didn't go through: your Google connection needs "
+                    "reconnecting. Nothing was "
+                    + ("booked" if is_cal else "sent")
+                    + ". Reconnect Google in Connected Apps, then ask me "
+                    "to try again.",
+                )
             if (
                 action_type == calendar_invite.CALENDAR_CREATE
                 and stage in ("call", "provider")
