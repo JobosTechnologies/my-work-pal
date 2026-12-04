@@ -1571,6 +1571,8 @@ class AuthService:
             "reachable": True,
             "items": payload.get("items", []),
             "counts": payload.get("counts", {}),
+            # WP64: the call's connect cards, shown in the moment.
+            "notices": payload.get("notices", []),
             "scan": scan,
             "brief": brief,
         }

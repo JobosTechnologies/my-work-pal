@@ -112,7 +112,7 @@ def test_a_failed_invite_is_named_with_its_reason():
     line = settled_line({"state": "failed", "type": "calendar.create",
                          "error": "NOT_AUTHENTICATED: the stored Google access token has expired"})
     assert "didn't go through" in line and "reconnecting" in line
-    assert "nothing was booked" in line and "on your screen" in line
+    assert "nothing was booked" in line and "one business day" in line
     other = settled_line({"state": "failed", "type": "gmail.send", "error": "boom"})
     assert "couldn't confirm" in other and "Sent mail" in other
 
@@ -197,7 +197,7 @@ def test_a_tool_request_is_noted_not_refused(workspace):
 
     state = FreeCallState(workspace, owner_name="Demo Owner")
     reply = state.note_tool_request("HubSpot", "log the call")
-    assert "Noted" in reply and "Google mail and calendar" in reply
+    assert "Noted" in reply and "I've noted that you asked for it" in reply
     log = workspace._root / ".audit" / "workspace.log"
     entries = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines() if x.strip()]
     assert any("tool.requested" in json.dumps(e) and "HubSpot" in json.dumps(e) for e in entries)
@@ -260,7 +260,8 @@ def test_an_invite_that_cannot_use_google_says_reconnect_and_is_recorded(workspa
         outcome = workspace.execute(action_id)
     assert (outcome.ok, outcome.stage) == (False, "reconnect")
     assert "Nothing was booked" in outcome.message
-    assert "Connected Apps" in outcome.message
+    assert "Connected Apps" not in outcome.message
+    assert "within one business day" in outcome.message
     assert workspace.action_state(action_id) == "failed"
     problems = core_five.read_connection_health(workspace._root)["problems"]
     assert problems.get("calendar") == "reconnect"

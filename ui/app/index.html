@@ -5737,7 +5737,13 @@ Sample Co</div>
         dlgConnected.hidden = !connected;
         if (connected && dlgConnectedLabel) dlgConnectedLabel.textContent = connected;
       }
-      if (dlgConnect) dlgConnect.setAttribute('data-dialog-connect-name', nameEl ? nameEl.textContent : '');
+      if (dlgConnect){
+        // WP64: nothing connects from here yet, so the button never
+        // says "Connect": it asks support, by email, for this app.
+        var appName = nameEl ? nameEl.textContent : '';
+        dlgConnect.setAttribute('data-dialog-connect-name', appName);
+        dlgConnect.textContent = 'Ask for ' + appName;
+      }
       fillList(dlgRead, details.read, 'Nothing yet.');
       fillList(dlgChange, details.change, 'Nothing \u2014 WorkPal only reads from this app.');
       if (dlgNote) dlgNote.textContent = '';
@@ -5761,8 +5767,10 @@ Sample Co</div>
     });
     if (dlgConnect){
       dlgConnect.addEventListener('click', function(){
-        if (dlgNote) dlgNote.textContent = 'Demo \u2014 ' + dlgConnect.getAttribute('data-dialog-connect-name') +
-          ' connects through the hub at your sign-in sitting, under the My Work Pal name. Nothing was connected.';
+        var appName = dlgConnect.getAttribute('data-dialog-connect-name');
+        if (dlgNote) dlgNote.textContent = appName + ' isn\u2019t connected to WorkPal yet. Your email app opens with the request to our support team.';
+        location.href = 'mailto:support@jobos.us?subject=' + encodeURIComponent('Please connect ' + appName + ' - WorkPal') +
+          '&body=' + encodeURIComponent('I would like WorkPal to work with ' + appName + '.');
       });
     }
     var dlgClose = document.querySelector('[data-app-dialog-close]');
@@ -7081,9 +7089,70 @@ Sample Co</div>
     // must never make a failure vanish (first live call, 2026-12-03).
     var outcomes = {};
     var outcomeOrder = [];
-    function keepOutcome(item, chipClass, chipText, text){
+    function keepOutcome(item, chipClass, chipText, text, support){
       if (!outcomes[item.id]) outcomeOrder.push(item.id);
-      outcomes[item.id] = { item: item, chipClass: chipClass, chipText: chipText, text: text };
+      outcomes[item.id] = { item: item, chipClass: chipClass, chipText: chipText, text: text, support: support || null };
+    }
+    // WP64: there is no self-serve Google reconnect; support renews it.
+    // The worker says whether support was already told.
+    function reconnectText(isCal, told){
+      return (isCal ? 'Not booked.' : 'Not sent.') + ' Your Google connection needs reconnecting. '
+        + (told
+          ? 'Our support team has been told and will reconnect it within one business day.'
+          : 'Email support@jobos.us and we’ll reconnect it within one business day.')
+        + ' Then ask WorkPal to try again.';
+    }
+    function supportLink(what){
+      var link = make('a', 'mwp-btn mwp-btn--primary', 'Email support');
+      link.href = 'mailto:support@jobos.us?subject=' +
+        encodeURIComponent('Reconnect my ' + what + ' - WorkPal') +
+        '&body=' + encodeURIComponent('Please reconnect my ' + what + ' for WorkPal.');
+      link.setAttribute('aria-label', 'Email support to reconnect your ' + what);
+      return link;
+    }
+    // WP64: cards the call put here in the moment. A tool WorkPal is
+    // not connected to: noted, never a fake Connect button. Google
+    // needing reconnecting: support renews it. Dismissed cards stay
+    // dismissed on this device. Names are shown as text only.
+    var DISMISSED_KEY = 'mwp.dismissedNotices';
+    function dismissedNotices(){
+      try { return JSON.parse(localStorage.getItem(DISMISSED_KEY) || '[]'); } catch (e) { return []; }
+    }
+    function dismissNotice(id){
+      var ids = dismissedNotices().filter(function(x){ return x !== id; });
+      ids.push(id);
+      try { localStorage.setItem(DISMISSED_KEY, JSON.stringify(ids.slice(-50))); } catch (e) {}
+    }
+    function liveNotices(data){
+      var gone = dismissedNotices();
+      return (data && data.notices || []).filter(function(n){
+        return n && n.id && gone.indexOf(n.id) === -1 && (n.kind === 'tool' || n.kind === 'reconnect');
+      });
+    }
+    function noticeCard(n){
+      var card = make('article', 'mwp-panel mwp-panel--attention');
+      card.setAttribute('data-notice', n.id);
+      var title = n.kind === 'tool'
+        ? String(n.tool).slice(0, 40) + ' isn’t connected yet'
+        : 'Your Google ' + (n.what === 'calendar' ? 'calendar' : 'email') + ' needs reconnecting';
+      card.setAttribute('aria-label', title);
+      card.appendChild(make('h3', 'mwp-heading', title));
+      var body = n.kind === 'tool'
+        ? 'I’ve noted that you asked for it.'
+        : (n.support_told
+          ? 'Our support team has been told and will reconnect it within one business day. Nothing to do on your side.'
+          : 'Email support@jobos.us and we’ll reconnect it within one business day.');
+      var msg = make('p', 'mwp-notice', body);
+      msg.setAttribute('role', 'status');
+      card.appendChild(msg);
+      var foot = make('div', 'mwp-panel__foot');
+      if (n.kind === 'reconnect' && !n.support_told) foot.appendChild(supportLink(n.what === 'calendar' ? 'calendar' : 'email'));
+      var ok = make('button', 'mwp-btn mwp-btn--secondary', 'Got it');
+      ok.type = 'button';
+      ok.addEventListener('click', function(){ dismissNotice(n.id); refresh(); });
+      foot.appendChild(ok);
+      card.appendChild(foot);
+      return card;
     }
     function outcomeCard(o){
       var card = make('article', 'mwp-panel mwp-panel--attention');
@@ -7097,6 +7166,7 @@ Sample Co</div>
       msg.setAttribute('role', 'status');
       card.appendChild(msg);
       var foot = make('div', 'mwp-panel__foot');
+      if (o.support) foot.appendChild(supportLink(o.support));
       var dismiss = make('button', 'mwp-btn mwp-btn--secondary', 'Dismiss');
       dismiss.type = 'button';
       dismiss.addEventListener('click', function(){
@@ -7407,10 +7477,14 @@ Sample Co</div>
             chip.className = reached ? 'mwp-status mwp-status--attention' : 'mwp-status mwp-status--critical';
             chip.textContent = reached ? 'Check calendar' : 'Not booked';
             setNote(chip.textContent + '. ' + res.data.execution.message);
+            // WP64: a reconnect line comes from the worker, which knows
+            // whether support was already told; there is no self-serve
+            // reconnect, so the app never invents one.
             keepOutcome(item, chip.className, chip.textContent, res.data.execution.stage === 'reconnect'
-              ? 'Not booked. Your Google connection needs reconnecting. Reconnect Google in Connected Apps, then ask WorkPal to try again.'
+              ? reconnectText(true, res.data.execution.support_told)
               : chip.textContent + '. ' + res.data.execution.message
-                + (reached ? ' Check your calendar before asking WorkPal again.' : ' Nothing was booked. Ask WorkPal to set it up again.'));
+                + (reached ? ' Check your calendar before asking WorkPal again.' : ' Nothing was booked. Ask WorkPal to set it up again.'),
+              res.data.execution.stage === 'reconnect' && !res.data.execution.support_told ? 'calendar' : null);
           } else {
             var why = res.data.execution && res.data.execution.message ? res.data.execution.message : '';
             var failed = res.data.state === 'failed';
@@ -7422,14 +7496,15 @@ Sample Co</div>
               : failed ? 'mwp-status mwp-status--critical' : 'mwp-status';
             chip.textContent = mayHaveSent ? 'Not confirmed' : failed ? 'Did not go through' : 'Approved';
             var text = stage === 'reconnect'
-              ? 'Not sent. Your Google connection needs reconnecting. Reconnect Google in Connected Apps, then ask WorkPal to try again.'
+              ? reconnectText(false, res.data.execution.support_told)
               : mayHaveSent
               ? 'We couldn’t confirm whether this went through. Check your Sent mail before asking WorkPal again.'
               : failed
               ? 'It did not go through' + (why ? ': ' + why : '.') + ' Nothing was sent. Ask WorkPal to set it up again.'
               : 'Approved, but it did not run' + (why ? ': ' + why : '.') + ' Nothing was sent yet.';
             setNote(text);
-            keepOutcome(item, chip.className, chip.textContent, text);
+            keepOutcome(item, chip.className, chip.textContent, text,
+              stage === 'reconnect' && !res.data.execution.support_told ? 'email' : null);
           }
           setTimeout(refresh, 2000);
         } else if (res.status === 409 && res.data.error === 'pin_required'){
@@ -7606,19 +7681,21 @@ Sample Co</div>
       var live = {};
       items.forEach(function(item){ live[item.id] = true; });
       var kept = outcomeOrder.filter(function(id){ return outcomes[id] && !live[id]; });
+      var notices = liveNotices(data);
       containers.forEach(function(box){
         box.innerHTML = '';
+        notices.forEach(function(n){ box.appendChild(noticeCard(n)); });
         kept.forEach(function(id){ box.appendChild(outcomeCard(outcomes[id])); });
         items.forEach(function(item){ box.appendChild(buildCard(item)); });
       });
       sections.forEach(function(section){
         var empty = section.querySelector('[data-queue-empty]');
-        if (empty && kept.length) empty.hidden = true;
+        if (empty && (kept.length || notices.length)) empty.hidden = true;
       });
       // WP61: the call view's "Waiting for you" shows only when
       // something is waiting (WP63: or a result still needs reading).
       var callQueue = document.getElementById('call-queue');
-      if (callQueue) callQueue.hidden = !(waiting || kept.length);
+      if (callQueue) callQueue.hidden = !(waiting || kept.length || notices.length);
     }
 
     function renderUnreachable(){

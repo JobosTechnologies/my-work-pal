@@ -591,7 +591,16 @@ class WorkspaceApiService:
         ]
         summary = self._bridge.queue_summary()
         by_state = summary.get("by_state") or {}
+        # WP64: cards the call put in the app (contained: never blocks
+        # the queue).
+        try:
+            from .connect_cards import recent_notices
+
+            notices = recent_notices(self._bridge.root)
+        except Exception:  # noqa: BLE001
+            notices = []
         return 200, {
+            "notices": notices,
             "items": items,
             "counts": {
                 "waiting": by_state.get("requested", 0),
@@ -1046,6 +1055,7 @@ class WorkspaceApiService:
                 "stage": outcome.stage,
                 "message": outcome.message,
                 "message_id": outcome.message_id,
+                "support_told": outcome.support_told,
             },
         }
 

@@ -47,11 +47,12 @@ def settled_line(status: dict[str, str]) -> str | None:
     if state == "failed":
         noun, done = ("invite", "booked") if calendar else ("email", "sent")
         if _needs_reconnect(status.get("error", "")):
+            from .foundation_bridge import reconnect_help
+
             return (
                 f"That {noun} didn't go through. Your Google connection needs "
-                f"reconnecting, so nothing was {done}. Reconnect Google in "
-                "Connected Apps, then ask me to set it up again. The details "
-                "are on your screen."
+                f"reconnecting, so nothing was {done}. "
+                + reconnect_help(bool(status.get("support_told")))
             )
         where = "your calendar" if calendar else "your Sent mail"
         return (
