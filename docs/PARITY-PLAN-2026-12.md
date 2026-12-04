@@ -299,6 +299,37 @@ branded consent screen, and its brief or call reads from it.
 
 **Proof:** the owner asks in Slack and gets an answer from real data.
 
+**Split (owner decision, 2026-12-04).** The owner wants WorkPal to work
+like a coworker in Slack. That ships in two parts:
+
+- **WP70a (launch week): the owner.**
+  - It uses the same model as calls (LiveKit Inference), so no new key.
+  - Its tools are a fixed allowlist: brief, queue, item status, find
+    contact, propose (email, invite, sheet row, doc), files, and note
+    a tool request. It has no approve, execute, cancel or read-back.
+  - A yes typed in Slack approves nothing. Approvals stay in the app
+    or on a call.
+  - Answers go only to the owner's own DM, a channel @mention
+    included.
+- **Teammates at launch.** A teammate who asks gets one fixed line,
+  at most once a day. The owner gets a DM saying who asked and what.
+  No model runs and no data reaches the teammate.
+- **What WorkPal may post in Slack.** Exactly two things post without
+  the queue: WorkPal's own reply in the owner's DM (like speaking to
+  the owner on a call), and the one fixed teammate line. Neither takes
+  a free channel. Every other post stays `slack.post`, queued and
+  approved.
+- **Usage.** Each answer is a model turn, capped per day by
+  `MWP_SLACK_DAILY_LIMIT`.
+- **WP70b (after launch): teammates.**
+  - Teammates link their own accounts.
+  - Their answers come from shared business info only, never the
+    owner's mail or calendar. The code enforces this with a separate
+    tool set.
+  - Their requests reach the owner's queue marked "Requested by".
+  - Approve buttons in Slack work for the owner only, checked on
+    every click, with no admin override.
+
 ### WP71: Meeting notes, live (Zoom, Teams, Meet)
 
 **Do:**
