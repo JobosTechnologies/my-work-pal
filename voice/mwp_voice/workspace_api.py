@@ -586,6 +586,9 @@ class WorkspaceApiService:
                 # carries when / guests / location / video / problem.
                 "kind": getattr(item, "kind", "email") or "email",
                 **(getattr(item, "calendar", None) or {}),
+                # WP72: a sheet row or a new doc ("kind", the file's
+                # title, and for a sheet the row's values).
+                **(getattr(item, "card", None) or {}),
             }
             for item in self._bridge.queue_items()
         ]

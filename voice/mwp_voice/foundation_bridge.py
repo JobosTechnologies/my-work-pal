@@ -75,6 +75,11 @@ class SpokenPreview:
     calendar_readback: str = ""
     calendar: dict[str, Any] | None = None
     calendar_marks: tuple[str, ...] = ()
+    # WP72: a sheet row or a new doc: its read-back, what a spoken turn
+    # must carry, and the fields the app card shows.
+    file_readback: str = ""
+    file_marks: tuple[str, ...] = ()
+    card: dict[str, Any] | None = None
 
     def readback_spoken_in(self, text: str) -> bool:
         """Whether one spoken turn carried this item's read-back.
@@ -88,6 +93,14 @@ class SpokenPreview:
             from .calendar_invite import marks_spoken
 
             return marks_spoken(self.calendar_marks, text)
+        if self.kind in ("sheet", "doc"):
+            import re as _re
+
+            said = _re.sub(r"\s+", " ", text or "")
+            marks = [_re.sub(r"\s+", " ", m) for m in self.file_marks if m]
+            return len(marks) == len(self.file_marks) and bool(marks) and all(
+                m in said for m in marks
+            )
         if not self.to or not self.subject:
             return False
         return self.to in text and self.subject in text
@@ -98,6 +111,8 @@ class SpokenPreview:
         local time, the place and every guest address spelled out."""
         if self.kind == "calendar":
             return self.calendar_readback
+        if self.kind in ("sheet", "doc"):
+            return self.file_readback
         return (
             f"To confirm: I will send an email to {self.to}, "
             f"with the subject '{self.subject}'. The message says: {self.body}"
@@ -151,6 +166,18 @@ def reconnect_help(support_told: bool) -> str:
         "Tap Email support in your app and we'll reconnect it within one "
         "business day. Then ask me to try again."
     )
+
+
+def _files_problem(error: str) -> str:
+    """WP72: a failed Drive, Sheets or Docs read, in plain words."""
+    if "SCOPE_NOT_GRANTED" in error:
+        return (
+            "WorkPal's Google connection doesn't include that yet, so I "
+            "can't open it."
+        )
+    if _needs_reconnect(error):
+        return "Your Google connection needs reconnecting, so I can't open it right now."
+    return "I couldn't open that just now."
 
 
 def _needs_reconnect(error: str) -> bool:
@@ -507,7 +534,7 @@ class VoiceBridge:
 
         from datetime import datetime, timezone as _tz
 
-        from . import calendar_invite
+        from . import calendar_invite, google_files
 
         now = datetime.now(_tz.utc)
         items: list[SpokenPreview] = []
@@ -530,6 +557,14 @@ class VoiceBridge:
                     ),
                     "calendar": calendar_invite.card_fields(payload, tz),
                     "calendar_marks": tuple(calendar_invite.readback_marks(payload, tz)),
+                }
+            elif google_files.owns(action_type, payload):
+                card = google_files.card_fields(action_type, payload)
+                calendar_extra = {
+                    "kind": card["kind"],
+                    "file_readback": google_files.readback(action_type, payload),
+                    "file_marks": google_files.readback_marks(action_type, payload),
+                    "card": card,
                 }
             items.append(
                 SpokenPreview(
@@ -885,6 +920,12 @@ class VoiceBridge:
             return None
         if str(action.get("type") or "") == calendar_invite.CALENDAR_CREATE:
             return calendar_invite.payload_problem(action.get("payload") or {})
+        from . import google_files
+
+        if google_files.owns(str(action.get("type") or ""), action.get("payload")):
+            return google_files.payload_problem(
+                str(action.get("type")), action.get("payload") or {}
+            )
         return None
 
     def calendar_vendor(self) -> str:
@@ -938,6 +979,94 @@ class VoiceBridge:
         return calendar_invite.find_guests(
             query, messages, exclude=self.owner_addresses()
         )[:limit]
+
+    # -- WP72: Docs, Sheets and Drive (reads free, writes queued) ---------
+
+    def find_files(self, words: str, kind: str = "") -> str:
+        """Search the owner's Drive by name. A read; nothing changes."""
+        from . import google_files
+
+        query = google_files.drive_query(words, kind)
+        if query is None:
+            return "Say a word from the file's name, and I'll look for it."
+        search = getattr(self._mailbox, "files_search", None)
+        if search is None:
+            return "Drive isn't connected to WorkPal for this business."
+        files = search(query, max_results=google_files.MAX_FOUND) or []
+        problem = getattr(self._mailbox, "last_files_error", None)
+        if not files and problem:
+            return _files_problem(str(problem))
+        return google_files.found_text(words, files)
+
+    def files_supported(self) -> bool:
+        """WP72: Drive, Sheets and Docs exist only on a Google workspace."""
+        from . import google_files
+
+        if self._provider == "m365":
+            return False
+        supports = getattr(self._mailbox, "supports", None)
+        if supports is None or getattr(self._mailbox, "files_search", None) is None:
+            return False
+        try:
+            return all(supports(t) for t in google_files.WRITE_TYPES)
+        except Exception:  # noqa: BLE001 - unknown means no
+            return False
+
+    def _file_meta(self, file_id: str) -> dict[str, Any]:
+        get = getattr(self._mailbox, "files_get", None)
+        return (get(file_id) or {}) if get is not None else {}
+
+    def read_sheet(self, file_id: str) -> str:
+        from . import google_files
+
+        if not google_files.file_id_ok(file_id):
+            return "I haven't found that sheet yet. Tell me a word from its name."
+        meta = self._file_meta(file_id)
+        if str(meta.get("mimeType") or "") != google_files.SHEET_MIME:
+            return "That file isn't a Google Sheet, or I can't open it."
+        try:
+            data = self._mailbox.sheets_read(file_id)
+        except Exception as exc:  # noqa: BLE001 - said plainly, never raw
+            return _files_problem(str(exc))
+        return google_files.sheet_text(str(meta.get("name") or "untitled"), data)
+
+    def read_doc(self, file_id: str) -> str:
+        from . import google_files
+
+        if not google_files.file_id_ok(file_id):
+            return "I haven't found that doc yet. Tell me a word from its name."
+        try:
+            data = self._mailbox.docs_read(file_id)
+        except Exception as exc:  # noqa: BLE001
+            return _files_problem(str(exc))
+        return google_files.doc_text(data)
+
+    def propose_sheet_row(self, file_id: str, values: Any) -> dict[str, Any]:
+        """Queue one row for a sheet (adds nothing until the owner's yes).
+
+        Raises google_files.FileRefused with a sentence to say."""
+        import state_db
+
+        from . import google_files
+
+        meta = self._file_meta(file_id) if google_files.file_id_ok(file_id) else {}
+        plan = google_files.plan_sheet_row(file_id, meta, list(values or []))
+        return state_db.create_pending_action(
+            self._config, google_files.SHEETS_APPEND, self._provider,
+            plan.spreadsheet_id, plan.payload(), summary=plan.summary(),
+        )
+
+    def propose_doc(self, title: str, body: str) -> dict[str, Any]:
+        """Queue a new doc (creates nothing until the owner's yes)."""
+        import state_db
+
+        from . import google_files
+
+        plan = google_files.plan_doc(title, body)
+        return state_db.create_pending_action(
+            self._config, google_files.DOCS_CREATE, self._provider,
+            plan.title, plan.payload(), summary=plan.summary(),
+        )
 
     def propose_calendar_invite(
         self,
@@ -1022,7 +1151,7 @@ class VoiceBridge:
                 "not_approved",
                 f"Action is {action.get('state')!r}; only an approved action can run.",
             )
-        from . import calendar_invite
+        from . import calendar_invite, google_files
 
         action_type = str(action.get("type") or action.get("action_type") or "")
         payload = action.get("payload") or {}
@@ -1043,6 +1172,15 @@ class VoiceBridge:
                     "it up again.",
                 )
             call = _calendar_call
+        elif google_files.owns(action_type, payload):
+            problem = google_files.payload_problem(action_type, payload)
+            if problem is not None:
+                return ExecutionOutcome(
+                    False, "invalid",
+                    f"This can't run because {problem}. Nothing was changed. "
+                    "Cancel it and ask me to set it up again.",
+                )
+            call = google_files.provider_call
         else:
             # Never claimed: the action stays approved, untouched.
             return ExecutionOutcome(
@@ -1055,6 +1193,18 @@ class VoiceBridge:
         if not result.ok:
             stage = str(result.stage)
             is_cal = action_type == calendar_invite.CALENDAR_CREATE
+            if action_type in google_files.WRITE_TYPES and _needs_reconnect(
+                str(result.error or "")
+            ):
+                # Never recorded as email: Gmail may be fine. Support is
+                # not alerted for Drive, so the owner is told how to ask.
+                return ExecutionOutcome(
+                    False,
+                    "reconnect",
+                    "It didn't go through: your Google connection needs "
+                    "reconnecting. Nothing was changed. " + reconnect_help(False),
+                    support_told=False,
+                )
             if _needs_reconnect(str(result.error or "")):
                 # WP63: the connection could not even be used (an
                 # expired token that could not be refreshed), so it did
@@ -1081,6 +1231,19 @@ class VoiceBridge:
                     + reconnect_help(told),
                     support_told=told,
                 )
+            if action_type in google_files.WRITE_TYPES and stage in ("call", "provider"):
+                # Google may have been reached: never "nothing changed".
+                where = (
+                    f"your '{payload.get('title')}' sheet"
+                    if action_type == google_files.SHEETS_APPEND
+                    else "your Drive"
+                )
+                return ExecutionOutcome(
+                    False,
+                    stage,
+                    f"I couldn't confirm that went through. Please check {where} "
+                    "first, so we don't add it twice.",
+                )
             if (
                 action_type == calendar_invite.CALENDAR_CREATE
                 and stage in ("call", "provider")
@@ -1106,6 +1269,18 @@ class VoiceBridge:
                 vendor = str(payload.get("vendor") or self.calendar_vendor())
                 message += f", and {vendor} sent " + _join_names(guests) + " the invite"
             return ExecutionOutcome(True, "executed", message + ".", data.get("id"))
+        if action_type == google_files.SHEETS_APPEND:
+            return ExecutionOutcome(
+                True, "executed",
+                f"Done. The row is in your '{payload.get('title')}' sheet.",
+                data.get("updated_range") or None,
+            )
+        if action_type == google_files.DOCS_CREATE:
+            return ExecutionOutcome(
+                True, "executed",
+                f"Done. Your new doc '{payload.get('title')}' is in your Drive.",
+                data.get("id") or None,
+            )
         return ExecutionOutcome(
             True, "executed", "Sent through the guarded path.", data.get("message_id")
         )

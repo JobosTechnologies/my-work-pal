@@ -7095,8 +7095,8 @@ Sample Co</div>
     }
     // WP64: there is no self-serve Google reconnect; support renews it.
     // The worker says whether support was already told.
-    function reconnectText(isCal, told){
-      return (isCal ? 'Not booked.' : 'Not sent.') + ' Your Google connection needs reconnecting. '
+    function reconnectText(notYet, told){
+      return notYet + ' Your Google connection needs reconnecting. '
         + (told
           ? 'Our support team has been told and will reconnect it within one business day.'
           : 'Email support@jobos.us and we’ll reconnect it within one business day.')
@@ -7249,6 +7249,15 @@ Sample Co</div>
       // an email envelope; one that can never run says so and offers
       // no approve button.
       var isCal = item.kind === 'calendar';
+      // WP72: each kind in its own words; a sheet row is never "sent".
+      var kind = item.kind === 'sheet' || item.kind === 'doc' ? item.kind : (isCal ? 'calendar' : 'email');
+      var W = {
+        email: { approve: 'Approve and send', yes: 'Yes, send it', done: 'Sent', notYet: 'Not sent.', where: 'your Sent mail', nothing: 'Nothing was sent.' },
+        calendar: { approve: 'Approve and book', yes: 'Yes, book it', done: 'Booked', notYet: 'Not booked.', where: 'your calendar', nothing: 'Nothing was booked.' },
+        sheet: { approve: 'Approve and add', yes: 'Yes, add it', done: 'Added', notYet: 'Not added.', where: 'your \u2018' + (item.file_title || '') + '\u2019 sheet', nothing: 'Nothing was changed.' },
+        doc: { approve: 'Approve and create', yes: 'Yes, create it', done: 'Created', notYet: 'Not created.', where: 'your Drive', nothing: 'Nothing was changed.' }
+      }[kind];
+      var isFile = kind === 'sheet' || kind === 'doc';
       function guestText(g){ return g.name ? g.name + ' \u00b7 ' + g.address : g.address; }
       function guestRow(g){
         var dd = make('dd');
@@ -7288,7 +7297,17 @@ Sample Co</div>
         if (item.description){ calEnv.appendChild(make('dt', null, 'Note on the invite')); calEnv.appendChild(make('dd', null, item.description)); }
         if (calEnv.childNodes.length) card.appendChild(calEnv);
       }
-      if (!isCal && (item.to || item.subject)){
+      if (isFile){
+        var fileEnv = make('dl', 'mwp-envelope');
+        fileEnv.appendChild(make('dt', null, kind === 'sheet' ? 'Sheet' : 'New doc'));
+        fileEnv.appendChild(make('dd', null, item.file_title || ''));
+        if (kind === 'sheet'){
+          fileEnv.appendChild(make('dt', null, 'New row'));
+          fileEnv.appendChild(make('dd', null, (item.row || []).join(' \u00b7 ')));
+        }
+        card.appendChild(fileEnv);
+      }
+      if (!isCal && !isFile && (item.to || item.subject)){
         var env = make('dl', 'mwp-envelope');
         if (item.to){ env.appendChild(make('dt', null, 'To')); env.appendChild(make('dd', null, item.to)); }
         if (item.subject){ env.appendChild(make('dt', null, 'Subject')); env.appendChild(make('dd', null, item.subject)); }
@@ -7304,7 +7323,7 @@ Sample Co</div>
       rb.appendChild(rbLines);
       var rbFoot = make('div', 'mwp-readback__foot');
       rbFoot.hidden = true;
-      var yesBtn = make('button', 'mwp-btn mwp-btn--primary', isCal ? 'Yes, book it' : 'Yes, send it');
+      var yesBtn = make('button', 'mwp-btn mwp-btn--primary', W.yes);
       yesBtn.type = 'button';
       var noBtn = make('button', 'mwp-btn mwp-btn--secondary', 'Not yet');
       noBtn.type = 'button';
@@ -7346,7 +7365,7 @@ Sample Co</div>
       card.appendChild(pinBox);
 
       var actions = make('div', 'mwp-panel__foot');
-      var approveBtn = make('button', 'mwp-btn mwp-btn--primary', isCal ? 'Approve and book' : 'Approve and send');
+      var approveBtn = make('button', 'mwp-btn mwp-btn--primary', W.approve);
       approveBtn.type = 'button';
       if (calProblem) approveBtn.hidden = true;
       var rejectBtn = make('button', calProblem ? 'mwp-btn mwp-btn--primary' : 'mwp-btn mwp-btn--secondary', 'Reject');
@@ -7372,6 +7391,8 @@ Sample Co</div>
         ? 'This can\u2019t be booked, so nothing will happen. Reject it to clear it.'
         : isCal
         ? 'Nothing is booked or sent until you approve with your PIN.'
+        : isFile
+        ? 'Nothing is ' + (kind === 'sheet' ? 'added' : 'created') + ' until you approve. WorkPal reads it back and waits for your yes.'
         : 'Nothing sends until you approve. WorkPal reads it back and waits for your yes.'));
 
       var timer = null;
@@ -7390,6 +7411,12 @@ Sample Co</div>
           if (item.description) lines.push('Note on the invite: ' + item.description);
           return lines;
         }
+        if (kind === 'sheet'){
+          lines.push('Sheet: ' + (item.file_title || ''));
+          lines.push('New row: ' + (item.row || []).join(' \u00b7 '));
+          return lines;
+        }
+        if (kind === 'doc') lines.push('New doc: ' + (item.file_title || ''));
         if (item.to) lines.push('To: ' + item.to);
         if (item.subject) lines.push('Subject: ' + item.subject);
         if (item.body){
@@ -7459,7 +7486,7 @@ Sample Co</div>
       }
       approveBtn.addEventListener('click', startReadback);
       noBtn.addEventListener('click', function(){
-        stopReadback(isCal ? 'Not booked. It stays in your queue, waiting for your yes.' : 'Not sent. It stays in your queue, waiting for your yes.');
+        stopReadback(W.notYet + ' It stays in your queue, waiting for your yes.');
       });
       function handleApprove(res){
         yesBtn.disabled = false;
@@ -7470,8 +7497,8 @@ Sample Co</div>
           pinBox.hidden = true;
           if (res.data.state === 'executed'){
             chip.className = 'mwp-status mwp-status--positive';
-            chip.textContent = isCal ? 'Booked' : 'Sent';
-            setNote(isCal
+            chip.textContent = W.done;
+            setNote(isFile ? res.data.execution.message : isCal
               ? ((item.guests || []).length ? 'Done. It is on your calendar, and Google sent the invite.' : 'Done. It is on your calendar.')
               : 'Sent. It is on the record in your audit log.');
           } else if (isCal && res.data.execution && res.data.execution.message){
@@ -7483,7 +7510,7 @@ Sample Co</div>
             // whether support was already told; there is no self-serve
             // reconnect, so the app never invents one.
             keepOutcome(item, chip.className, chip.textContent, res.data.execution.stage === 'reconnect'
-              ? reconnectText(true, res.data.execution.support_told)
+              ? reconnectText(W.notYet, res.data.execution.support_told)
               : chip.textContent + '. ' + res.data.execution.message
                 + (reached ? ' Check your calendar before asking WorkPal again.' : ' Nothing was booked. Ask WorkPal to set it up again.'),
               res.data.execution.stage === 'reconnect' && !res.data.execution.support_told ? 'calendar' : null);
@@ -7498,15 +7525,15 @@ Sample Co</div>
               : failed ? 'mwp-status mwp-status--critical' : 'mwp-status';
             chip.textContent = mayHaveSent ? 'Not confirmed' : failed ? 'Did not go through' : 'Approved';
             var text = stage === 'reconnect'
-              ? reconnectText(false, res.data.execution.support_told)
+              ? reconnectText(W.notYet, res.data.execution.support_told)
               : mayHaveSent
-              ? 'We couldn’t confirm whether this went through. Check your Sent mail before asking WorkPal again.'
+              ? 'We couldn’t confirm whether this went through. Check ' + W.where + ' before asking WorkPal again.'
               : failed
-              ? 'It did not go through' + (why ? ': ' + why : '.') + ' Nothing was sent. Ask WorkPal to set it up again.'
-              : 'Approved, but it did not run' + (why ? ': ' + why : '.') + ' Nothing was sent yet.';
+              ? 'It did not go through' + (why ? ': ' + why : '.') + ' ' + W.nothing + ' Ask WorkPal to set it up again.'
+              : 'Approved, but it did not run' + (why ? ': ' + why : '.') + ' ' + W.nothing;
             setNote(text);
             keepOutcome(item, chip.className, chip.textContent, text,
-              stage === 'reconnect' && !res.data.execution.support_told ? 'email' : null);
+              stage === 'reconnect' && !res.data.execution.support_told ? (isFile ? 'Google Drive' : isCal ? 'calendar' : 'email') : null);
           }
           setTimeout(refresh, 2000);
         } else if (res.status === 409 && res.data.error === 'pin_required'){
@@ -7543,12 +7570,12 @@ Sample Co</div>
             // the worker's own state, and keep the card on screen.
             var now = res.data.state;
             if (now === 'executed'){
-              keepOutcome(item, 'mwp-status mwp-status--positive', isCal ? 'Booked' : 'Sent',
+              keepOutcome(item, 'mwp-status mwp-status--positive', W.done,
                 'It already went through' + (isCal ? ', and it is on your calendar.' : '.'));
             } else if (now === 'failed'){
               keepOutcome(item, 'mwp-status mwp-status--critical', 'Did not go through',
                 'It did not go through, or we couldn’t confirm it. Check '
-                + (isCal ? 'your calendar' : 'your Sent mail') + ' before asking WorkPal again.');
+                + W.where + ' before asking WorkPal again.');
             } else {
               keepOutcome(item, 'mwp-status', 'No longer waiting', why409);
             }
@@ -7565,7 +7592,7 @@ Sample Co</div>
       // confirm, keep the card, and point at where to check.
       function unconfirmed(){
         var text = 'We couldn’t confirm whether this went through. Check '
-          + (isCal ? 'your calendar' : 'your Sent mail') + ' before asking WorkPal again.';
+          + W.where + ' before asking WorkPal again.';
         stopReadback(text);
         chip.className = 'mwp-status mwp-status--attention';
         chip.textContent = 'Not confirmed';
@@ -7597,7 +7624,7 @@ Sample Co</div>
       });
       pinCancel.addEventListener('click', function(){
         pinInput.value = '';
-        stopReadback(isCal ? 'Not booked. It stays in your queue, waiting for your yes.' : 'Not sent. It stays in your queue, waiting for your yes.');
+        stopReadback(W.notYet + ' It stays in your queue, waiting for your yes.');
       });
       rejectBtn.addEventListener('click', function(){
         rejectBtn.disabled = true;

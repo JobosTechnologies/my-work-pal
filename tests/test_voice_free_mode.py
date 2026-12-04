@@ -374,6 +374,11 @@ def test_free_agent_exposes_the_bridge_tools(tmp_path, monkeypatch):
         "item_status",
         "note_tool_request",
         "end_call",
+        "find_files",
+        "read_sheet",
+        "read_doc",
+        "propose_sheet_row",
+        "propose_doc",
     }
     assert not any("approve" in name or "confirm" in name for name in names)
     bridge.close()

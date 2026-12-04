@@ -602,6 +602,31 @@ class _FreeAgent:
                 return self._mwp_state.propose_email(to, subject, body)
 
             @function_tool()
+            async def find_files(self, words: str, kind: str = "") -> str:
+                """Find a file in the owner's Google Drive by a word from its name. kind is 'sheet', 'doc' or empty. Reads only."""
+                return self._mwp_state.find_files(words, kind)
+
+            @function_tool()
+            async def read_sheet(self, file_id: str) -> str:
+                """Read a Google Sheet the find_files tool found, by its id. Reads only."""
+                return self._mwp_state.read_sheet(file_id)
+
+            @function_tool()
+            async def read_doc(self, file_id: str) -> str:
+                """Read a Google Doc the find_files tool found, by its id. Reads only."""
+                return self._mwp_state.read_doc(file_id)
+
+            @function_tool()
+            async def propose_sheet_row(self, file_id: str, values: list[str]) -> str:
+                """Propose adding one row to a Google Sheet found with find_files; values are the cells in column order. This queues it for approval; it does NOT change the sheet."""
+                return self._mwp_state.propose_sheet_row(file_id, values)
+
+            @function_tool()
+            async def propose_doc(self, title: str, body: str) -> str:
+                """Propose creating a Google Doc in the owner's Drive with this title and text. This queues it for approval; it does NOT create anything."""
+                return self._mwp_state.propose_doc(title, body)
+
+            @function_tool()
             async def find_contact(self, name: str) -> str:
                 """Look up a person's email address by name, from people the owner has emailed with. Reads only."""
                 return self._mwp_state.find_contact(name)

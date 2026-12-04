@@ -37,7 +37,10 @@ def _needs_reconnect(error: str) -> bool:
 def settled_line(status: dict[str, str]) -> str | None:
     """What to tell the owner when an item reaches this state, or None."""
     state = status.get("state", "")
-    calendar = _is_calendar(status.get("type", ""))
+    action_type = status.get("type", "")
+    if action_type in ("sheets.append", "docs.create"):
+        return _file_settled_line(action_type, state)
+    calendar = _is_calendar(action_type)
     if state == "executed":
         return (
             "Good news: that meeting is booked on your calendar."
@@ -59,6 +62,21 @@ def settled_line(status: dict[str, str]) -> str | None:
             f"That {noun} didn't go through, and I couldn't confirm whether "
             f"anything was {done}. Please check {where} before asking me "
             "again. The details are on your screen."
+        )
+    return None
+
+
+def _file_settled_line(action_type: str, state: str) -> str | None:
+    """WP72: a sheet row or new doc, in its own words."""
+    sheet = action_type == "sheets.append"
+    if state == "executed":
+        return "That row is in your sheet." if sheet else "Your new doc is in your Drive."
+    if state == "failed":
+        where = "the sheet" if sheet else "your Drive"
+        return (
+            "That didn't go through, and I couldn't confirm whether anything "
+            f"changed. Please check {where} first, so we don't add it twice. "
+            "The details are on your screen."
         )
     return None
 

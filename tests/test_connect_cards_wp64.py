@@ -128,12 +128,13 @@ def test_the_app_api_carries_whether_support_was_told():
 
 def test_the_app_shows_the_support_path_with_a_button():
     html = APP.read_text(encoding="utf-8")
-    assert "function reconnectText(isCal, told){" in html
+    # WP72: the "not done" words now come from the card's kind.
+    assert "function reconnectText(notYet, told){" in html
     assert "Our support team has been told and will reconnect it within one business day." in html
     assert "Email support@jobos.us and we’ll reconnect it within one business day." in html
     assert "if (o.support) foot.appendChild(supportLink(o.support));" in html
-    assert "reconnectText(true, res.data.execution.support_told)" in html
-    assert "reconnectText(false, res.data.execution.support_told)" in html
+    assert html.count("reconnectText(W.notYet, res.data.execution.support_told)") == 2
+    assert "notYet: 'Not sent.'" in html and "notYet: 'Not booked.'" in html
 
 
 # ---------------------------------------------------------------------------
