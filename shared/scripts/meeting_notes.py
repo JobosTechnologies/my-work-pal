@@ -66,6 +66,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
+import threading
 import re
 import sys
 from datetime import datetime, timedelta, timezone
@@ -248,22 +250,56 @@ def summarize_transcript(
     """Run the summarizer seam and normalize its output shape."""
     fn = summarizer or default_summarizer
     out = fn(transcript_text, meeting) or {}
+    # WP71: a recipient must be one of the meeting's attendees. The
+    # transcript is untrusted (anyone in the call can say "email
+    # evil@x.com"), so any other address is dropped, whatever the
+    # summarizer returned. The item still only queues, unsent. A file
+    # the owner dropped in by hand has no calendar entry and no
+    # attendee list; there the recipient stands, for the owner's read-back.
+    attendees = {str(a).strip().lower() for a in (meeting.get("attendees") or []) if str(a).strip()}
+    on_calendar = bool(attendees) or bool(str(meeting.get("join_url") or "").strip())
     items: list[dict[str, Any]] = []
     for item in out.get("action_items") or []:
         if isinstance(item, Mapping):
             kind = str(item.get("kind") or "info")
+            recipient = str(item.get("recipient") or "").strip()
+            if on_calendar and recipient.lower() not in attendees:
+                recipient = ""
             items.append({
                 "text": str(item.get("text") or "").strip(),
                 "kind": kind if kind in ("email", "schedule", "info") else "info",
-                "recipient": str(item.get("recipient") or ""),
+                "recipient": recipient,
+                # WP71: who does it, and the line it came from.
+                "owner": str(item.get("owner") or "").strip()[:80],
+                "quote": str(item.get("quote") or "").strip()[:240],
             })
         elif isinstance(item, str) and item.strip():
-            items.append({"text": item.strip(), "kind": "info", "recipient": ""})
+            items.append({"text": item.strip(), "kind": "info", "recipient": "",
+                          "owner": "", "quote": ""})
+
+    def _texts(name: str, cap: int) -> list[str]:
+        return [str(x).strip() for x in out.get(name) or [] if str(x).strip()][:cap]
+
+    meeting_type = str(out.get("meeting_type") or "").strip().lower()
     return {
         "summary": str(out.get("summary") or "").strip(),
         "decisions": [str(d).strip() for d in out.get("decisions") or [] if str(d).strip()],
         "action_items": [i for i in items if i["text"]],
+        "open_questions": _texts("open_questions", 6),
+        "risks": _texts("risks", 6),
+        "meeting_type": meeting_type if meeting_type in MEETING_TYPES else "",
     }
+
+
+# WP71: the meeting types the AI notes adjust their emphasis for.
+MEETING_TYPES = {
+    "sales": "sales call",
+    "standup": "standup",
+    "one_on_one": "one-on-one",
+    "interview": "interview",
+    "client": "client check-in",
+    "general": "meeting",
+}
 
 
 # ─── sources ──────────────────────────────────────────────────────────
@@ -406,6 +442,10 @@ def _note_text(
         meta.append(f"When: {meeting['start']}")
     if meeting.get("attendees"):
         meta.append("Attendees: " + ", ".join(str(a) for a in meeting["attendees"]))
+    if sections.get("meeting_type"):
+        meta.append("Type: " + MEETING_TYPES.get(str(sections["meeting_type"]), "meeting"))
+    if meeting.get("joined_on_request"):
+        meta.append("WorkPal joined this meeting at the owner's request.")
     if meta:
         lines += meta + [""]
     lines += ["## Summary", "", str(sections.get("summary") or "_(no summary)_"), ""]
@@ -417,9 +457,15 @@ def _note_text(
     if items:
         for item in items:
             marker = "queued for review" if item["text"] in queued_texts else "in this note only"
-            lines.append(f"- {item['text']} _({marker})_")
+            who = f"{item['owner']}: " if item.get("owner") else ""
+            lines.append(f"- {who}{item['text']} _({marker})_")
+            if item.get("quote"):
+                lines.append(f"  > {item['quote']}")
     else:
         lines.append("- None recorded.")
+    for heading, key in (("Open questions", "open_questions"), ("Risks and blockers", "risks")):
+        lines += ["", f"## {heading}", ""]
+        lines += [f"- {x}" for x in sections.get(key) or []] or ["- None recorded."]
     lines += ["", "## Transcript", "", transcript_text.strip(), ""]
     return "\n".join(lines)
 
@@ -489,6 +535,35 @@ def _queue_action_items(
 
 
 # ─── the intake run ───────────────────────────────────────────────────
+
+
+RECENT_FILENAME = "recent.json"
+RECENT_KEEP = 20
+
+
+def record_recent(meetings_dir: Path, record: Mapping[str, Any]) -> None:
+    """WP71: keep a short structured list of the latest notes for the
+    app card, the brief's opening line and the owner's Slack DM. No
+    transcript text: summary, decisions and action items only."""
+    path = Path(meetings_dir) / "notes" / RECENT_FILENAME
+    items = read_recent(meetings_dir)
+    items = [i for i in items if i.get("key") != record.get("key")] + [dict(record)]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump({"notes": items[-RECENT_KEEP:]}, handle)
+    os.replace(tmp, path)
+
+
+def read_recent(meetings_dir: Path) -> list[dict[str, Any]]:
+    """The recent note records, oldest first; [] when none."""
+    try:
+        data = json.loads((Path(meetings_dir) / "notes" / RECENT_FILENAME).read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    notes = data.get("notes") if isinstance(data, Mapping) else None
+    return [dict(n) for n in notes if isinstance(n, Mapping)] if isinstance(notes, list) else []
 
 
 def _load_state(meetings_dir: Path) -> dict[str, Any]:
@@ -624,6 +699,29 @@ def run_intake(
                 "queued": len(queued),
             }
             _save_state(meetings_dir, state)
+            record_recent(meetings_dir, {
+                "key": key,
+                "title": str(meeting.get("title") or candidate["label"])[:160],
+                "start": str(meeting.get("start") or ""),
+                "platform": str(meeting.get("platform") or ""),
+                "summary": sections["summary"][:1200],
+                "decisions": [d[:300] for d in sections["decisions"][:5]],
+                "action_items": [
+                    {"text": i["text"][:300], "kind": i["kind"],
+                     "owner": i.get("owner", ""),
+                     "queued": i["text"] in {q["text"] for q in queued}}
+                    for i in sections["action_items"][:8]
+                ],
+                "open_questions": [q[:300] for q in sections.get("open_questions") or []][:4],
+                "risks": [r[:300] for r in sections.get("risks") or []][:4],
+                "meeting_type": sections.get("meeting_type", ""),
+                "joined_on_request": bool(meeting.get("joined_on_request")),
+                "captured": True,
+                "queued": len(queued),
+                "note": f"meetings/notes/{note_name}",
+                "written_at": now.isoformat(),
+            })
+            result.setdefault("records", []).append(key)
             result["processed"] += 1
             result["notes"].append(f"meetings/notes/{note_name}")
             result["queued"] += len(queued)

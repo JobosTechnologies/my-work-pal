@@ -208,6 +208,7 @@ says the action is not approved, do not argue and do not retry: tell the \
 caller it has not gone out, and ask again.
 - If the caller asks why something happened, check the audit trail and \
 answer from it, not from memory.
+- Meeting notes: WorkPal can join an online meeting as a notes bot. To see which meetings are coming up and whether notes are on, use upcoming_meetings. When the owner says to take notes in a meeting (or not), use take_meeting_notes or skip_meeting_notes with that meeting's id, then say what the tool says.
 - WorkPal works with the owner's Google mail and calendar today. If the \
 owner asks for something that needs another tool (for example HubSpot, \
 Salesforce, QuickBooks, Slack or Outlook), never just say no. Note it \
@@ -673,6 +674,85 @@ class FreeCallState:
             f"review queue. Read this back to the owner, word for word, and "
             f"ask for a clear yes before anything is booked or sent:" + "\n" + readback
         )
+
+    # -- WP71: which meetings WorkPal takes notes in -------------------
+
+    def _meetings(self) -> list[dict[str, Any]]:
+        lister = getattr(self._bridge, "upcoming_meetings", None)
+        if lister is None:
+            return []
+        try:
+            return lister() or []
+        except Exception:  # noqa: BLE001 - say we couldn't, never guess
+            return []
+
+    _NOTES_OFF = ("Meeting notes aren't switched on for this business yet. "
+                  "WorkPal support turns them on.")
+
+    def _notes_off(self) -> str | None:
+        from providers.meeting_bot import meeting_notes_enabled
+
+        return None if meeting_notes_enabled() else self._NOTES_OFF
+
+    def upcoming_meetings(self) -> str:
+        """Today's and tomorrow's online meetings and whether notes are on."""
+        from .meeting_followup import meeting_line
+
+        if (refusal := self._refused() or self._notes_off()) is not None:
+            return refusal
+        meetings = self._meetings()
+        if not meetings:
+            return ("No online meetings with a join link are on the calendar "
+                    "for today or tomorrow.")
+        tz = None
+        resolver = getattr(self._bridge, "owner_timezone", None)
+        if resolver is not None:
+            try:
+                tz = resolver()
+            except Exception:  # noqa: BLE001
+                tz = None
+        return "\n".join(meeting_line(m, tz) for m in meetings)
+
+    def _choose(self, meeting_id: str, choice: str, about: str = "") -> str:
+        if (refusal := self._refused() or self._notes_off()) is not None:
+            return refusal
+        meeting = next((m for m in self._meetings() if str(m.get("id")) == str(meeting_id)), None)
+        if meeting is None:
+            return ("Tell the owner: I can only set up notes for meetings today "
+                    "or tomorrow. Ask me again the day before. (For you: use an id "
+                    "from upcoming_meetings. Do not guess.)")
+        title = str(meeting.get("title") or "that meeting")
+        live = getattr(self._bridge, "bot_in_meeting", lambda _id: False)(str(meeting_id))
+        if choice == "skip" and live:
+            return (f"WorkPal Notes is already in '{title}'. To stop it now, remove "
+                    "WorkPal Notes from the call. Otherwise it leaves when the "
+                    "meeting ends. Say exactly that.")
+        if choice == "join" and not str(meeting.get("join_url") or "").strip():
+            return f"'{title}' has no Zoom, Meet or Teams link, so I can't join it."
+        if about.strip():
+            self._bridge.choose_meeting_notes(str(meeting_id), choice, title, about.strip())
+        else:
+            self._bridge.choose_meeting_notes(str(meeting_id), choice, title)
+        if choice == "skip":
+            return f"Done: WorkPal won't take notes in '{title}'."
+        # Re-read: the decision now reflects the owner's choice.
+        after = next((m for m in self._meetings() if str(m.get("id")) == str(meeting_id)), meeting)
+        bot = after.get("bot") or {}
+        if not bot.get("will_join"):
+            return ("I've saved that, but meeting notes aren't switched on for your "
+                    "business yet, so I can't join. WorkPal support turns them on.")
+        return (f"Got it. WorkPal Notes will join '{title}' and post in the meeting "
+                "chat that it's taking notes.")
+
+    def take_meeting_notes(self, meeting_id: str, about: str = "") -> str:
+        """The owner's word: take notes in this one meeting. ``about`` is
+        what the owner said the meeting is for, if they said; it steers
+        the notes."""
+        return self._choose(meeting_id, "join", about)
+
+    def skip_meeting_notes(self, meeting_id: str) -> str:
+        """The owner's word: don't take notes in this one meeting."""
+        return self._choose(meeting_id, "skip")
 
     # -- WP72: Docs, Sheets and Drive -----------------------------------
 

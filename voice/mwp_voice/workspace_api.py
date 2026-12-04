@@ -16,6 +16,9 @@ Endpoints (all require ``Authorization: Bearer <token>``):
 * ``GET /internal/queue`` — the workspace's waiting Review Queue
   items, with the fields the app renders (summary, what, why, risk,
   and the read-back fields: to, subject, body), plus queue counts.
+* ``GET /internal/meetings`` — WP71: the app's "From your meetings"
+  card: recent meeting notes (title, start, summary, decisions,
+  follow-ups, how many wait for approval). Never the transcript.
 * ``GET /internal/scan`` — the latest daily run's record from the
   workspace's ``.runs`` (run id, date, outcome, start/finish), or
   ``{"scan": null}`` when no daily run is recorded. The scan counts
@@ -574,6 +577,111 @@ class WorkspaceApiService:
         }
 
     # -- reads ---------------------------------------------------------
+
+    def meetings(self) -> tuple[int, dict[str, Any]]:
+        """WP71: the app's meetings card. Off: {"enabled": false} and nothing else."""
+        from providers.meeting_bot import (
+            load_join_choices, load_meeting_scope, meeting_notes_enabled)
+
+        from .meeting_followup import app_cards
+
+        env = self._voice_env()
+        if not meeting_notes_enabled(env):
+            return 200, {"enabled": False, "meetings": [], "upcoming": []}
+        root = self._bridge.root
+        try:
+            cards = app_cards(root)
+        except Exception as exc:  # noqa: BLE001 - an empty card, never a crash
+            logger.warning("meetings card failed (%s)", type(exc).__name__)
+            cards = []
+        upcoming: list[dict[str, Any]] = []
+        try:
+            choices = load_join_choices(root, env=env)
+            for m in self._bridge.upcoming_meetings()[:8]:
+                bot = m.get("bot") or {}
+                upcoming.append({
+                    "id": str(m.get("id") or ""),
+                    "title": str(m.get("title") or "Meeting"),
+                    "start": str(m.get("start") or ""),
+                    "platform": str(m.get("platform") or ""),
+                    "will_join": bool(bot.get("will_join")),
+                    "reason": str(bot.get("reason") or ""),
+                    "choice": choices.get(str(m.get("id") or ""), ""),
+                })
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("upcoming meetings failed (%s)", type(exc).__name__)
+        return 200, {"enabled": True, "scope": load_meeting_scope(root, env=env),
+                     "meetings": cards, "upcoming": upcoming}
+
+    def meeting_choice(self, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """WP71: the owner's word from the app: one meeting, or the scope."""
+        from providers.meeting_bot import SCOPES, meeting_notes_enabled, set_meeting_scope
+
+        if not meeting_notes_enabled(self._voice_env()):
+            return 409, {"error": "meeting_notes_off"}
+        if "scope" in body:
+            scope = body.get("scope")
+            if scope not in SCOPES:
+                return 400, {"error": "invalid_scope"}
+            with self._mutation_lock:
+                set_meeting_scope(self._bridge.root, str(scope))
+            return self.meetings()
+        choice = body.get("choice")
+        meeting_id = str(body.get("meeting_id") or "")
+        if choice not in ("join", "skip") or not meeting_id:
+            return 400, {"error": "invalid_choice"}
+        meeting = next((m for m in self._bridge.upcoming_meetings()
+                        if str(m.get("id")) == meeting_id), None)
+        if meeting is None:
+            return 404, {"error": "meeting_not_found"}
+        if choice == "skip" and self._bridge.bot_in_meeting(meeting_id):
+            return 409, {"error": "bot_already_in",
+                         "message": "WorkPal Notes is already in this meeting. To stop it "
+                                    "now, remove WorkPal Notes from the call."}
+        if choice == "join" and not str(meeting.get("join_url") or "").strip():
+            return 400, {"error": "no_join_link"}
+        self._bridge.choose_meeting_notes(meeting_id, str(choice),
+                                          str(meeting.get("title") or ""))
+        return self.meetings()
+
+    def meeting_note(self, key: str) -> tuple[int, dict[str, Any]]:
+        """WP71: one full note, by its recent.json key; never a path from outside."""
+        import meeting_notes
+        from providers.meeting_bot import meeting_notes_enabled
+
+        if not meeting_notes_enabled(self._voice_env()):
+            return 404, {"error": "not_found"}
+        meetings_dir = Path(self._bridge.root) / "meetings"
+        record = next((r for r in meeting_notes.read_recent(meetings_dir)
+                       if str(r.get("key")) == key), None)
+        name = Path(str((record or {}).get("note") or "")).name
+        if not record or not name.endswith(".md"):
+            return 404, {"error": "not_found"}
+        notes_dir = (meetings_dir / "notes").resolve()
+        path = (notes_dir / name).resolve()
+        if path.parent != notes_dir:
+            return 404, {"error": "not_found"}
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            return 404, {"error": "not_found"}
+        if text.startswith("---"):
+            end = text.find("\n---", 3)
+            text = text[end + 4:].lstrip() if end != -1 else text
+        return 200, {"title": str(record.get("title") or "Meeting"), "text": text[:200_000]}
+
+    def meeting_chat(self, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """WP71: a chat line from a notes bot; only the stop command acts."""
+        from providers.meeting_bot import get_meeting_bot_provider, meeting_notes_enabled
+
+        from .meeting_consent import handle_chat
+
+        if not meeting_notes_enabled(self._voice_env()):
+            return 200, {"stopped": False}
+
+        return handle_chat(
+            self._bridge.root, body,
+            lambda: get_meeting_bot_provider(self._bridge.config, env=self._voice_env()))
 
     def queue(self) -> tuple[int, dict[str, Any]]:
         items = [
@@ -1292,6 +1400,21 @@ def make_handler(service: WorkspaceApiService, token: str) -> type[BaseHTTPReque
             try:
                 if method == "GET" and path == "/internal/queue":
                     status, payload = service.queue()
+                elif method == "GET" and path == "/internal/meetings":
+                    status, payload = service.meetings()
+                elif method == "GET" and path == "/internal/meetings/note":
+                    from urllib.parse import parse_qs
+
+                    key = (parse_qs(urlparse(self.path).query).get("key") or [""])[0]
+                    status, payload = service.meeting_note(key)
+                elif method == "POST" and path in ("/internal/meetings/choice",
+                                                   "/internal/meetings/chat"):
+                    if body is None:
+                        status, payload = 400, {"error": "bad_json"}
+                    elif path.endswith("/choice"):
+                        status, payload = service.meeting_choice(body)
+                    else:
+                        status, payload = service.meeting_chat(body)
                 elif method == "GET" and path == "/internal/scan":
                     status, payload = service.scan()
                 elif method == "GET" and path == "/internal/jobs":

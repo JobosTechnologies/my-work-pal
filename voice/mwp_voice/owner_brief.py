@@ -400,8 +400,13 @@ def build(
     connection_spoken: str | None = None,
     minor_lines: Sequence[str] = (),
     sent_side: Any = None,
+    meeting_lines: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """The brief as ordered sentences: spoken (capped) and full (app)."""
+    """The brief as ordered sentences: spoken (capped) and full (app).
+
+    WP71: ``meeting_lines`` (what came out of a meeting in the last
+    day) open the brief, right after the greeting and any problem.
+    """
     local = now.astimezone(tz)
     today = local.date()
     operator = (operator or "").lower()
@@ -424,6 +429,10 @@ def build(
     proper = _proper_names(names, details)
     replies = replies_needed(messages, operator)
     by_address = {r["address"]: r for r in reversed(replies)}  # newest wins
+
+    # WP71: what came out of yesterday's or today's meetings, first.
+    if meeting_lines:
+        sections.append((list(meeting_lines), list(meeting_lines)))
 
     # Meetings. A reply owed to someone you meet today rides that
     # meeting's line and leaves the replies list.
@@ -836,7 +845,18 @@ def build_for_workspace(
             "Call approvals are locked for now after several wrong PIN "
             "tries. The lock clears on its own."
         )
+    from . import meeting_followup
+
+    from providers.meeting_bot import meeting_notes_enabled
+
+    meeting_lines = _contained(
+        lambda: meeting_followup.brief_sentences(
+            meeting_followup.recent_for_brief(root, now), tz)
+        if meeting_notes_enabled() else [],
+        [],
+    )
     return build(
+        meeting_lines=meeting_lines,
         briefing=briefing,
         details=details,
         now=now,

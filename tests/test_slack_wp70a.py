@@ -125,6 +125,8 @@ def test_the_slack_tools_are_a_fixed_allowlist_with_no_way_to_approve():
         "morning_brief", "review_queue", "item_status", "find_contact",
         "propose_email", "propose_calendar_invite", "find_files", "read_sheet",
         "read_doc", "propose_sheet_row", "propose_doc", "note_tool_request",
+        # WP71: the owner's word on which meetings get notes.
+        "upcoming_meetings", "take_meeting_notes", "skip_meeting_notes",
     }
     for never in ("execute", "execute_action", "cancel", "cancel_action", "read_back",
                   "approve", "note_owner_utterance", "leave_message", "audit_lookup"):

@@ -67,13 +67,18 @@ can never disagree about whether a bot will join:
 """
 from __future__ import annotations
 
+import json
 import os
+import threading
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Mapping
 
 PROVIDER_NAME = "recall"
 DEFAULT_API_KEY_ENV = "RECALL_API_KEY"
 DEFAULT_API_BASE_URL_ENV = "RECALL_API_BASE_URL"
 DEFAULT_RECALL_BASE_URL = "https://us-east-1.recall.ai"
+CHAT_WEBHOOK_ENV = "MWP_RECALL_CHAT_WEBHOOK_URL"
 
 # Normalized bot statuses. done/failed are the terminal pair.
 STATUS_SCHEDULED = "scheduled"
@@ -142,6 +147,126 @@ def join_platforms(config: Any) -> list[str] | None:
     return platforms or None
 
 
+# ─── per-meeting choices (WP71) ───────────────────────────────────────
+# The owner can say "take notes in my 2pm" or "skip my 2pm" (on a call
+# or in Slack). The choice is kept per calendar event id in the
+# workspace, and join_decision reads it, so the driver and the brief
+# never disagree. "skip" always wins; "join" works even with
+# meetings.auto_join off (the plan's opt-in per meeting).
+
+CHOICES_FILENAME = ".join-choices.json"
+CHOICES_KEEP_DAYS = 14
+
+# WP71: the whole owner-facing meeting-notes capability (the owner's
+# per-meeting word and scope, AI notes, the card, the brief lines, the
+# Slack DM, not-captured notices) sits behind one switch that starts
+# OFF. Off, the WP37 bot behaves exactly as before (meetings.auto_join).
+FEATURE_ENV = "MWP_MEETING_NOTES"
+
+# The owner's scope, the field's pattern: which meetings get notes
+# without being asked. "manual" (the default) means only those the
+# owner picks.
+SCOPES = ("manual", "external", "internal", "all")
+
+
+def meeting_notes_enabled(env: Mapping[str, str] | None = None) -> bool:
+    env = os.environ if env is None else env
+    return str(env.get(FEATURE_ENV, "") or "").strip() == "1"
+
+
+def _choices_path(root: Any) -> Path:
+    return Path(root) / "meetings" / CHOICES_FILENAME
+
+
+def _read_choices_file(root: Any) -> dict[str, Any]:
+    try:
+        data = json.loads(_choices_path(root).read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    return dict(data) if isinstance(data, Mapping) else {}
+
+
+def load_join_details(root: Any, *, env: Mapping[str, str] | None = None) -> dict[str, dict[str, Any]]:
+    """{event id: {"choice", "about", "title"}}; {} when none, unreadable or switched off."""
+    if not root or not meeting_notes_enabled(env):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    choices = _read_choices_file(root).get("choices") or {}
+    for key, value in choices.items() if isinstance(choices, Mapping) else []:
+        detail = dict(value) if isinstance(value, Mapping) else {"choice": value}
+        if detail.get("choice") in ("join", "skip"):
+            out[str(key)] = detail
+    return out
+
+
+def load_join_choices(root: Any, *, env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """{calendar event id: "join" | "skip"}; {} when none, unreadable or switched off."""
+    return {k: str(v["choice"]) for k, v in load_join_details(root, env=env).items()}
+
+
+def load_meeting_scope(root: Any, *, env: Mapping[str, str] | None = None) -> str | None:
+    """The owner's scope, or None when switched off (config auto_join rules)."""
+    if not root or not meeting_notes_enabled(env):
+        return None
+    scope = str(_read_choices_file(root).get("scope") or "manual")
+    return scope if scope in SCOPES else "manual"
+
+
+def _write_choices_file(root: Any, data: Mapping[str, Any]) -> None:
+    path = _choices_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(dict(data), handle)
+    os.replace(tmp, path)
+
+
+_CHOICES_LOCK = threading.Lock()
+
+
+def set_meeting_scope(root: Any, scope: str) -> None:
+    if scope not in SCOPES:
+        raise ValueError(f"scope must be one of {', '.join(SCOPES)}")
+    with _CHOICES_LOCK:
+        data = _read_choices_file(root)
+        data["scope"] = scope
+        _write_choices_file(root, data)
+
+
+def set_join_choice(root: Any, meeting_id: str, choice: str, *, title: str = "",
+                    about: str = "", now: datetime | None = None) -> None:
+    """Record the owner's choice for one meeting (owner-only file)."""
+    with _CHOICES_LOCK:
+        _set_join_choice(root, meeting_id, choice, title=title, about=about, now=now)
+
+
+def _set_join_choice(root: Any, meeting_id: str, choice: str, *, title: str,
+                     about: str, now: datetime | None) -> None:
+    if choice not in ("join", "skip"):
+        raise ValueError("choice must be 'join' or 'skip'")
+    meeting_id = str(meeting_id or "").strip()
+    if not meeting_id:
+        raise ValueError("a meeting id is needed")
+    now = now or datetime.now(timezone.utc)
+    data = _read_choices_file(root)
+    choices = dict(data.get("choices") or {}) if isinstance(data.get("choices"), Mapping) else {}
+    cutoff = now - timedelta(days=CHOICES_KEEP_DAYS)
+    kept: dict[str, Any] = {}
+    for key, value in choices.items():
+        at = value.get("at") if isinstance(value, Mapping) else None
+        try:
+            if at and datetime.fromisoformat(str(at)) < cutoff:
+                continue
+        except ValueError:
+            pass
+        kept[key] = value
+    kept[meeting_id] = {"choice": choice, "title": str(title)[:120],
+                        "about": str(about or "").strip()[:300], "at": now.isoformat()}
+    data["choices"] = kept
+    _write_choices_file(root, data)
+
+
 # ─── the interface ────────────────────────────────────────────────────
 
 
@@ -174,6 +299,18 @@ class MeetingBotProvider:
 
     def send_chat_message(self, bot_id: str, message: str) -> bool:
         """Post a chat message into the call; False when unsupported."""
+        return False
+
+    # WP71: consent. A participant's stop and a host's removal end the
+    # capture and delete what the service holds.
+    supports_stop_command = False
+
+    def leave_call(self, bot_id: str) -> bool:
+        """Take the bot out of the call now; False when unsupported."""
+        return False
+
+    def delete_media(self, bot_id: str) -> bool:
+        """Delete the recording the service holds; False when unsupported."""
         return False
 
 
@@ -227,6 +364,11 @@ class _UnavailableProvider(MeetingBotProvider):
 #   GET  {base}/api/v1/bot/{id}/                   bot + status_changes
 #   POST {base}/api/v1/bot/{id}/send_chat_message/ join/leave chat
 #   GET  {base}/api/v1/bot/{id}/transcript/        [{speaker, words}]
+#   POST {base}/api/v1/bot/{id}/leave_call/        WP71: leave now
+#   POST {base}/api/v1/bot/{id}/delete_media/      WP71: delete recording
+# WP71: when MWP_RECALL_CHAT_WEBHOOK_URL is set, the bot is created
+# with a real-time webhook for participant_events.chat_message, so a
+# participant can type the stop command (see meeting_consent.py).
 # Auth: "Authorization: Token <api key>". Status-change codes:
 # ready, joining_call, in_waiting_room, in_call_not_recording,
 # in_call_recording, call_ended, done, fatal.
@@ -371,6 +513,18 @@ class RecallMeetingBotProvider(MeetingBotProvider):
         body: dict[str, Any] = {"meeting_url": meeting_url, "bot_name": bot_name}
         if metadata:
             body["metadata"] = dict(metadata)
+        hook = self.chat_webhook_url()
+        if hook:
+            # Only the chat hook is added; transcription settings are
+            # left as they were. Prove on a test meeting before setting
+            # the URL for a real owner.
+            body["recording_config"] = {
+                "participant_events": {},
+                "realtime_endpoints": [{
+                    "type": "webhook", "url": hook,
+                    "events": ["participant_events.chat_message"],
+                }],
+            }
         payload = self._request("POST", "/api/v1/bot/", json_body=body)
         bot_id = str((payload or {}).get("id") or "").strip()
         if not bot_id:
@@ -391,8 +545,31 @@ class RecallMeetingBotProvider(MeetingBotProvider):
             "status": _RECALL_STATUS_MAP.get(code, STATUS_PROCESSING),
             "code": code,
             "message": str(latest.get("message") or latest.get("sub_code") or ""),
+            # WP71: the reason rides an earlier change (call_ended's
+            # bot_kicked_from_call; the later "done" carries none), so
+            # take the newest sub_code across every change.
+            "sub_code": next(
+                (str(c.get("sub_code")) for c in reversed(changes)
+                 if isinstance(c, Mapping) and str(c.get("sub_code") or "").strip()), ""
+            ) if isinstance(changes, list) else "",
             "meeting_url": str(payload.get("meeting_url") or ""),
         }
+
+    def chat_webhook_url(self) -> str:
+        url = str(self._env.get(CHAT_WEBHOOK_ENV, "") or "").strip()
+        return url if url.startswith("https://") else ""
+
+    @property
+    def supports_stop_command(self) -> bool:  # type: ignore[override]
+        return bool(self.chat_webhook_url())
+
+    def leave_call(self, bot_id: str) -> bool:
+        self._request("POST", f"/api/v1/bot/{bot_id}/leave_call/", json_body={})
+        return True
+
+    def delete_media(self, bot_id: str) -> bool:
+        self._request("POST", f"/api/v1/bot/{bot_id}/delete_media/", json_body={})
+        return True
 
     def send_chat_message(self, bot_id: str, message: str) -> bool:
         self._request(
@@ -444,14 +621,42 @@ def get_meeting_bot_provider(
 # ─── the join decision (driver + brief share this) ────────────────────
 
 
+def _owner_domain(config: Any) -> str:
+    user = config.get("user") if isinstance(config, Mapping) else None
+    email = str((user or {}).get("email") or "") if isinstance(user, Mapping) else ""
+    return email.rpartition("@")[2].strip().lower()
+
+
+def _scope_allows(scope: str, config: Any, meeting: Mapping[str, Any]) -> tuple[bool, str]:
+    """(allowed, plain reason when not) for the owner's scope."""
+    if scope == "all":
+        return True, ""
+    if scope not in ("external", "internal"):
+        return False, "notes are only for meetings you pick"
+    domain = _owner_domain(config)
+    others = [str(a).strip().lower() for a in meeting.get("attendees") or [] if str(a).strip()]
+    if not domain or not others:
+        return False, "I can't tell who's in this meeting, so I only join if you pick it"
+    external = any(a.rpartition("@")[2] != domain for a in others)
+    if scope == "external":
+        return (True, "") if external else (False, "notes are set to outside meetings only")
+    return (True, "") if not external else (False, "notes are set to team meetings only")
+
+
 def join_decision(
     config: Any,
     meeting: Mapping[str, Any],
     *,
     env: Mapping[str, str] | None = None,
     provider: MeetingBotProvider | None = None,
+    choices: Mapping[str, str] | None = None,
+    scope: str | None = None,
 ) -> dict[str, Any]:
     """Will a bot join this meeting? ``{will_join, reason}``, plain words.
+
+    WP71: ``choices`` (from :func:`load_join_choices`) carries the
+    owner's per-meeting word. "skip" always wins; "join" needs only a
+    connected bot service and a link, whatever auto-join says.
 
     The checks run in the order an owner would ask them: is auto-join
     on at all, is the bot service connected, is this platform
@@ -459,7 +664,22 @@ def join_decision(
     ``will_join``; the daily brief prints the same answer, so the
     owner is never surprised by a bot — or by its absence.
     """
-    if not auto_join_enabled(config):
+    choice = (choices or {}).get(str(meeting.get("id") or "").strip())
+    if choice == "skip":
+        return {"will_join": False, "reason": "you asked me to skip this one"}
+    if choice == "join":
+        provider = provider or get_meeting_bot_provider(config, env=env)
+        if not provider.configured():
+            return {"will_join": False, "reason": "meeting bot is not connected"}
+        if not str(meeting.get("join_url") or "").strip():
+            return {"will_join": False, "reason": "no join link"}
+        return {"will_join": True, "reason": "you asked me to take notes in this one"}
+    if scope is not None:
+        # WP71: the owner's scope replaces the config switch.
+        allowed, why = _scope_allows(scope, config, meeting)
+        if not allowed:
+            return {"will_join": False, "reason": why}
+    elif not auto_join_enabled(config):
         return {"will_join": False, "reason": "auto-join is off"}
     provider = provider or get_meeting_bot_provider(config, env=env)
     if not provider.configured():

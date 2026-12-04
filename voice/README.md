@@ -847,6 +847,34 @@ Tests (all seams faked): `tests/test_meeting_bot_wp37.py`
 (24 tests); the WP42 env fallback is covered by
 `tests/test_meeting_bot_wp42.py` (10 tests).
 
+**Meeting notes for the owner (WP71).** One switch, `MWP_MEETING_NOTES=1`
+on the worker, starts OFF. Off, everything above behaves as before.
+On:
+
+- The owner picks meetings by voice, in Slack or in the app ("take
+  notes in my 2pm", "skip that one"), and sets a scope in the app:
+  only meetings I pick (default), outside meetings, team meetings, or
+  all. Choices and scope live in `meetings/.join-choices.json` (0600)
+  and replace `meetings.auto_join`.
+- The call model writes the notes in one structure: type, summary,
+  decisions, action items (owner and the line they came from), open
+  questions, risks. `MWP_MEETING_SUMMARIZER=extractive` rolls back.
+- The owner sees them on the app's Meetings card, at the top of the
+  next brief, and in a Slack DM when Slack is on. A meeting the bot
+  could not capture (lobby, blocked, recording refused) shows as "No
+  notes" with the reason.
+- Consent: a host who removes the bot gets its recording deleted
+  (`delete_media`) and no note is written. With the chat hook set, any
+  participant can type "WorkPal stop": the bot leaves at once, the
+  recording is deleted, no transcript is fetched.
+
+Chat hook (optional): `MWP_RECALL_WEBHOOK_TOKEN` on the web service (a
+long random value) and, on the worker,
+`MWP_RECALL_CHAT_WEBHOOK_URL=https://<web host>/recall/chat?token=<same
+value>`. Prove one bot on a test meeting before setting it for an
+owner: the hook adds a `recording_config` to bot creation. Tests:
+`tests/test_meetings_wp71.py`.
+
 ## The core five, reconnected (WP38)
 
 **The gap this closes.** The template ships 26 skills, but the call

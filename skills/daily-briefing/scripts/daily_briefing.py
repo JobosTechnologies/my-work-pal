@@ -657,11 +657,12 @@ def collect_meetings(config: Any, project_root: Path) -> list[dict[str, Any]] | 
         meeting["prep"] = (
             _meeting_prep(client, meeting, operator) if gather_ok else {"threads": [], "files": []}
         )
-        meeting["bot"] = _bot_join_decision(config, meeting)
+        meeting["bot"] = _bot_join_decision(config, meeting, project_root)
     return sorted(meetings, key=lambda m: str(m.get("start") or ""))
 
 
-def _bot_join_decision(config: Any, meeting: dict[str, Any]) -> dict[str, Any] | None:
+def _bot_join_decision(config: Any, meeting: dict[str, Any],
+                       project_root: Path | None = None) -> dict[str, Any] | None:
     """Whether the WP37 meeting bot will join this meeting, or None.
 
     The answer is providers.meeting_bot.join_decision's — the exact
@@ -671,9 +672,11 @@ def _bot_join_decision(config: Any, meeting: dict[str, Any]) -> dict[str, Any] |
     nothing rather than printing a guess.
     """
     try:
-        from providers.meeting_bot import join_decision
+        from providers.meeting_bot import join_decision, load_join_choices, load_meeting_scope
 
-        decision = join_decision(config, meeting)
+        # WP71: the owner's per-meeting word, as the driver reads it.
+        decision = join_decision(config, meeting, choices=load_join_choices(project_root),
+                                 scope=load_meeting_scope(project_root))
     except Exception:
         return None
     return decision if isinstance(decision, dict) else None

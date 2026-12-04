@@ -677,6 +677,21 @@ class _FreeAgent:
                 return self._mwp_state.item_status(action_id)
 
             @function_tool()
+            async def upcoming_meetings(self) -> str:
+                """Today's and tomorrow's online meetings, with ids, and whether WorkPal takes notes in each. Reads only."""
+                return self._mwp_state.upcoming_meetings()
+
+            @function_tool()
+            async def take_meeting_notes(self, meeting_id: str, about: str = "") -> str:
+                """Have WorkPal's notes bot join one meeting, by its id from upcoming_meetings. Only when the owner asks. about: what the owner said the meeting is for, if they said, else empty."""
+                return self._mwp_state.take_meeting_notes(meeting_id, about)
+
+            @function_tool()
+            async def skip_meeting_notes(self, meeting_id: str) -> str:
+                """Keep WorkPal's notes bot out of one meeting, by its id from upcoming_meetings."""
+                return self._mwp_state.skip_meeting_notes(meeting_id)
+
+            @function_tool()
             async def end_call(self) -> str:
                 """End the call. Use it when the caller says goodbye, says they are done, or asks you to hang up. Then say one short goodbye; the line closes when you finish speaking."""
                 # WP63: on the first live app call the owner said
