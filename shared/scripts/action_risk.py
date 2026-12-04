@@ -10,6 +10,9 @@ from __future__ import annotations
 HIGH_RISK_TYPES: set[str] = {
     "gmail.send",
     "mail.send",
+    # WP79b: QuickBooks emails the invoice to the customer: it reaches
+    # someone outside the business and can't be unsent, like mail.send.
+    "quickbooks.send_invoice",
     # WP35: a Slack post reaches other people and cannot be reliably
     # unsent — calibrated exactly like mail.send.
     "slack.post",
@@ -34,6 +37,10 @@ HIGH_RISK_TYPES: set[str] = {
 MEDIUM_RISK_TYPES: set[str] = {
     "contacts.create",
     "contacts.update",
+    # WP79b: a draft reaches nobody; a deal change stays inside the
+    # business and the card says how to set it back.
+    "outlook.draft",
+    "hubspot.deal_update",
     "drive.upload",
     # WP33 writes, calibrated like drive.upload / contacts.create: they
     # change only the owner's own workspace content, reach nobody
@@ -122,6 +129,9 @@ _ACTION_EXPLANATIONS: dict[str, str] = {
     "docs.read": "Reading a document's text changes nothing.",
     "contacts.search": "Searching contacts reads the address book without changing it.",
     "files.get": "Reading one file's metadata changes nothing.",
+    "outlook.draft": "Saving a draft in the owner's Outlook sends nothing; delete the draft to undo it.",
+    "hubspot.deal_update": "Changing a deal's stage, amount or close date in HubSpot overwrites those values; the card says what to set them back to. It reaches nobody outside the business.",
+    "quickbooks.send_invoice": "QuickBooks emails the invoice to the customer. It reaches someone outside the business and can't be unsent.",
     "slack.post": "Posting to Slack puts a message in front of other people and cannot be reliably unsent; deleting it later does not unnotify anyone.",
     "slack.list": "Listing Slack channels and DMs reads membership without changing anything.",
     "slack.history": "Reading Slack message history changes nothing.",

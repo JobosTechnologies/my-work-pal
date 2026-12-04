@@ -208,7 +208,7 @@ says the action is not approved, do not argue and do not retry: tell the \
 caller it has not gone out, and ask again.
 - If the caller asks why something happened, check the audit trail and \
 answer from it, not from memory.
-{_hub_line()}- Past meetings: to answer what was said or decided in a meeting (for example "what did Dana say about pricing?"), use search_meetings. Answer only from what it returns, name the meeting and the date, and if it finds nothing, say so; never guess.
+{_hub_line()}{_writes_line()}- Past meetings: to answer what was said or decided in a meeting (for example "what did Dana say about pricing?"), use search_meetings. Answer only from what it returns, name the meeting and the date, and if it finds nothing, say so; never guess.
 - Meeting notes: WorkPal can join an online meeting as a notes bot. To see which meetings are coming up and whether notes are on, use upcoming_meetings. When the owner says to take notes in a meeting (or not), use take_meeting_notes or skip_meeting_notes with that meeting's id, then say what the tool says.
 - WorkPal works with the owner's Google mail and calendar today. If the \
 owner asks for something that needs another tool (for example HubSpot, \
@@ -879,6 +879,35 @@ class FreeCallState:
             return f"Nothing was queued. Tell the owner: {exc}"
         return self._queued_file(action, "created")
 
+    # -- WP79b: changes in the owner's connected apps -------------------
+
+    def _app_write(self, propose: Any, *args: Any, **kwargs: Any) -> str:
+        from .app_writes import WriteRefused
+
+        if (refusal := self._refused()) is not None:
+            return refusal
+        try:
+            action = propose(*args, **kwargs)
+        except WriteRefused as exc:
+            return f"Nothing was queued. Tell the owner: {exc}"
+        except Exception as exc:  # noqa: BLE001 - say we couldn't, never guess
+            import logging
+
+            logging.getLogger("mwp_voice.free_conversation").warning(
+                "app write proposal failed (%s)", type(exc).__name__, exc_info=True)
+            return "Nothing was queued: I couldn't reach the app just now. Say so plainly."
+        return self._queued_file(action, "done yet")
+
+    def propose_outlook_draft(self, to: str, subject: str, body: str) -> str:
+        return self._app_write(self._bridge.propose_outlook_draft, to, subject, body)
+
+    def propose_deal_update(self, deal: str, stage: str = "", amount: str = "",
+                            close_date: str = "") -> str:
+        return self._app_write(self._bridge.propose_deal_update, deal, stage, amount, close_date)
+
+    def propose_invoice_send(self, customer: str, invoice_number: str = "") -> str:
+        return self._app_write(self._bridge.propose_invoice_send, customer, invoice_number)
+
     def read_back(self, action_id: str) -> str:
         if (refusal := self._refused()) is not None:
             return refusal
@@ -1035,6 +1064,12 @@ def _hub_line() -> str:
     from .hub_reads import prompt_line
 
     return prompt_line()
+
+
+def _writes_line() -> str:
+    from .app_reads import writes_line
+
+    return writes_line()
 
 
 def _note_lead() -> str:

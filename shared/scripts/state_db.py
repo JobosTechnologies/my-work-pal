@@ -62,6 +62,9 @@ NON_IDEMPOTENT_ACTIONS = frozenset({
     # landed — calibrated like mail.send. Pre-I/O refusals (no token)
     # stay retryable via mark_failed(attempted=False).
     "slack.post",
+    # WP79b app writes: a failure after the app was called may still
+    # have landed (a draft saved, a deal changed, an invoice emailed).
+    "outlook.draft", "hubspot.deal_update", "quickbooks.send_invoice",
 })
 _EXTERNAL_PREFIXES = ("gmail.", "mail.", "calendar.", "drive.", "files.", "contacts.", "notion.")
 _CREATING_VERBS = ("send", "create", "draft", "upload", "add_property")

@@ -1583,6 +1583,7 @@ body[data-view="customize"] .customview { display: block; }
 .ds .mwp-envelope { display: grid; grid-template-columns: 72px 1fr; gap: 6px var(--space-12); margin: var(--space-16) 0 0; font-size: 13px; line-height: 18px; }
 .ds .mwp-envelope dt { color: var(--text-muted); }
 .ds .mwp-envelope dd { margin: 0; color: var(--text); min-width: 0; overflow-wrap: break-word; }
+.ds .mwp-envelope--app { grid-template-columns: minmax(72px, max-content) 1fr; }
 .ds .mwp-draft { margin-top: var(--space-16); padding: var(--space-16); background: var(--surface-raised); border-radius: var(--radius-control); font-size: 14px; line-height: 21px; color: var(--text); white-space: pre-line; }
 .ds .mwp-attach { display: inline-flex; align-items: center; gap: 6px; margin-top: var(--space-12); font-size: 13px; color: var(--text); }
 .ds .mwp-attach .mwp-icon { color: var(--text-muted); }
@@ -5745,7 +5746,7 @@ Sample Co</div>
       "x":          { "read": ["Your posts and mentions"],
                       "change": ["Posts and replies only after your yes"] },
       "quickbooks": { "read": ["Invoices and who owes you", "Customers and their balances"],
-                      "change": ["Nothing yet. Drafting payment reminders for your yes comes next."] },
+                      "change": ["Nothing yet. Next: re-sending an invoice to your customer, after your yes and your PIN."] },
       "stripe":     { "read": ["Payments, charges and payouts", "Failed payments that need a follow-up"],
                       "change": [] },
       "xero":       { "read": ["Invoices, bills and payments", "Customer contacts"],
@@ -5904,6 +5905,15 @@ Sample Co</div>
     function openAppDialog(card){
       var key = card.getAttribute('data-app-key');
       var details = APP_DETAILS[key] || { "read": [], "change": [] };
+      // WP79b: what a connected app can change once its writes are on.
+      var WRITE_DETAILS = {
+        "outlook": ["Saves email drafts for your yes", "Next: sending from Outlook after your yes"],
+        "hubspot": ["Updates a deal’s stage, amount or close date, after your yes", "Next: notes and new deals"],
+        "quickbooks": ["Emails an invoice to your customer again, after your yes and your PIN"]
+      };
+      if (window.mwpAppWrites && window.mwpAppWrites[key] && WRITE_DETAILS[key]){
+        details = { "read": details.read, "change": WRITE_DETAILS[key] };
+      }
       var nameEl = card.querySelector('.app-card__name');
       var useEl = card.querySelector('.app-card__use');
       var markEl = card.querySelector('.app-card__mark');
@@ -6276,6 +6286,14 @@ Sample Co</div>
       Object.keys(APPS).forEach(function(key){
         var s = state[key] || {};
         markCard(key, !!s.connected, !!s.paused);
+        // WP79b: changes are on for this app: the card stops saying "Reads only".
+        var writes = !!(s.connected && !s.paused && s.writes);
+        window.mwpAppWrites = window.mwpAppWrites || {};
+        window.mwpAppWrites[key] = writes;
+        var guard = document.querySelector('[data-app-tile][data-app-key="' + key + '"] .app-card__guard');
+        if (guard && guard.lastChild && guard.lastChild.nodeType === 3){
+          guard.lastChild.nodeValue = writes ? 'Nothing changes without your yes' : 'Reads only · nothing changes without your yes';
+        }
         if (!s.connected || !rows) return;
         any = true;
         var row = document.createElement('div');
@@ -6343,7 +6361,7 @@ Sample Co</div>
         state = {};
         Object.keys(APPS).forEach(function(key){
           var one = s.apps[key] || {};
-          state[key] = { available: one.available === true, connected: one.connected === true, paused: one.paused === true, own_app: one.own_app === true };
+          state[key] = { available: one.available === true, connected: one.connected === true, paused: one.paused === true, own_app: one.own_app === true, writes: one.writes === true };
         });
         render();
       });
@@ -8042,11 +8060,20 @@ Sample Co</div>
       var isCal = item.kind === 'calendar';
       // WP72: each kind in its own words; a sheet row is never "sent".
       var kind = item.kind === 'sheet' || item.kind === 'doc' ? item.kind : (isCal ? 'calendar' : 'email');
+      // WP79b: a change in a connected app, worded per app.
+      var APP_WORDS = {
+        'outlook.draft': { approve: 'Approve and save draft', yes: 'Yes, save it', done: 'Saved to drafts', notYet: 'Not saved.', where: 'your Outlook drafts', nothing: 'Nothing was saved.', pending: 'Nothing is saved' },
+        'hubspot.deal_update': { approve: 'Approve and update', yes: 'Yes, update it', done: 'Updated', notYet: 'Not updated.', where: 'HubSpot', nothing: 'Nothing was changed.', pending: 'Nothing changes' },
+        'quickbooks.send_invoice': { approve: 'Approve and send invoice', yes: 'Yes, send it', done: 'Sent', notYet: 'Not sent.', where: 'QuickBooks', nothing: 'Nothing was sent.', pending: 'Nothing is sent' }
+      };
+      var isApp = item.kind === 'app' && Object.prototype.hasOwnProperty.call(APP_WORDS, item.app_action);
+      if (isApp) kind = 'app';
       var W = {
         email: { approve: 'Approve and send', yes: 'Yes, send it', done: 'Sent', notYet: 'Not sent.', where: 'your Sent mail', nothing: 'Nothing was sent.' },
         calendar: { approve: 'Approve and book', yes: 'Yes, book it', done: 'Booked', notYet: 'Not booked.', where: 'your calendar', nothing: 'Nothing was booked.' },
         sheet: { approve: 'Approve and add', yes: 'Yes, add it', done: 'Added', notYet: 'Not added.', where: 'your \u2018' + (item.file_title || '') + '\u2019 sheet', nothing: 'Nothing was changed.' },
-        doc: { approve: 'Approve and create', yes: 'Yes, create it', done: 'Created', notYet: 'Not created.', where: 'your Drive', nothing: 'Nothing was changed.' }
+        doc: { approve: 'Approve and create', yes: 'Yes, create it', done: 'Created', notYet: 'Not created.', where: 'your Drive', nothing: 'Nothing was changed.' },
+        app: isApp ? APP_WORDS[item.app_action] : null
       }[kind];
       var isFile = kind === 'sheet' || kind === 'doc';
       function guestText(g){ return g.name ? g.name + ' \u00b7 ' + g.address : g.address; }
@@ -8098,7 +8125,16 @@ Sample Co</div>
         }
         card.appendChild(fileEnv);
       }
-      if (!isCal && !isFile && (item.to || item.subject)){
+      var appRows = isApp ? (item.rows || []).filter(function(r){ return r && r.length === 2; }) : [];
+      if (isApp && appRows.length){
+        var appEnv = make('dl', 'mwp-envelope mwp-envelope--app');
+        appRows.forEach(function(r){
+          appEnv.appendChild(make('dt', null, String(r[0])));
+          appEnv.appendChild(make('dd', null, String(r[1])));
+        });
+        card.appendChild(appEnv);
+      }
+      if (!isCal && !isFile && !isApp && (item.to || item.subject)){
         var env = make('dl', 'mwp-envelope');
         if (item.to){ env.appendChild(make('dt', null, 'To')); env.appendChild(make('dd', null, item.to)); }
         if (item.subject){ env.appendChild(make('dt', null, 'Subject')); env.appendChild(make('dd', null, item.subject)); }
@@ -8106,6 +8142,7 @@ Sample Co</div>
       }
       if (item.body) card.appendChild(make('div', 'mwp-draft', item.body));
       if (item.why) card.appendChild(make('p', 'mwp-meta', 'Why: ' + item.why));
+      if (isApp && item.undo) card.appendChild(make('p', 'mwp-meta', 'Undo: ' + item.undo));
 
       var rb = make('div', 'mwp-readback');
       rb.hidden = true;
@@ -8184,6 +8221,10 @@ Sample Co</div>
         ? 'Nothing is booked or sent until you approve with your PIN.'
         : isFile
         ? 'Nothing is ' + (kind === 'sheet' ? 'added' : 'created') + ' until you approve. WorkPal reads it back and waits for your yes.'
+        : isApp
+        ? (item.risk_level === 'high'
+          ? 'Nothing changes in ' + W.where.replace(/^your /, '') + ' until you approve with your PIN.'
+          : 'Nothing changes in ' + W.where.replace(/^your /, '') + ' until you approve. WorkPal reads it back and waits for your yes.')
         : 'Nothing sends until you approve. WorkPal reads it back and waits for your yes.'));
 
       var timer = null;
@@ -8200,6 +8241,16 @@ Sample Co</div>
           if (item.location) lines.push('Where: ' + item.location);
           if (item.video) lines.push('Video: ' + item.video);
           if (item.description) lines.push('Note on the invite: ' + item.description);
+          return lines;
+        }
+        if (isApp){
+          appRows.forEach(function(r){ lines.push(String(r[0]) + ': ' + String(r[1])); });
+          if (item.app_action === 'outlook.draft' && item.body){
+            item.body.split('\n').forEach(function(line){
+              var t = line.replace(/^\s+|\s+$/g, '');
+              if (t) lines.push(t);
+            });
+          }
           return lines;
         }
         if (kind === 'sheet'){
@@ -8240,7 +8291,7 @@ Sample Co</div>
         actions.style.display = 'none';
         chip.className = 'mwp-status mwp-status--progress';
         chip.textContent = 'Reading back';
-        setNote('WorkPal is reading this back to you. Nothing sends until you say yes.');
+        setNote('WorkPal is reading this back to you. ' + (isApp ? W.pending : 'Nothing sends') + ' until you say yes.');
         function paint(){
           rbLines.innerHTML = '';
           lines.forEach(function(line, i){
@@ -8289,7 +8340,7 @@ Sample Co</div>
           if (res.data.state === 'executed'){
             chip.className = 'mwp-status mwp-status--positive';
             chip.textContent = W.done;
-            setNote(isFile ? res.data.execution.message : isCal
+            setNote((isFile || isApp) ? res.data.execution.message : isCal
               ? ((item.guests || []).length ? 'Done. It is on your calendar, and Google sent the invite.' : 'Done. It is on your calendar.')
               : 'Sent. It is on the record in your audit log.');
           } else if (isCal && res.data.execution && res.data.execution.message){

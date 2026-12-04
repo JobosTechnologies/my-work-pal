@@ -1649,8 +1649,26 @@ connected app can still be disconnected.
 **Gaps, each with a package and a date** (`docs/PARITY-PLAN-2026-12.md`,
 Phase C):
 
-- Writes: WP79b, the week of 2026-12-14.
+- Writes: WP79b, below.
 - Owner-added brief questions: WP79c, the week of 2026-12-14.
+
+**WP79b: changes in connected apps, after the owner's yes.**
+
+- There are three writes (`shared/scripts/composio_writes.py`). The call side's
+  handle is `mwp_voice/app_writes.py`:
+  - save an Outlook draft;
+  - change one open HubSpot deal's stage, amount or close date;
+  - have QuickBooks email an unpaid invoice to the customer again. This
+    is high risk and needs the PIN.
+- The deal and the invoice are found in code from the owner's words.
+  Each write is read back in full and runs only after the yes, through
+  `run_approved` and the guardrail's grant.
+- Before anything is claimed, the item is checked against the app again:
+  the same connection, the deal unchanged, the invoice still unpaid and
+  still going to the same address.
+- A failure once Composio was called says "check" and never runs again.
+- Switch: `MWP_COMPOSIO_WRITES=outlook,hubspot,quickbooks` on the
+  worker, one app at a time.
 
 ## Run the proof
 

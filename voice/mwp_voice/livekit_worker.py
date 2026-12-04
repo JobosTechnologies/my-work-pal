@@ -629,6 +629,21 @@ class _FreeAgent:
                 return self._mwp_state.propose_doc(title, body)
 
             @function_tool()
+            async def propose_outlook_draft(self, to: str, subject: str, body: str) -> str:
+                """Propose saving an email draft in the owner's Outlook. to is one exact address (look it up first). This queues it for approval; it saves and sends nothing."""
+                return await asyncio.to_thread(self._mwp_state.propose_outlook_draft, to, subject, body)
+
+            @function_tool()
+            async def propose_deal_update(self, deal: str, stage: str = "", amount: str = "", close_date: str = "") -> str:
+                """Propose changing one open HubSpot deal, by the deal's name: stage (a HubSpot stage name), amount (a number), close_date (YYYY-MM-DD); leave the others empty. This queues it for approval; it changes nothing."""
+                return await asyncio.to_thread(self._mwp_state.propose_deal_update, deal, stage, amount, close_date)
+
+            @function_tool()
+            async def propose_invoice_send(self, customer: str, invoice_number: str = "") -> str:
+                """Propose having QuickBooks email one unpaid invoice to the customer again, by the customer's name (and the invoice number if they have more than one). This queues it for approval; it sends nothing."""
+                return await asyncio.to_thread(self._mwp_state.propose_invoice_send, customer, invoice_number)
+
+            @function_tool()
             async def find_contact(self, name: str) -> str:
                 """Look up a person's email address by name, from people the owner has emailed with. Reads only."""
                 return self._mwp_state.find_contact(name)

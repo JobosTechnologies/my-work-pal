@@ -386,6 +386,10 @@ def test_free_agent_exposes_the_bridge_tools(tmp_path, monkeypatch):
         "read_doc",
         "propose_sheet_row",
         "propose_doc",
+        # WP79b: changes in connected apps (queued only; they refuse when off).
+        "propose_outlook_draft",
+        "propose_deal_update",
+        "propose_invoice_send",
     }
     assert not any("approve" in name or "confirm" in name for name in names)
     bridge.close()
