@@ -1410,11 +1410,11 @@ body[data-view="customize"] .customview { display: block; }
 .gdata-notice__close:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .gdata-notice__close svg { width: 18px; height: 18px; }
 .settings-saved--error { color: var(--danger); }
-#gdata-dialog .mwp-btn, #gdata-section .mwp-btn { min-height: 44px; }
-#gdata-dialog .app-dialog__close { width: 44px; height: 44px; }
-#gdata-dialog-title:focus { outline: none; }
-@media (max-width: 430px) { #gdata-dialog .app-dialog__actions .mwp-btn { flex: 1 1 100%; justify-content: center; } }
-#gdata-dialog .app-dialog__actions { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-5); }
+#gdata-dialog .mwp-btn, #gdata-section .mwp-btn, #capp-dialog .mwp-btn, #capp-section .mwp-btn { min-height: 44px; }
+#gdata-dialog .app-dialog__close, #capp-dialog .app-dialog__close { width: 44px; height: 44px; }
+#gdata-dialog-title:focus, #capp-dialog-title:focus { outline: none; }
+@media (max-width: 430px) { #gdata-dialog .app-dialog__actions .mwp-btn, #capp-dialog .app-dialog__actions .mwp-btn { flex: 1 1 100%; justify-content: center; } }
+#gdata-dialog .app-dialog__actions, #capp-dialog .app-dialog__actions { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-5); }
 .app-dialog { position: relative; width: 100%; max-width: 460px; max-height: calc(100vh - var(--space-8)); overflow-y: auto; padding: var(--space-6); background: var(--surface-200); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); box-shadow: 0 16px 40px rgba(0, 0, 0, .25); }
 .app-dialog__close { position: absolute; top: var(--space-3); right: var(--space-3); width: 34px; height: 34px; display: grid; place-items: center; border: 0; border-radius: var(--radius-pill); background: none; color: var(--ink-muted); cursor: pointer; }
 .app-dialog__close:hover { color: var(--ink); background: var(--surface-300); }
@@ -1924,6 +1924,30 @@ body[data-view="customize"] .customview { display: block; }
           </div>
         </div>
 
+        <!-- WP79a: the owner connects their own apps (QuickBooks first)
+             through Composio, the long-term home for these connections
+             (owner decision 2026-12-04). The notice names Composio before
+             the app's own screen. No compliance claims. The retention
+             line holds only with Composio zero retention covering these
+             apps, which goes live with the switch. -->
+        <div class="app-dialog-backdrop" id="capp-dialog" hidden>
+          <div class="app-dialog" role="dialog" aria-modal="true" aria-labelledby="capp-dialog-title" aria-describedby="capp-dialog-desc">
+            <button class="app-dialog__close" type="button" data-capp-close aria-label="Close">
+              <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            </button>
+            <h2 class="app-dialog__name" id="capp-dialog-title" tabindex="-1">Connect</h2>
+            <div id="capp-dialog-desc">
+            <p class="app-dialog__use" id="capp-dialog-body"></p>
+            <h3 class="app-dialog__list-title">Your data</h3>
+            <ul class="app-dialog__list" id="capp-dialog-list"></ul>
+            </div>
+            <div class="app-dialog__actions">
+              <a class="mwp-btn mwp-btn--primary" href="#" id="capp-continue">Continue</a>
+              <button class="mwp-btn mwp-btn--ghost" type="button" data-capp-close>Not now</button>
+            </div>
+          </div>
+        </div>
+
         <!-- WP47: starter jobs. Ships hidden; the WP47 script
              reveals it only for a signed-in owner. A chip opens
              the brief card in place, showing the brief the job
@@ -2087,7 +2111,7 @@ Sample Co</div>
               <span class="setup-row__icon"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5" fill="#2CA01C"/><text x="12" y="16.2" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="8.5" font-weight="700" fill="#fff">qb</text></svg></span>
               <div class="setup-row__main">
                 <span class="setup-row__name">Your books</span>
-                <span class="setup-row__desc">QuickBooks. Connect it and WorkPal keeps invoices and bills close — and can price what the scan finds.</span>
+                <span class="setup-row__desc">QuickBooks. Connect it and WorkPal tells you who owes you money.</span>
               </div>
               <button class="mwp-btn mwp-btn--secondary mwp-btn--pill mwp-btn--sm" type="button" data-open-apps>Connect</button>
             </div>
@@ -2384,6 +2408,15 @@ Sample Co</div>
           <p class="settings-note" id="gdata-section-note"></p>
           <button class="mwp-btn" type="button" id="gdata-disconnect">Disconnect Google</button>
           <p class="settings-saved" id="gdata-saved" role="status" tabindex="-1"></p>
+        </section>
+
+        <!-- WP79a: the owner's own apps, each with its disconnect. Shown
+             only when /api/apps/connections says one is connected. -->
+        <section class="settings-section" aria-label="Connected apps" id="capp-section" hidden>
+          <h2 class="settings-h2">Connected apps</h2>
+          <p class="settings-note">These connect through Composio, our connection partner.</p>
+          <div id="capp-rows"></div>
+          <p class="settings-saved" id="capp-saved" role="status" tabindex="-1"></p>
         </section>
 
         <!-- WP49: Everyday jobs. Ships hidden and appears only once
@@ -3371,9 +3404,9 @@ Sample Co</div>
                 </div>
                 <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__use">WorkPal watches for unpaid invoices and drafts the chase.</span>
+              <span class="app-card__use">WorkPal tells you who owes you money and what&rsquo;s overdue.</span>
               <div class="app-card__foot">
-                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Reads only &middot; your yes before any change</span>
                 <span class="app-card__connect">Connect</span>
               </div>
             </article>
@@ -5711,8 +5744,8 @@ Sample Co</div>
                       "change": ["Drafts replies to comments for your yes"] },
       "x":          { "read": ["Your posts and mentions"],
                       "change": ["Posts and replies only after your yes"] },
-      "quickbooks": { "read": ["Your chart of accounts", "Invoices and bills", "Payments and transactions", "Customer and vendor contacts"],
-                      "change": ["Creates and updates invoices, bills and other records"] },
+      "quickbooks": { "read": ["Invoices and who owes you", "Customers and their balances"],
+                      "change": ["Nothing yet. Drafting payment reminders for your yes comes next."] },
       "stripe":     { "read": ["Payments, charges and payouts", "Failed payments that need a follow-up"],
                       "change": [] },
       "xero":       { "read": ["Invoices, bills and payments", "Customer contacts"],
@@ -5774,6 +5807,9 @@ Sample Co</div>
       });
       if (connectedSection) connectedSection.hidden = !!q && visibleConnected === 0;
       if (availCount) availCount.textContent = String(visibleAvail);
+      // WP79a: a connected app moves onto this shelf, so it is counted.
+      var connCount = document.querySelector('[data-apps-connected-count]');
+      if (connCount && !q) connCount.textContent = String(visibleConnected);
       if (noMatch) noMatch.hidden = !(q && visibleTotal === 0);
       if (missingCard) missingCard.hidden = !!(q && visibleTotal === 0);
       chips.forEach(function(chip){
@@ -5893,7 +5929,10 @@ Sample Co</div>
         // WP78b: Gmail, Calendar and Drive connect for real through
         // the disclosure when the bridge is available here.
         dlgConnect.textContent = GOOGLE_KEYS[key] && window.mwpGoogleConnectAvailable && window.mwpGoogleConnectAvailable()
-          ? 'Connect Google' : 'Ask for ' + appName;
+          ? 'Connect Google'
+          // WP79a: the owner's own apps connect for real when available.
+          : (window.mwpAppConnectAvailable && window.mwpAppConnectAvailable(key))
+            ? 'Connect ' + appName : 'Ask for ' + appName;
       }
       fillList(dlgRead, details.read, 'Nothing yet.');
       fillList(dlgChange, details.change, 'Nothing \u2014 WorkPal only reads from this app.');
@@ -5922,6 +5961,11 @@ Sample Co</div>
         if (GOOGLE_KEYS[appKey] && window.mwpGoogleConnectAvailable && window.mwpGoogleConnectAvailable()){
           closeAppDialog();
           window.mwpGoogleConnect();
+          return;
+        }
+        if (window.mwpAppConnectAvailable && window.mwpAppConnectAvailable(appKey)){
+          closeAppDialog();
+          window.mwpAppConnect(appKey);
           return;
         }
         var appName = dlgConnect.getAttribute('data-dialog-connect-name');
@@ -6065,6 +6109,214 @@ Sample Co</div>
       }).then(function(s){
         if (!s || typeof s.available !== 'boolean') return; // would not load: no guesses
         state = { available: s.available, via: s.via || null, paused: !!s.paused };
+        render();
+      });
+    }).catch(function(){});
+  })();
+</script>
+<script>
+  // WP79a: the owner connects their own apps (QuickBooks first).
+  // Everything follows /api/apps/connections: Connect appears only
+  // where a connect can start here, a connected app moves to the
+  // Connected shelf, and Settings lists what can be disconnected.
+  // Nothing reaches the app's screen without passing the notice.
+  (function(){
+    var dialog = document.getElementById('capp-dialog');
+    if (!dialog) return;
+    var title = document.getElementById('capp-dialog-title');
+    var body = document.getElementById('capp-dialog-body');
+    var list = document.getElementById('capp-dialog-list');
+    var cont = document.getElementById('capp-continue');
+    var section = document.getElementById('capp-section');
+    var rows = document.getElementById('capp-rows');
+    var saved = document.getElementById('capp-saved');
+    var notice = document.getElementById('gdata-notice');
+    var noticeText = document.getElementById('gdata-notice-text');
+    var APPS = {
+      quickbooks: {
+        name: 'QuickBooks',
+        body: 'WorkPal connects to QuickBooks through Composio, our connection partner. Next, QuickBooks asks you to sign in and pick your company. It will show WorkPal’s name.',
+        data: [
+          'WorkPal reads your invoices and customers. It never sends or changes anything without your yes.',
+          'Composio holds the connection and passes WorkPal’s requests to QuickBooks.',
+          'Disconnect any time in Settings.'
+        ],
+        connected: 'QuickBooks is connected. Ask WorkPal “who owes me money?” on a call or in Slack. Your next brief includes overdue invoices.',
+        stops: 'WorkPal stops reading your invoices and customers. Nothing in QuickBooks changes.'
+      }
+    };
+    var state = null;
+    var lastFocus = null;
+
+    function openDialog(key){
+      var app = APPS[key];
+      if (!app) return false;
+      lastFocus = document.activeElement;
+      title.textContent = 'Connect ' + app.name;
+      body.textContent = app.body;
+      list.innerHTML = '';
+      app.data.forEach(function(line){
+        var li = document.createElement('li');
+        li.textContent = line;
+        list.appendChild(li);
+      });
+      cont.textContent = 'Continue to ' + app.name;
+      cont.setAttribute('href', '/connect/app/start?app=' + encodeURIComponent(key));
+      dialog.hidden = false;
+      title.focus();
+      return true;
+    }
+    function closeDialog(){
+      dialog.hidden = true;
+      if (lastFocus && lastFocus.focus) lastFocus.focus();
+    }
+    // Connected apps asks here before its own "Ask for" fallback.
+    window.mwpAppConnectAvailable = function(key){
+      var s = state && state[key];
+      return !!(APPS[key] && s && s.available && !s.connected);
+    };
+    window.mwpAppConnect = function(key){
+      if (!window.mwpAppConnectAvailable(key)) return false;
+      return openDialog(key);
+    };
+    var closers = dialog.querySelectorAll('[data-capp-close]');
+    for (var i = 0; i < closers.length; i++) closers[i].addEventListener('click', closeDialog);
+    dialog.addEventListener('click', function(e){ if (e.target === dialog) closeDialog(); });
+    document.addEventListener('keydown', function(e){
+      if (dialog.hidden) return;
+      if (e.key === 'Escape') { closeDialog(); return; }
+      if (e.key !== 'Tab') return;
+      var stops = dialog.querySelectorAll('button, a[href]');
+      if (!stops.length) return;
+      var first = stops[0], last = stops[stops.length - 1];
+      if (e.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))){
+        e.preventDefault(); last.focus();
+      } else if (!e.shiftKey && document.activeElement === last){
+        e.preventDefault(); first.focus();
+      }
+    });
+
+    // The return from the app: one plain line, then a clean address.
+    var params = null;
+    try { params = new URLSearchParams(location.search); } catch (e) {}
+    var outcome = params && params.get('connect');
+    var back = (outcome === 'connected' || outcome === 'failed') ? [null, params.get('app') || '', outcome] : null;
+    if (back && notice && noticeText){
+      var app = Object.prototype.hasOwnProperty.call(APPS, back[1]) ? APPS[back[1]] : null;
+      var line = back[2] === 'connected' && app ? app.connected
+        : (app ? app.name : 'The app') + ' didn’t finish connecting. Nothing changed. Try again, or email support@jobos.us.';
+      notice.hidden = false;
+      setTimeout(function(){ noticeText.textContent = line; }, 50);
+      try { history.replaceState(null, '', location.pathname + location.hash); } catch (e) {}
+    }
+
+    function markCard(key, connected, paused){
+      var card = document.querySelector('[data-app-tile][data-app-key="' + key + '"]');
+      if (!card) return;
+      if (!card.__mwpSlot){
+        // A marker in the card's own place, so it always goes back there.
+        card.__mwpSlot = document.createComment('capp');
+        card.parentNode.insertBefore(card.__mwpSlot, card);
+      }
+      var grid = document.getElementById('apps-connected-grid');
+      var pill = card.querySelector('.app-status');
+      var foot = card.querySelector('.app-card__connect');
+      if (foot) foot.hidden = !!connected;
+      if (connected){
+        var word = paused ? 'Paused' : 'Connected';
+        card.setAttribute('data-app-connected', word);
+        card.classList.add('app-card--connected');
+        if (pill){
+          pill.className = 'app-status ' + (paused ? 'app-status--off' : 'app-status--live');
+          pill.innerHTML = '<span class="app-status__dot"></span>' + word;
+        }
+        if (grid && card.parentNode !== grid) grid.appendChild(card);
+      } else {
+        card.removeAttribute('data-app-connected');
+        card.classList.remove('app-card--connected');
+        if (pill){
+          pill.className = 'app-status app-status--off';
+          pill.innerHTML = '<span class="app-status__dot"></span>Available';
+        }
+        if (card.parentNode === grid) card.__mwpSlot.parentNode.insertBefore(card, card.__mwpSlot);
+      }
+    }
+
+    function render(){
+      var any = false;
+      if (rows) rows.innerHTML = '';
+      Object.keys(APPS).forEach(function(key){
+        var s = state[key] || {};
+        markCard(key, !!s.connected, !!s.paused);
+        if (!s.connected || !rows) return;
+        any = true;
+        var row = document.createElement('div');
+        row.className = 'settings-row';
+        var label = document.createElement('span');
+        label.className = 'settings-row__value';
+        label.textContent = APPS[key].name;
+        var btn = document.createElement('button');
+        btn.className = 'mwp-btn';
+        btn.type = 'button';
+        btn.textContent = 'Disconnect ' + APPS[key].name;
+        btn.addEventListener('click', function(){ disconnect(key, btn); });
+        row.appendChild(label);
+        row.appendChild(btn);
+        rows.appendChild(row);
+        if (s.paused){
+          var note = document.createElement('p');
+          note.className = 'settings-note';
+          note.textContent = 'The connection is paused right now, so WorkPal reads nothing from ' + APPS[key].name + '.';
+          rows.appendChild(note);
+        }
+      });
+      if (section) section.hidden = !any && !(saved && saved.textContent);
+      if (window.__mwpAppsApply) window.__mwpAppsApply();
+    }
+
+    function disconnect(key, btn){
+      var app = APPS[key];
+      if (!window.confirm('Disconnect ' + app.name + '? ' + app.stops)) return;
+      btn.disabled = true;
+      btn.textContent = 'Disconnecting…';
+      if (saved){ saved.textContent = ''; saved.classList.remove('settings-saved--error'); }
+      fetch('/api/apps/disconnect', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ app: key })
+      }).then(function(r){ return r.ok ? r.json() : null; })
+        .catch(function(){ return null; })
+        .then(function(res){
+          if (res && res.removed){
+            state[key].connected = false;
+            state[key].paused = false;
+            if (saved) saved.textContent = app.name + ' is disconnected. ' + app.stops;
+            render();
+            if (saved) saved.focus();
+          } else {
+            btn.disabled = false;
+            btn.textContent = 'Disconnect ' + app.name;
+            if (saved){
+              saved.classList.add('settings-saved--error');
+              saved.textContent = app.name + ' couldn’t be disconnected just now. Nothing changed. Try again, or email support@jobos.us.';
+            }
+          }
+        });
+    }
+
+    fetch('/api/me', { credentials: 'same-origin' }).then(function(r){
+      return r.ok ? r.json() : null;
+    }).then(function(me){
+      if (!me || !me.email) return; // signed out: the preview shows none of this
+      return fetch('/api/apps/connections', { credentials: 'same-origin' }).then(function(r){
+        return r.ok ? r.json() : null;
+      }).then(function(s){
+        if (!s || !s.apps || typeof s.apps !== 'object') return; // would not load: no guesses
+        state = {};
+        Object.keys(APPS).forEach(function(key){
+          var one = s.apps[key] || {};
+          state[key] = { available: one.available === true, connected: one.connected === true, paused: one.paused === true };
+        });
         render();
       });
     }).catch(function(){});

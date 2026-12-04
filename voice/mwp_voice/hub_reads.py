@@ -38,6 +38,7 @@ never the owner's words or the data.
 from __future__ import annotations
 
 import json
+import os
 import logging
 import re
 import threading
@@ -392,8 +393,13 @@ _PROMPT_LINE = (
 
 
 def reads_on(env: Mapping[str, str] | None = None) -> bool:
+    """Either road to the owner's other apps is on: hub flows (WP67) or
+    apps the owner connects themselves (WP79a, MWP_COMPOSIO_APPS)."""
     s = hub_client.settings(env)
-    return s.enabled and s.configured
+    if s.enabled and s.configured:
+        return True
+    env = os.environ if env is None else env
+    return str(env.get("MWP_COMPOSIO_APPS", "")).strip() == "1"
 
 
 def prompt_line(env: Mapping[str, str] | None = None) -> str:

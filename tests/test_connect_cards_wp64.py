@@ -250,7 +250,10 @@ def test_the_apps_dialog_never_fakes_a_connect():
     assert "sign-in sitting" not in html
     # WP78b: Google tiles say "Connect Google" only when the real
     # connect (through its disclosure) can run; otherwise "Ask for".
-    assert "? 'Connect Google' : 'Ask for ' + appName;" in html
+    # WP79a: the owner's own apps (QuickBooks first) likewise say
+    # "Connect" only when their real connect, through its notice, can run.
+    assert "? 'Connect Google'\n" in html.replace("\r\n", "\n")
+    assert "? 'Connect ' + appName : 'Ask for ' + appName;" in html
     assert "GOOGLE_KEYS[key] && window.mwpGoogleConnectAvailable && window.mwpGoogleConnectAvailable()" in html
     assert "mailto:support@jobos.us?subject=' + encodeURIComponent('Please connect ' + appName" in html
 

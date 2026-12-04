@@ -1375,6 +1375,25 @@ class WorkspaceApiService:
             payload = {k: v for k, v in payload.items() if k != "workspace_root"}
         return status, payload
 
+    # -- WP79a: the owner's own apps (POST /internal/composio-apps/<step>) ---
+
+    def connected_app(self, step: str, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """Link, confirm, status or disconnect one of a business's apps.
+
+        Off unless MWP_COMPOSIO_APPS=1, except status and disconnect,
+        which always answer: a paused connection must still be shown
+        and removable. Not under the mutation lock: these wait on
+        Composio, and approvals never stall behind them."""
+        import composio_apps
+
+        if step not in ("link", "confirm", "status", "disconnect"):
+            return 404, {"error": "not_found"}
+        if step in ("link", "confirm") and not composio_apps.enabled():
+            return 404, {"error": "not_found"}
+        if self._provisioner is None:
+            return 503, {"error": "provisioning_not_configured"}
+        return self._provisioner.connected_app(step, body)
+
 
 # -- the HTTP adapter -------------------------------------------------------------
 
@@ -1493,6 +1512,13 @@ def make_handler(service: WorkspaceApiService, token: str) -> type[BaseHTTPReque
                         status, payload = 400, {"error": "bad_json"}
                     else:
                         status, payload = service.slack_event(body)
+                elif method == "POST" and path.startswith("/internal/composio-apps/"):
+                    if body is None:
+                        status, payload = 400, {"error": "bad_json"}
+                    else:
+                        status, payload = service.connected_app(
+                            path[len("/internal/composio-apps/"):], body
+                        )
                 elif method == "POST" and path.startswith("/internal/composio/"):
                     if body is None:
                         status, payload = 400, {"error": "bad_json"}

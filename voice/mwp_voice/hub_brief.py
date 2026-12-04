@@ -261,30 +261,81 @@ def cant_line(source: hub_reads.ReadSource) -> str:
     return f"I couldn't get a clear answer from {source.about} today."
 
 
+def app_lines(root: str | Path, *, now: datetime, tz: Any,
+              env: Mapping[str, str] | None = None) -> tuple[list[str], list[str]]:
+    """WP79a: lines from the apps the owner connected (QuickBooks: overdue
+    money), built in code from the app's rows, no model. Intended: the
+    customer name in the line is the app's own text (one line, at most
+    80 characters, fence characters replaced), not a model sentence, so
+    the WP67b sentence check does not apply. The WP67b
+    sentence check stays for hub flows; these never pass through it."""
+    from .app_reads import _reads
+
+    covered: list = []
+    got = _reads().brief_line(Path(root), today=now.astimezone(tz).date(), env=env,
+                              covered=covered)
+    if got is None:
+        return [], []
+    spoken, shown = got
+    return AppLines(([spoken] if spoken else []), [shown],
+                    covered=covered[0] if covered else None)
+
+
+class AppLines(tuple):
+    """(spoken, full), plus what QuickBooks answered for (``covered``),
+    so the brief's own money section never says the same debt twice."""
+
+    def __new__(cls, spoken: list[str], full: list[str], covered: Any = None):
+        self = super().__new__(cls, (spoken, full))
+        self.covered = covered
+        return self
+
+
 def start(config: Any, root: str | Path, *, now: datetime, tz: Any,
           env: Mapping[str, str] | None = None) -> Callable[[float], tuple[list[str], list[str]]]:
     """Start the brief reads in the background; call the result with the
     seconds you can still wait. Never raises: a late or failed run gives
-    no lines."""
+    no lines.
+
+    Connected apps (WP79a) and hub flows (WP67b) run side by side within
+    the same budget; connected apps come first, and at most ``MAX_BRIEF``
+    lines are spoken in all."""
     if not hub_reads.reads_on(env):
         return lambda _wait: ([], [])
-    box: dict[str, Any] = {}
+    boxes: dict[str, Any] = {}
 
-    def run() -> None:
+    def run(name: str, make: Callable[[], tuple[list[str], list[str]]]) -> None:
         try:
-            box["lines"] = lines(config, root, now=now, tz=tz, env=env)
+            boxes[name] = make()
         except Exception as exc:  # noqa: BLE001
-            logger.warning("hub brief: failed (%s)", type(exc).__name__)
+            logger.warning("hub brief: %s failed (%s)", name, type(exc).__name__)
 
-    thread = threading.Thread(target=run, name="hub-brief-start", daemon=True)
-    try:
-        thread.start()
-    except RuntimeError:  # can't start a thread: no app lines, never a failed brief
-        logger.warning("hub brief: could not start")
-        return lambda _wait: ([], [])
+    threads = [
+        threading.Thread(target=run, name="hub-brief-apps", daemon=True,
+                         args=("apps", lambda: app_lines(root, now=now, tz=tz, env=env))),
+        threading.Thread(target=run, name="hub-brief-start", daemon=True,
+                         args=("hub", lambda: lines(config, root, now=now, tz=tz, env=env))),
+    ]
+    started = []
+    for thread in threads:
+        try:
+            thread.start()
+            started.append(thread)
+        except RuntimeError:  # can't start a thread: no lines, never a failed brief
+            logger.warning("hub brief: could not start")
 
     def result(wait: float) -> tuple[list[str], list[str]]:
-        thread.join(max(0.0, wait))
-        return box.get("lines") or ([], [])
+        deadline = time.monotonic() + max(0.0, wait)
+        for thread in started:
+            thread.join(max(0.0, deadline - time.monotonic()))
+        spoken: list[str] = []
+        full: list[str] = []
+        for name in ("apps", "hub"):
+            said, shown = boxes.get(name) or ([], [])
+            spoken += said
+            full += shown
+        # Over the cap, a line stays in the app but leaves the call.
+        return AppLines(spoken[:MAX_BRIEF], full,
+                        covered=getattr(boxes.get("apps"), "covered", None))
 
     return result

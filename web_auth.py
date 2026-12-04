@@ -222,6 +222,9 @@ class WebAuthConfig:
     # service and the worker both set MWP_COMPOSIO_GOOGLE=1. The web
     # holds no Composio key: the worker makes every Composio call.
     composio_google: bool = False
+    # WP79a: the owner connects their own apps (QuickBooks first). On
+    # only when this service and the worker both set MWP_COMPOSIO_APPS=1.
+    composio_apps: bool = False
     # WP70a: Slack events. On only with MWP_SLACK_EVENTS=1 here and on
     # the worker. The signing secret is a secret: env only, never logged.
     slack_events: bool = False
@@ -256,6 +259,7 @@ class WebAuthConfig:
             stripe_price_workpal=env.get("STRIPE_PRICE_WORKPAL", ""),
             stripe_price_team=env.get("STRIPE_PRICE_TEAM", ""),
             composio_google=str(env.get("MWP_COMPOSIO_GOOGLE", "")).strip() == "1",
+            composio_apps=str(env.get("MWP_COMPOSIO_APPS", "")).strip() == "1",
             slack_events=str(env.get("MWP_SLACK_EVENTS", "")).strip() == "1",
             slack_signing_secret=env.get("MWP_SLACK_SIGNING_SECRET", ""),
             recall_webhook_token=env.get("MWP_RECALL_WEBHOOK_TOKEN", ""),
@@ -585,6 +589,11 @@ class WorkerApiClient:
         """WP78b: link, confirm, status or disconnect one business's
         Composio Google connection. The business id rides in the body."""
         return self._call("POST", f"/internal/composio/{step}", body)
+
+    def connected_app(self, step: str, body: dict) -> tuple[int, dict]:
+        """WP79a: link, confirm, status or disconnect one of a business's
+        own apps (QuickBooks first). The business id rides in the body."""
+        return self._call("POST", f"/internal/composio-apps/{step}", body)
 
 
 def normalize_profile(provider_name: str, raw: dict) -> dict:
@@ -2168,6 +2177,111 @@ class AuthService:
             return 503, {"error": "not_ready"}
         try:
             status, result = client.composio("disconnect", {"business_id": business_id})
+        except WorkerApiUnreachable:
+            return 502, {"error": "workspace_not_reachable"}
+        if status != 200:
+            return 502, {"error": "not_disconnected"}
+        return 200, {"removed": bool(result.get("removed"))}
+
+    # -- WP79a: the owner's own apps (QuickBooks first) ----------------------
+    # The same road as WP78b, per app. The business id always comes from
+    # the signed-in owner's record, never from the request; the app key
+    # is checked against the short list below before anything is sent.
+
+    APPS_CALLBACK = "/connect/app/callback"
+    CONNECTABLE_APPS = ("quickbooks",)
+
+    def apps_status_for(self, owner_id: str) -> tuple[int, dict]:
+        """(status, payload) for GET /api/apps/connections."""
+        empty = {"apps": {k: {"available": False, "connected": False, "paused": False}
+                          for k in self.CONNECTABLE_APPS}}
+        if not self.config.composio_apps:
+            # Off here: no worker round-trip on every app load. A
+            # connection made earlier is still listed by the worker's
+            # own status once the switch is back on.
+            return 200, empty
+        client, business_id = self._google_data_road(owner_id)
+        if client is None or business_id is None:
+            return 200, empty
+        try:
+            status, result = client.connected_app("status", {"business_id": business_id})
+        except WorkerApiUnreachable:
+            return 502, {"error": "workspace_not_reachable"}
+        if status == 404:  # not provisioned yet, or an older worker
+            return 200, empty
+        if status != 200 or not isinstance(result.get("apps"), dict):
+            return 502, {"error": "workspace_api_error"}
+        out = {}
+        for key in self.CONNECTABLE_APPS:
+            one = result["apps"].get(key)
+            one = one if isinstance(one, dict) else {}
+            out[key] = {
+                "available": bool(self.config.composio_apps and one.get("available")),
+                "connected": bool(one.get("connected")),
+                "paused": bool(one.get("paused")),
+            }
+        return 200, {"apps": out}
+
+    def app_start_for(self, owner_id: str, app: str) -> tuple[int, dict]:
+        """(status, {"redirect": url}) for GET /connect/app/start?app=…"""
+        if not self.config.composio_apps or app not in self.CONNECTABLE_APPS:
+            return 404, {"error": "not_found"}
+        client, business_id = self._google_data_road(owner_id)
+        if client is None or business_id is None:
+            return 503, {"error": "not_ready"}
+        callback = self.config.public_base_url + self.APPS_CALLBACK
+        try:
+            status, result = client.connected_app(
+                "link", {"business_id": business_id, "app": app, "callback_url": callback})
+        except WorkerApiUnreachable:
+            return 502, {"error": "workspace_not_reachable"}
+        redirect = str(result.get("redirect_url") or "") if status == 200 else ""
+        host = (urllib.parse.urlsplit(redirect).hostname or "").lower()
+        if not redirect.startswith("https://") or not (
+            host == "composio.dev" or host.endswith(".composio.dev")
+        ):
+            return 502, {"error": "not_started"}
+        return 200, {"redirect": redirect}
+
+    def app_finish_for(self, owner_id: str, query: dict) -> tuple[str, str]:
+        """(app, outcome) for GET /connect/app/callback; the outcome is
+        "connected" or "failed", and the app "" when it isn't one of ours."""
+        def one(name: str) -> str:
+            values = query.get(name) or [""]
+            return str(values[0] or "")
+
+        app = one("app")
+        if app not in self.CONNECTABLE_APPS:
+            return "", "failed"
+        if not self.config.composio_apps or one("status").lower() != "success":
+            return app, "failed"
+        client, business_id = self._google_data_road(owner_id)
+        if client is None or business_id is None:
+            return app, "failed"
+        try:
+            status, result = client.connected_app("confirm", {
+                "business_id": business_id,
+                "app": app,
+                "connected_account_id": one("connected_account_id"),
+                "state": one("state"),
+            })
+        except WorkerApiUnreachable:
+            return app, "failed"
+        if status != 200 or not result.get("connected"):
+            return app, "failed"
+        return app, "connected"
+
+    def app_disconnect_for(self, owner_id: str, app: str) -> tuple[int, dict]:
+        """(status, payload) for POST /api/apps/disconnect. Works with the
+        switch off: disconnecting must always be possible."""
+        if app not in self.CONNECTABLE_APPS:
+            return 400, {"error": "unknown_app"}
+        client, business_id = self._google_data_road(owner_id)
+        if client is None or business_id is None:
+            return 503, {"error": "not_ready"}
+        try:
+            status, result = client.connected_app(
+                "disconnect", {"business_id": business_id, "app": app})
         except WorkerApiUnreachable:
             return 502, {"error": "workspace_not_reachable"}
         if status != 200:

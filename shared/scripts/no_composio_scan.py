@@ -46,6 +46,14 @@ BRIDGE_FILES = frozenset({
     "web_auth.py",
     "serve_web.py",
     "tests/test_composio_connect_wp78b.py",
+    # WP79a: the owner connects their own apps (Composio long-term,
+    # owner decision 2026-12-04): connections, the reviewed reads, the
+    # call/Slack glue, and the switch the hub reads check.
+    "shared/scripts/composio_apps.py",
+    "shared/scripts/composio_reads.py",
+    "voice/mwp_voice/app_reads.py",
+    "voice/mwp_voice/hub_reads.py",
+    "tests/test_composio_apps_wp79a.py",
 })
 # WP78b: the web service names the bridge but must never hold its key
 # or load an SDK. In these files only those references still fail.

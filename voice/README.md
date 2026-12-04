@@ -1599,6 +1599,46 @@ Don't point a brief read at money the inbox already covers (for example
 overdue invoices): the owner would hear two figures for one thing. Same switches as WP67; no
 new variables. Tests: `tests/test_hub_brief_wp67b.py`.
 
+## Connected apps: QuickBooks (WP79a)
+
+Owners connect QuickBooks themselves from Connected apps. A notice
+names Composio first (`ui/app/index.html`, WP79a script), and Intuit's
+screen shows our own Intuit app through a Composio custom auth config.
+The web service holds no Composio key. It forwards to the worker's
+`/internal/composio-apps/<step>`, always with the signed-in owner's own
+business id (`shared/scripts/composio_apps.py`). The record holds no
+token, only the connected account id, in
+`<root>/connected-apps/quickbooks.json` (0600).
+
+What WorkPal may read is a reviewed list in
+`shared/scripts/composio_reads.py`:
+
+- Each read names one Composio tool, at a pinned toolkit version, with
+  exact arguments.
+- The model picks a read id (`app:quickbooks.owed` and so on) through
+  the same `hub_sources` and `hub_lookup` tools as the hub flows. It
+  never picks a tool.
+- Totals, counts and days late are computed in code from the rows, and
+  currencies are never added together.
+- A shape we don't recognise is a failure, never a guess.
+- Nothing here writes. Writes come in WP79b, behind the owner's yes.
+
+The morning brief gets one QuickBooks line ("From QuickBooks: 2 overdue
+invoices, $3,200.50 in all. The oldest: …"). It is built in code, and
+nothing overdue or a failed read shows in the app only.
+
+Switch: `MWP_COMPOSIO_APPS=1` on the worker and the web service. On the
+worker it also needs `COMPOSIO_API_KEY` and
+`MWP_COMPOSIO_AUTH_QUICKBOOKS`. Off, nothing reaches Composio, and a
+connected app can still be disconnected.
+
+**Gaps, each with a package and a date** (`docs/PARITY-PLAN-2026-12.md`,
+Phase C):
+
+- HubSpot and Outlook: WP79a-2, the week of 2026-12-14.
+- Writes: WP79b, the week of 2026-12-14.
+- Owner-added brief questions: WP79c, the week of 2026-12-14.
+
 ## Run the proof
 
 From the repo root, with the foundation venv:
