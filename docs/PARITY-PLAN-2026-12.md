@@ -23,6 +23,10 @@ Further rules:
   deploy. The live direct Google path is never touched.
 - **Write proofs.** Every proof of a write includes: the owner said yes,
   on the phone or in the app, and the audit row links that approval.
+- **Allowlist, everywhere (global rule).** WorkPal calls only tools and
+  actions named on an allowlist. Anything unknown or unlisted is refused,
+  whatever the path: hub reads, hub writes, Slack, meetings or direct
+  providers. Adding a tool to the allowlist is a reviewed code change.
 
 ## Where we start (facts, not hopes)
 
@@ -33,25 +37,102 @@ Further rules:
   Drive, Sheets and Docs (`STATUS-AND-WIRING.md` §2.4). This is to be
   checked before WP72.
 - **The hub.** It is a self-hosted Activepieces in the same Railway
-  project. Nine connections were recorded Active on 2026-11-29, and the
-  catalog holds about 780 apps.
+  project: Activepieces 0.82.0, Community Edition (current is 0.95.0).
+  Nine connections were recorded Active on 2026-11-29, and the hub has
+  764 pieces installed, including QuickBooks (plus its sandbox),
+  HubSpot, Salesforce, Zoho CRM, Slack and Outlook (WP66a).
 - **Nothing calls the hub.** On 2026-11-30 the team decided the engine
   stays on direct providers (`docs/wiring-audit-2026-11-30.md`, item 5).
   **This plan reverses that decision on the owner's word.**
-- **Unknown: how WorkPal can reach the hub.** The audit records "hub
-  auth is OAuth and no static token exists". The design in
-  `docs/activepieces-integration.md` assumes an MCP server for each
-  project, reached with a token. Neither is verified, and neither is
-  whether projects can be created per business on the free community
-  edition. WP66a settles all three before anything is built on the hub.
+- **Answered by WP66a (`docs/WP66A-HUB-CHECK-2026-12-03.md`):**
+  - WorkPal reaches the hub through the **per-project MCP server**. It is
+    live on our instance, included in the Community Edition, and enforces
+    a bearer token.
+  - **No per-business Connect button on our edition.** Embed (connect
+    inside WorkPal's own UI) is an Enterprise feature. So are the
+    platform API keys that would create projects automatically. On our
+    edition, a business's connections are made by an operator signed into
+    the hub, with the owner present: operator-assisted, not self-serve.
+  - QuickBooks and the CRMs need no direct connection for capability
+    reasons; their pieces are installed. A direct connection is a
+    per-app fallback, used only if a piece proves too shallow in testing.
+
+## Connections: login and Google data are split (decided 2026-12-04)
+
+Ibrahim's decision. It amends this plan.
+
+1. **Login stays on our own Google app, permanently.**
+   - Sign-in asks only who the owner is: the identity scopes `openid`,
+     `email` and `profile`.
+   - These scopes need no assessment and cost nothing.
+   - Our name is on the login screen from day one.
+2. **The Google data connection runs through Composio as a launch
+   bridge.** In Connected Apps, the owner's Gmail, Calendar and Drive use
+   Composio's managed, Google-verified app.
+   - **Why:** our own app is not verified yet. Its warning screen ("Google
+     hasn't verified this app", continue only through an "Advanced" link)
+     is the worst moment in the connect flow for non-technical owners,
+     and many will stop there. Composio's app is verified today.
+   - **Precedent:** a live competitor, readywhen (app.readywhen.ai), runs
+     this exact route. Its dialog says "readywhen connects through
+     Composio, a trusted partner", and Google's screen then reads "to
+     continue to Composio". Ibrahim's screenshots are dated 2026-12-03.
+3. **A disclosure dialog is required, not optional.**
+   - Before the owner reaches Google's screen, our UI names Composio in
+     plain language and says what it means for their data. Composio
+     holds the Google connection on our behalf, and Google's screen will
+     say "Composio".
+   - **Not copied from readywhen:** its "ISO 27001 certified" line. Our
+     rule is no compliance claims we cannot back.
+4. **The exit (this is a bridge, not a home).**
+   - Our own Google verification, including the CASA assessment for the
+     restricted Gmail scopes, continues in parallel and unchanged.
+   - When it lands, owners reconnect their Google data to our own app
+     (one consent each, at pilot scale), and Composio is removed from the
+     data path.
+5. **Nothing else changes.** The hub route for the long tail of apps
+   stands as WP66a found it. Every write still passes the owner's
+   approval, and the global allowlist applies to Composio tools too.
+
+**This reverses an earlier decision.** In November 2026, Composio and
+Hermes were removed because every consent screen was to say "My Work
+Pal". That rule now holds for login. The Google data connection is the
+one stated exception, for the length of the bridge.
+
+**Work this creates (the Composio bridge; a new WP, before self-serve
+sign-up):**
+
+- **Provider.** Bring back a Composio provider for Gmail, Calendar and
+  Drive. The earlier provider was removed from the repo.
+- **One connection per business.** Each business gets its own Composio
+  connection, and the provider sits behind the existing approval gate and
+  audit trail.
+- **Flag.** It ships behind `MWP_COMPOSIO_GOOGLE`, off by default.
+- **Secrets.** The Composio API key lives on the worker only, as
+  `COMPOSIO_API_KEY`. It is never in the repo or in chat.
+- **Copy checks before the bridge goes live:**
+  - **"Never shared."** The website line "Never sold, never shared, never
+    used to train models" must stay true. Name Composio in the privacy
+    policy as a processor that holds the Google connection.
+  - **"Never used to train models."** Confirm Composio's terms on data
+    retention and training before keeping that claim for Google data.
+  - **The disclosure dialog's wording** goes through product and UI
+    review.
+- **Proof.** A test owner connects Gmail through the disclosure dialog,
+  sees no "unverified app" warning, and the next brief reads their real
+  mail.
+- **Exit check.** The migration back to our own app is written down
+  before launch: which owners reconnect, and what the app and the brief
+  say while they do.
 
 ## Launch cut (launch week of 2026-12-07)
 
 **Before launch:**
 
-1. The Telnyx 403 fix (outbound calls).
+1. Outbound calls: the Telnyx 403 is an **account sitting** with
+   Ibrahim (the trial allowance), not a code fix.
 2. The live retest call (an approval runs end to end).
-3. WP66a (hub check and decision).
+3. WP66a (hub check and decision): **done**, answered "MCP, yes".
 4. WP70, owner only (Slack).
 5. WP72 (Docs, Sheets and Drive on the direct path).
 6. WP71, only if a real meeting proves it in time.
@@ -60,12 +141,22 @@ Further rules:
 
 **Self-serve sign-up for any business that uses Gmail cannot launch until
 Google verifies the app** (restricted scopes: a security assessment that
-takes weeks). Until then, launch is open to test users only. Start the
-verification now, in parallel.
+takes weeks). Until then, launch is open to test users only.
+
+Verification **started 2026-12-04**, and RoseDen prepares the packet:
+
+- No new domain.
+- The app homepage and privacy policy live on `myworkpal.jobos.us`, a
+  subdomain of jobos.us pointed at the web service.
+- jobos.us is the verified authorised domain.
 
 ## Phase A: WorkPal works through the hub
 
-### WP66a: Hub check and decision memo
+### WP66a: Hub check and decision memo (done 2026-12-03)
+
+**Result:** the MCP route is live on the Community Edition, so it is the
+hub path. Embed and platform API keys are Enterprise-only. See the memo.
+The plan as first written:
 
 **Do:** take a read-only inventory of the live hub:
 
@@ -85,7 +176,21 @@ directly, through the same approval gate.
 **Proof:** a memo showing each of the 9 connections in its real state,
 plus the decision.
 
-### WP66b: `hub_client` (only if WP66a says yes)
+### WP66b: `hub_client`
+
+**Before building, Ibrahim and RoseDen hold one operator sitting** (from
+the WP66a memo):
+
+1. Turn on the MCP server for the "JobOS Pilot" project.
+2. Move its token into `MWP_ACTIVEPIECES_MCP_TOKEN` on railway-worker.
+3. Re-enter the current Google client secret in each Google piece.
+4. Only after that, delete the old Nov 27 secret. **Why this order:** every
+   hourly token refresh presents the stored client secret. If the hub still
+   holds the old secret and the old one is deleted first, every Google
+   connection in the hub breaks until someone re-enters the secret.
+   Re-entering first is harmless either way.
+
+**Decide:** upgrade the hub from 0.82.0, or build on it as it stands.
 
 **Do:**
 
@@ -131,9 +236,14 @@ audit row links the approval.
 
 ### WP69a: Each business gets its own hub project; Connected Apps shows the truth
 
+**On our edition this is operator-assisted (WP66a):** an operator creates
+the project in the hub UI and connects the owner's apps with them. No API
+creates projects on the Community Edition.
+
 **Do:**
 
-- Create a hub project for each business when it signs up.
+- An operator runbook: one hub project per business, set up at
+  onboarding.
 - Keep each business's hub token in a per-business store, referenced by
   env name. One shared `MWP_ACTIVEPIECES_MCP_TOKEN` cannot serve many
   businesses.
@@ -144,7 +254,17 @@ its own.
 
 ### WP69b: A real Connect button, under the My Work Pal name
 
-**Do:**
+**Blocked on the edition.** Self-serve Connect inside WorkPal needs
+Activepieces Embed (Enterprise). There are two alternatives:
+
+- budget for Enterprise; or
+- build WorkPal's own direct OAuth for each app, the route Google already
+  takes.
+
+Ibrahim decides when self-serve is wanted. Until then, copy must not
+promise a self-serve Connect button.
+
+**Do (once unblocked):**
 
 - Register our own OAuth apps in the hub: Google, Slack, Intuit and
   Microsoft.
@@ -303,10 +423,10 @@ before my 3pm" lands in the meeting brief.
 ## Order and dependencies
 
 ```
-Before launch:  Telnyx 403 fix · live retest call · WP66a · WP70 (owner only) · WP72 (direct) · [WP71 if proven]
+Before launch:  Telnyx account sitting · live retest call · WP66a (done) · WP70 (owner only) · WP72 (direct) · [WP71 if proven]
 
-WP66a ─► WP66b ─► WP67 ─► WP68 ─► WP74, WP75   (no MCP? WP74/75 go direct instead)
-                     └─► WP69a ─► WP69b ◄── Google verification (start now, takes weeks)
+WP66a (done: MCP) ─► operator sitting ─► WP66b ─► WP67 ─► WP68 ─► WP74, WP75
+                                                     └─► WP69a (operator-assisted) ─► WP69b ◄── Enterprise or own OAuth; Google verification (started 2026-12-04)
 WP70, WP71, WP72, WP73, WP76, WP77: direct paths, alongside Phase A
 ```
 
@@ -314,9 +434,12 @@ WP70, WP71, WP72, WP73, WP76, WP77: direct paths, alongside Phase A
 
 | For | What |
 |---|---|
-| WP66a | Hub URL; operator access for RoseDen. RoseDen or MetaMuse check: hub version, MCP availability, whether the hub's Google connection still uses the exposed KH2b secret |
-| WP66b | A project MCP token, if WP66a finds one exists: `MWP_ACTIVEPIECES_MCP_TOKEN` on railway-worker |
-| WP69b | Go/no-go on starting Google verification **now**; which accounts own the Slack, Intuit and Microsoft apps |
+| Outbound calls | Telnyx account sitting: upgrade the account off the trial allowance so outbound calls stop failing with SIP 403. Not a code fix |
+| Composio bridge | A Composio account owned by JobOS; `COMPOSIO_API_KEY` on railway-worker; Composio's retention and training terms confirmed; privacy policy names Composio as a processor |
+| WP66a | Done |
+| WP66b | Operator sitting: MCP on for "JobOS Pilot"; `MWP_ACTIVEPIECES_MCP_TOKEN` on railway-worker; Google secret re-entered in the hub, then the old Nov 27 secret deleted; decide whether to upgrade 0.82.0 |
+| WP69a | Agree that onboarding is operator-assisted at launch |
+| WP69b | Enterprise budget, or our own OAuth per app; which accounts own the Slack, Intuit and Microsoft apps. Google verification started 2026-12-04 (`myworkpal.jobos.us`) |
 | WP70 | Slack event subscriptions turned on; `MWP_SLACK_SIGNING_SECRET` on the service that receives events (web service, unless RoseDen finds worker ingress); `owner_user_id` in the pilot's connections |
 | WP71 | Which meetings WorkPal joins (`meetings.auto_join`); confirm `RECALL_API_KEY` is set; which service receives Recall webhooks, if webhooks are used |
 | WP72 | Whether the pilot's Google token has the Drive, Sheets and Docs scopes; owner re-consent only if it doesn't |
