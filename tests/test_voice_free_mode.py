@@ -378,6 +378,7 @@ def test_free_agent_exposes_the_bridge_tools(tmp_path, monkeypatch):
         "upcoming_meetings",
         "take_meeting_notes",
         "skip_meeting_notes",
+        "search_meetings",  # WP71b
         "find_files",
         "read_sheet",
         "read_doc",

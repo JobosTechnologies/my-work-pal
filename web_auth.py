@@ -569,6 +569,10 @@ class WorkerApiClient:
     def meeting_choice(self, body: dict) -> tuple[int, dict]:
         return self._call("POST", "/internal/meetings/choice", body)
 
+    def meeting_ask(self, body: dict) -> tuple[int, dict]:
+        # WP71b: a search plus one model turn; allow it the time.
+        return self._call("POST", "/internal/meetings/ask", body, timeout=45)
+
     def meeting_note(self, key: str) -> tuple[int, dict]:
         quoted = urllib.parse.quote(key, safe="")
         return self._call("GET", f"/internal/meetings/note?key={quoted}")
@@ -2243,6 +2247,19 @@ class AuthService:
             return 409, {"error": "workspace_not_wired"}
         try:
             return client.meeting_choice(body)
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
+
+    def meeting_ask_for(self, owner_id: str, payload: object) -> tuple[int, dict]:
+        """(status, payload) for POST /api/meetings/ask (WP71b)."""
+        question = payload.get("question") if isinstance(payload, dict) else None
+        if not isinstance(question, str) or not question.strip():
+            return 400, {"error": "question_needed"}
+        client = self._worker_for(self._business_or_raise(owner_id))
+        if client is None:
+            return 409, {"error": "workspace_not_wired"}
+        try:
+            return client.meeting_ask({"question": question.strip()[:300]})
         except WorkerApiUnreachable:
             return self._unreachable("workspace_not_reachable")
 

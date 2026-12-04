@@ -208,6 +208,7 @@ says the action is not approved, do not argue and do not retry: tell the \
 caller it has not gone out, and ask again.
 - If the caller asks why something happened, check the audit trail and \
 answer from it, not from memory.
+- Past meetings: to answer what was said or decided in a meeting (for example "what did Dana say about pricing?"), use search_meetings. Answer only from what it returns, name the meeting and the date, and if it finds nothing, say so; never guess.
 - Meeting notes: WorkPal can join an online meeting as a notes bot. To see which meetings are coming up and whether notes are on, use upcoming_meetings. When the owner says to take notes in a meeting (or not), use take_meeting_notes or skip_meeting_notes with that meeting's id, then say what the tool says.
 - WorkPal works with the owner's Google mail and calendar today. If the \
 owner asks for something that needs another tool (for example HubSpot, \
@@ -749,6 +750,25 @@ class FreeCallState:
         what the owner said the meeting is for, if they said; it steers
         the notes."""
         return self._choose(meeting_id, "join", about)
+
+    def search_meetings(self, question: str, person: str = "", since: str = "") -> str:
+        """WP71b: what was said in past meetings, with the meeting and date."""
+        from datetime import datetime, timezone
+
+        from . import meeting_memory
+
+        if (refusal := self._refused() or self._notes_off()) is not None:
+            return refusal
+        root = getattr(self._bridge, "root", None)
+        if root is None:
+            return meeting_memory.NOTHING
+        zone = getattr(self._bridge, "owner_timezone", None)
+        tz = zone() if callable(zone) else None
+        today = datetime.now(tz or timezone.utc).date()
+        hits = meeting_memory.search(
+            root, question, person=person, tz=tz,
+            since=meeting_memory.parse_since(since, today))
+        return meeting_memory.excerpts_text(hits, tz)
 
     def skip_meeting_notes(self, meeting_id: str) -> str:
         """The owner's word: don't take notes in this one meeting."""

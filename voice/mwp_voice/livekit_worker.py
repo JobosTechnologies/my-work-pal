@@ -687,6 +687,11 @@ class _FreeAgent:
                 return self._mwp_state.take_meeting_notes(meeting_id, about)
 
             @function_tool()
+            async def search_meetings(self, question: str, person: str = "", since: str = "") -> str:
+                """Search the owner's past meeting notes to answer what was said or decided. person: a name if the owner asked about someone, else empty. since: YYYY-MM-DD if the owner gave a time frame, else empty. Reads only."""
+                return self._mwp_state.search_meetings(question, person, since)
+
+            @function_tool()
             async def skip_meeting_notes(self, meeting_id: str) -> str:
                 """Keep WorkPal's notes bot out of one meeting, by its id from upcoming_meetings."""
                 return self._mwp_state.skip_meeting_notes(meeting_id)

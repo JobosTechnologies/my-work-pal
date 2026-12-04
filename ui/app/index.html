@@ -1720,6 +1720,14 @@ body[data-view="customize"] .customview { display: block; }
 .meetings-scope .settings-control { width: 100%; min-height: 44px; }
 .meetings-scope__hint { margin: var(--space-2) 0 0; font: var(--text-body-sm); color: var(--ink-muted); }
 .meetings-status { margin: var(--space-3) 0 0; font: var(--text-body-sm); color: var(--ink-muted); }
+.meetings-ask { margin-top: var(--space-5); padding-top: var(--space-5); border-top: 1px solid var(--border); }
+.meetings-ask__row { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.meetings-ask__input { flex: 1 1 220px; min-height: 44px; min-width: 0; }
+.meetings-ask__row .mwp-btn { min-height: 44px; }
+.meetings-ask__out:empty { display: none; }
+.meetings-ask__out { margin-top: var(--space-3); }
+.meetings-ask__answer { margin: 0; font: var(--text-body); color: var(--ink); overflow-wrap: anywhere; }
+.meetings-ask__sources { margin: var(--space-2) 0 0; padding-left: var(--space-5); font: var(--text-body-sm); color: var(--ink-muted); }
 .meeting-note-dialog { max-width: 640px; }
 .meeting-note-dialog__text { white-space: pre-wrap; overflow-wrap: anywhere; font: var(--text-body); color: var(--ink); }
 .brief-card__foot { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-4); }
@@ -1839,6 +1847,14 @@ body[data-view="customize"] .customview { display: block; }
             <ul class="meetings-upcoming__list" id="meetings-upcoming-list"></ul>
           </div>
           <div id="meetings-list"></div>
+          <form class="meetings-ask" id="meetings-ask" novalidate>
+            <label class="meetings-scope__label" for="meetings-ask-q">Ask about your meetings</label>
+            <div class="meetings-ask__row">
+              <input class="settings-control meetings-ask__input" id="meetings-ask-q" type="text" maxlength="300" autocomplete="off" placeholder="What did Dana say about pricing?">
+              <button class="mwp-btn mwp-btn--secondary" type="submit" id="meetings-ask-go">Ask</button>
+            </div>
+            <div class="meetings-ask__out" id="meetings-ask-out" aria-live="polite"></div>
+          </form>
           <div class="meetings-scope">
             <label class="meetings-scope__label" for="meetings-scope">Take notes without asking in</label>
             <select class="settings-control" id="meetings-scope">
@@ -7279,6 +7295,41 @@ Sample Co</div>
       }).then(function(){ if (control) control.disabled = false; });
     }
     scopeSel.addEventListener('change', function(){ send({ scope: scopeSel.value }, scopeSel); });
+    // WP71b: a question about past meetings. The answer names the
+    // meetings it came from; textContent only.
+    var askForm = document.getElementById('meetings-ask');
+    var askQ = document.getElementById('meetings-ask-q');
+    var askGo = document.getElementById('meetings-ask-go');
+    var askOut = document.getElementById('meetings-ask-out');
+    if (askForm) askForm.addEventListener('submit', function(e){
+      e.preventDefault();
+      var q = (askQ.value || '').trim();
+      if (!q) { askQ.focus(); return; }
+      askGo.disabled = true;
+      askOut.textContent = '';
+      askOut.appendChild(el('p', 'meetings-ask__answer', 'Looking through your meeting notes…'));
+      fetch('/api/meetings/ask', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: q })
+      }).then(function(r){ return r.ok ? r.json() : null; }).then(function(p){
+        askOut.textContent = '';
+        askOut.appendChild(el('p', 'meetings-ask__answer', p && p.answer ? p.answer : 'Couldn’t answer that just now. Try again.'));
+        var sources = p && Array.isArray(p.sources) ? p.sources : [];
+        if (sources.length){
+          var ul = el('ul', 'meetings-ask__sources');
+          sources.forEach(function(s){
+            var day = s.date ? new Date(s.date + 'T12:00:00') : null;
+            var label = (s.title || 'Meeting') + (day && !isNaN(day.getTime())
+              ? ', ' + day.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '');
+            ul.appendChild(el('li', '', 'From ' + label));
+          });
+          askOut.appendChild(ul);
+        }
+      }).catch(function(){
+        askOut.textContent = '';
+        askOut.appendChild(el('p', 'meetings-ask__answer', 'Couldn’t answer that just now. Try again.'));
+      }).then(function(){ askGo.disabled = false; });
+    });
     fetch('/api/me', { credentials: 'same-origin' }).then(function(r){
       return r.ok ? r.json() : null;
     }).then(function(me){
