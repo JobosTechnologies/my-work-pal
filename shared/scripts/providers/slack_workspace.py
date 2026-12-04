@@ -473,7 +473,10 @@ class SlackWorkspaceClient:
         if not str(text or "").strip():
             raise ValueError("a reply needs text")
         channel = self._owner_dm()
-        body: dict[str, Any] = {"channel": channel, "text": str(text)[:3500]}
+        # No previews: a link the model was led to write (say, by an
+        # email it read) must never be fetched by Slack's servers.
+        body: dict[str, Any] = {"channel": channel, "text": str(text)[:3500],
+                                "unfurl_links": False, "unfurl_media": False}
         if thread_ts:
             body["thread_ts"] = thread_ts
         payload = self._call("chat.postMessage", json_body=body)
@@ -492,7 +495,8 @@ class SlackWorkspaceClient:
         first = self.owner_first_name()
         if line != TEAMMATE_LINE.format(owner=first):
             raise ValueError("only the fixed teammate line may be posted here")
-        body: dict[str, Any] = {"channel": channel, "text": line}
+        body: dict[str, Any] = {"channel": channel, "text": line,
+                                "unfurl_links": False, "unfurl_media": False}
         if thread_ts:
             body["thread_ts"] = thread_ts
         payload = self._call("chat.postMessage", json_body=body)
@@ -506,8 +510,8 @@ class SlackWorkspaceClient:
 
 # WP70a: the only words WorkPal says to someone other than the owner.
 TEAMMATE_LINE = (
-    "Hi! I only work for {owner} for now, so I can't help with this here. "
-    "I've passed your note on to them."
+    "Hi! I only work for {owner} right now, so I can't help with this here. "
+    "I've let {owner} know you asked."
 )
 
 

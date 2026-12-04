@@ -2,8 +2,7 @@
 
 Slack signs every request with the app's signing secret. The web
 service checks that signature over the raw body, rejects anything older
-than five minutes (a replay), answers Slack's one-time URL check, drops
-Slack's retries, and forwards a slim copy of each event to the worker,
+than five minutes (a replay), answers Slack's one-time URL check, and forwards a slim copy of each event to the worker,
 which decides everything else (slack_events.py). The web holds no Slack
 bot token and runs no model.
 
@@ -71,8 +70,9 @@ def handle(raw: bytes, headers: Mapping[str, str], *, enabled: bool, secret: str
         return 400, {"error": "bad json"}
     if envelope.get("type") == "url_verification":
         return 200, {"challenge": str(envelope.get("challenge") or "")}
-    if headers.get("X-Slack-Retry-Num"):
-        return 200, {"ok": True}  # already received once; the worker dedupes too
+    # Slack's retries are forwarded too: if the first try never reached
+    # the worker (say, during a restart), the retry delivers it; the
+    # worker dedupes by event id, so nothing is answered twice.
     if envelope.get("type") == "event_callback":
         forward(slim(envelope))
     return 200, {"ok": True}

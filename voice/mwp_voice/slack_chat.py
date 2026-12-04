@@ -175,8 +175,8 @@ class SlackOwnerChat:
             result = getattr(self._state, name)(**kwargs)
         except TypeError:
             return f"{name} needs: {', '.join(SLACK_TOOLS[name]['parameters']['required']) or 'nothing'}."
-        except Exception:  # noqa: BLE001 - say we couldn't, never guess
-            logger.warning("slack tool %s failed", name, exc_info=True)
+        except Exception as exc:  # noqa: BLE001 - say we couldn't, never guess
+            logger.warning("slack tool %s failed (%s)", name, type(exc).__name__)
             return f"{name} did not work just now. Say so; do not guess."
         return self._for_slack(name, str(result))
 

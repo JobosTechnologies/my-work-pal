@@ -2153,7 +2153,12 @@ class AuthService:
                 try:
                     client.slack_event(event)
                 except WorkerApiUnreachable:
-                    pass
+                    # No body or ids: just that one was dropped. Slack
+                    # retries, and the retry is forwarded.
+                    import logging
+
+                    logging.getLogger("web_auth").warning(
+                        "slack: the worker did not answer; event not delivered")
 
             threading.Thread(target=send, name="slack-forward", daemon=True).start()
 

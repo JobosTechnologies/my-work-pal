@@ -507,6 +507,7 @@ class WorkspaceApiService:
         self._close_room = close_room
         # WP70a: built on the first Slack event (slack_events.py).
         self._slack: Any = None
+        self._slack_lock = threading.Lock()
 
     # -- in-app voice (WP61) -------------------------------------------
 
@@ -1175,18 +1176,22 @@ class WorkspaceApiService:
         """
         from .slack_events import SlackEventService
 
-        if self._slack is None:
-            env = self._voice_env()
-            self._slack = SlackEventService(
-                self._bridge,
-                env=env,
-                names={
-                    "assistant_name": resolve_assistant_name(self._env, self._bridge.config),
-                    "business_name": env.get("MWP_BUSINESS_NAME", "your business"),
-                    "owner_name": env.get("MWP_OWNER_NAME", "the owner"),
-                },
-            )
+        with self._slack_lock:
+            if self._slack is None:
+                self._slack = self._build_slack(SlackEventService)
         return self._slack.accept(body)
+
+    def _build_slack(self, SlackEventService: Any) -> Any:
+        env = self._voice_env()
+        return SlackEventService(
+            self._bridge,
+            env=env,
+            names={
+                "assistant_name": resolve_assistant_name(self._env, self._bridge.config),
+                "business_name": env.get("MWP_BUSINESS_NAME", "your business"),
+                "owner_name": env.get("MWP_OWNER_NAME", "the owner"),
+            },
+        )
 
     # -- WP78: the Composio bridge (POST /internal/composio/<step>) ----------
 

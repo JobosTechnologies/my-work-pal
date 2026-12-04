@@ -235,11 +235,44 @@ def test_a_teammate_gets_one_fixed_line_and_no_data_and_the_owner_is_told(bridge
                               "thread_ts": "100.1"}]
     note = slack.owner_posts[-1]["text"]
     assert note.startswith("Dana asked me in <#C0GENERAL>: “what's in Ada's inbox?”")
-    assert "Nothing was shared" in note
+    assert "I didn't share anything" in note
+    assert TEAMMATE_LINE.format(owner="Ada") == (
+        "Hi! I only work for Ada right now, so I can't help with this here. "
+        "I've let Ada know you asked.")
     # Once a day: the second ask is passed on, but no second line.
     svc.accept(_event(user=MATE, kind="app_mention", channel="C0GENERAL", channel_type=None,
                       text="<@U0BOT> please?"))
     assert len(slack.notices) == 1 and len(slack.owner_posts) == 2
+
+
+def test_one_teammate_cannot_flood_the_owner(bridge):
+    slack = FakeSlack()
+    svc = _service(bridge, slack=slack)
+    for i in range(6):
+        svc.accept(_event(user=MATE, channel="D0MATE", text=f"ping {i}"))
+    assert len(slack.notices) == 1
+    assert len(slack.owner_posts) == slack_events.TEAMMATE_NOTES_PER_DAY
+    assert len(bridge.caller_notes()) == slack_events.TEAMMATE_NOTES_PER_DAY
+
+
+def test_broadcasts_never_ride_into_the_owners_dm(bridge):
+    slack = FakeSlack()
+    _service(bridge, slack=slack).accept(
+        _event(user=MATE, channel="D0MATE", text="<!channel> <!here> hi <@U0BOT>"))
+    assert "<!" not in slack.owner_posts[0]["text"] and "“hi”" in slack.owner_posts[0]["text"]
+
+
+def test_a_failing_slack_client_never_kills_the_teammate_turn(bridge):
+    class Down(FakeSlack):
+        def teammate_notice(self, *a, **k):
+            raise RuntimeError("slack down")
+
+        def user_name(self, user):
+            raise RuntimeError("slack down")
+
+    slack = Down()
+    _service(bridge, slack=slack).accept(_event(user=MATE, channel="D0MATE", text="hi"))
+    assert slack.owner_posts[0]["text"].startswith("U0MATE asked me in a DM")
 
 
 def test_a_teammate_dm_is_answered_in_their_dm_without_a_thread(bridge):
@@ -318,7 +351,8 @@ def test_reply_to_owner_can_only_reach_the_owners_own_dm():
     client.reply_to_owner("hello", thread_ts="5.5")
     assert http.calls == [
         ("conversations.open", {"users": OWNER}),
-        ("chat.postMessage", {"channel": "D0OWNER", "text": "hello", "thread_ts": "5.5"}),
+        ("chat.postMessage", {"channel": "D0OWNER", "text": "hello", "thread_ts": "5.5",
+                              "unfurl_links": False, "unfurl_media": False}),
     ]
     with pytest.raises(TypeError):
         client.reply_to_owner("hello", channel="C0GENERAL")  # no channel argument exists
@@ -400,10 +434,10 @@ def test_the_door_refuses_a_forged_or_replayed_request(tamper):
     assert status == 401 and sent == []
 
 
-def test_the_door_drops_retries_and_is_shut_when_off():
+def test_the_door_forwards_retries_for_the_worker_to_dedupe_and_is_shut_when_off():
     body = {"type": "event_callback", "team_id": TEAM, "event_id": "Ev1", "event": {}}
     status, _, sent = _door(*_signed(body, retry="1"))
-    assert status == 200 and sent == []
+    assert status == 200 and [e["event_id"] for e in sent] == ["Ev1"]
     assert _door(*_signed(body), enabled=False)[0] == 404
     assert _door(*_signed(body), secret="")[0] == 503
 

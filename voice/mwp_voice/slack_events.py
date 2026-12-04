@@ -39,13 +39,14 @@ LIMIT_ENV = "MWP_SLACK_DAILY_LIMIT"
 DEFAULT_DAILY_LIMIT = 60
 SEEN_TTL_SECONDS = 24 * 3600
 TEAMMATE_GAP_SECONDS = 24 * 3600
+TEAMMATE_NOTES_PER_DAY = 3
 HISTORY_TTL_SECONDS = 30 * 60
 HISTORY_TURNS = 6
 STATE_FILE = Path(".slack") / "events.json"
 
 LIMIT_LINE = (
-    "I've answered a lot in Slack today, so I'm pausing here until tomorrow. "
-    "Ask me in the WorkPal app or on a call in the meantime."
+    "I've reached today's Slack limit, so I'll pick up again tomorrow. "
+    "Until then, ask me in the WorkPal app or on a call."
 )
 TROUBLE_LINE = "Sorry, I couldn't answer that just now. Please try again in a minute."
 
@@ -120,19 +121,28 @@ class SlackEventService:
         return Path(self._bridge.root) / STATE_FILE
 
     def _load(self) -> dict[str, Any]:
-        try:
-            data = json.loads(self._state_path().read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
-        except Exception:  # noqa: BLE001 - a missing or broken record starts fresh
+        path = self._state_path()
+        if not path.exists():
             return {}
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception as exc:  # noqa: BLE001 - a broken record starts fresh, loudly
+            logger.warning("slack: event record unreadable (%s); starting fresh",
+                           type(exc).__name__)
+            return {}
+        return data if isinstance(data, dict) else {}
 
     def _save(self, data: Mapping[str, Any]) -> None:
         path = self._state_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".events.")
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh)
-        os.replace(tmp, path)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(data, fh)
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
 
     def _first_time(self, event_id: str) -> bool:
         """True once per event id (Slack retries and duplicates drop)."""
@@ -157,6 +167,22 @@ class SlackEventService:
             if used >= self._daily_limit():
                 return False
             data["turns"] = {day: used + 1}
+            self._save(data)
+            return True
+
+    def _teammate_note_due(self, user: str) -> bool:
+        """At most TEAMMATE_NOTES_PER_DAY notes about one teammate a day,
+        so nobody can flood the owner's DMs or the audit log."""
+        day = time.strftime("%Y-%m-%d", time.gmtime(self._clock()))
+        with self._lock:
+            data = self._load()
+            notes = data.get("notes") if isinstance(data.get("notes"), dict) else {}
+            today = notes.get(day) if isinstance(notes.get(day), dict) else {}
+            used = int(today.get(user) or 0)
+            if used >= TEAMMATE_NOTES_PER_DAY:
+                return False
+            today[user] = used + 1
+            data["notes"] = {day: today}
             self._save(data)
             return True
 
@@ -246,16 +272,18 @@ class SlackEventService:
 
     def _recent(self, key: str) -> list[dict[str, str]]:
         now = self._clock()
-        kept = [(t, m) for t, m in self._history.get(key, []) if now - t < HISTORY_TTL_SECONDS]
-        self._history[key] = kept[-HISTORY_TURNS * 2:]
-        return [m for _, m in self._history[key]]
+        with self._lock:
+            kept = [(t, m) for t, m in self._history.get(key, []) if now - t < HISTORY_TTL_SECONDS]
+            self._history[key] = kept[-HISTORY_TURNS * 2:]
+            return [m for _, m in self._history[key]]
 
     def _remember(self, key: str, question: str, answer: str) -> None:
         now = self._clock()
-        self._history.setdefault(key, []).extend([
-            (now, {"role": "user", "content": question}),
-            (now, {"role": "assistant", "content": answer}),
-        ])
+        with self._lock:
+            self._history.setdefault(key, []).extend([
+                (now, {"role": "user", "content": question}),
+                (now, {"role": "assistant", "content": answer}),
+            ])
 
     def _owner_turn(self, event: Mapping[str, str]) -> None:
         in_dm = event.get("channel_type") == "im"
@@ -283,8 +311,9 @@ class SlackEventService:
         key = self._thread_key(event)
         try:
             answer = asyncio.run(chat.answer(text, self._turn_model(), history=self._recent(key)))
-        except Exception:  # noqa: BLE001 - a plain line, never a stack trace
-            logger.warning("slack: owner turn failed", exc_info=True)
+        except Exception as exc:  # noqa: BLE001 - a plain line, never a stack trace
+            # The type only: provider error text could carry mail content.
+            logger.warning("slack: owner turn failed (%s)", type(exc).__name__)
             self._say_to_owner(TROUBLE_LINE, thread if in_dm else None, "error")
             return
         self._remember(key, text, answer)
@@ -301,17 +330,19 @@ class SlackEventService:
     def _teammate_turn(self, event: Mapping[str, str]) -> None:
         from providers.slack_workspace import TEAMMATE_LINE
 
+        try:
+            self._teammate_turn_inner(event, TEAMMATE_LINE)
+        except Exception as exc:  # noqa: BLE001 - never a dead thread with a traceback
+            logger.warning("slack: teammate turn failed (%s)", type(exc).__name__)
+
+    def _teammate_turn_inner(self, event: Mapping[str, str], teammate_line: str) -> None:
         user = event.get("user", "")
         channel = event.get("channel", "")
         text = _strip_mentions(event.get("text", ""))
-        note_id = ""
-        recorder = getattr(self._bridge, "record_caller_note", None)
-        if recorder is not None:
-            note_id = recorder(text[:1000], caller=f"Slack user {user}")
         slack = self._slack()
         if self._teammate_due(user):
             try:
-                line = TEAMMATE_LINE.format(owner=slack.owner_first_name())
+                line = teammate_line.format(owner=slack.owner_first_name())
                 thread = event.get("thread_ts") or (
                     event.get("ts") if event.get("channel_type") != "im" else None)
                 out = slack.teammate_notice(channel, line, thread_ts=thread)
@@ -320,6 +351,13 @@ class SlackEventService:
             except Exception as exc:  # noqa: BLE001
                 self._audit("slack.teammate_notice", channel, "failed", user=user,
                             error=type(exc).__name__)
+        if not self._teammate_note_due(user):
+            self._audit("slack.teammate_note", channel, "capped", user=user)
+            return
+        note_id = ""
+        recorder = getattr(self._bridge, "record_caller_note", None)
+        if recorder is not None:
+            note_id = recorder(text[:1000], caller=f"Slack user {user}")
         try:
             who = slack.user_name(user) or user
         except Exception:  # noqa: BLE001
@@ -327,7 +365,7 @@ class SlackEventService:
         where = "in a DM" if event.get("channel_type") == "im" else f"in <#{channel}>"
         self._say_to_owner(
             f"{who} asked me {where}: {_quote(text)}\n"
-            "I told them I only work for you for now. Nothing was shared with them.",
+            "I told them I only work for you right now, and I didn't share anything.",
             None, "teammate_note",
         )
         logger.info("slack: teammate note %s recorded", note_id or "(unrecorded)")
@@ -336,7 +374,9 @@ class SlackEventService:
 def _strip_mentions(text: str) -> str:
     import re
 
-    return re.sub(r"<@[A-Z0-9]+>", "", str(text or "")).strip()
+    # User mentions and broadcasts (<!here>, <!channel>, <!everyone>)
+    # never ride along into the owner's DM.
+    return re.sub(r"<@[A-Z0-9]+>|<![^>]*>", "", str(text or "")).strip()
 
 
 def _quote(text: str, limit: int = 500) -> str:
