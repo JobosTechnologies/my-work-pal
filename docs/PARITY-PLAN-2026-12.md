@@ -184,7 +184,11 @@ the WP66a memo):
 1. Turn on the MCP server for the "JobOS Pilot" project.
 2. Move its token into `MWP_ACTIVEPIECES_MCP_TOKEN` on railway-worker.
 3. Re-enter the current Google client secret in each Google piece.
-4. Only after that, delete the old Nov 27 secret.
+4. Only after that, delete the old Nov 27 secret. **Why this order:** every
+   hourly token refresh presents the stored client secret. If the hub still
+   holds the old secret and the old one is deleted first, every Google
+   connection in the hub breaks until someone re-enters the secret.
+   Re-entering first is harmless either way.
 
 **Decide:** upgrade the hub from 0.82.0, or build on it as it stands.
 
@@ -430,6 +434,7 @@ WP70, WP71, WP72, WP73, WP76, WP77: direct paths, alongside Phase A
 
 | For | What |
 |---|---|
+| Outbound calls | Telnyx account sitting: upgrade the account off the trial allowance so outbound calls stop failing with SIP 403. Not a code fix |
 | Composio bridge | A Composio account owned by JobOS; `COMPOSIO_API_KEY` on railway-worker; Composio's retention and training terms confirmed; privacy policy names Composio as a processor |
 | WP66a | Done |
 | WP66b | Operator sitting: MCP on for "JobOS Pilot"; `MWP_ACTIVEPIECES_MCP_TOKEN` on railway-worker; Google secret re-entered in the hub, then the old Nov 27 secret deleted; decide whether to upgrade 0.82.0 |
