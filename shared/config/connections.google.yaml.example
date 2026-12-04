@@ -82,6 +82,15 @@ connections:
   activepieces:
     url: "https://pieces.jobos.example"   # the JobOS Labs self-hosted instance
     project_per_owner: true               # one Activepieces project per owner instance
+    # WP67: what WorkPal may read through the hub, on a call or in Slack.
+    # Each entry is a hub flow that starts with the MCP trigger and ends
+    # with "Return response"; `tool` is its exact MCP tool name (the name
+    # plus 4 characters of the flow id). List only flows that read.
+    # Anything not listed, and every ap_* admin tool, is refused.
+    # reads:
+    #   - tool: q4_sales_sheet_ab12       # exact tool name from `hub_client tools`
+    #     about: the Q4 sales sheet       # what the owner calls it
+    #     input: query                    # optional: the flow input for the owner's words
 
   # Zoom cloud recordings (WP34) — SEAM ONLY, not a live connection.
   # Meet transcripts already arrive in Drive and Teams recordings in

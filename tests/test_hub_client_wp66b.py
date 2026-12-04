@@ -46,13 +46,14 @@ class FakeHub:
     def __init__(self, *, mode="json", page_size=2, status=None, delay=0.0,
                  redirect=False, rpc_error=False, huge=False, no_tools=False,
                  hold=0.0, drip=0.0, stall=0.0, expire_once=False, version="2025-06-18",
-                 tools_value=None, tools=None):
+                 tools_value=None, tools=None, call_text=None):
         self.mode, self.page_size, self.status, self.delay = mode, page_size, status, delay
         self.redirect, self.rpc_error, self.huge, self.no_tools = redirect, rpc_error, huge, no_tools
         self.hold, self.drip, self.stall = hold, drip, stall
         self.expire_once, self.version, self.tools_value = expire_once, version, tools_value
         self.tools = TOOLS if tools is None else tools
         self.sessions = 0
+        self.call_text = call_text
         self.requests: list[dict] = []
         hub = self
 
@@ -119,7 +120,8 @@ class FakeHub:
                     return
                 if method == "tools/call":
                     self._rpc({"jsonrpc": "2.0", "id": rid, "result": {
-                        "content": [{"type": "text", "text": "ok"}], "isError": False}})
+                        "content": [{"type": "text", "text": hub.call_text or "ok"}],
+                        "isError": False}})
                     return
                 self._rpc({"jsonrpc": "2.0", "id": rid,
                            "error": {"code": -32601, "message": "unknown"}})

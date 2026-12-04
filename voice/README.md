@@ -1536,6 +1536,45 @@ project's tool names, or one plain line saying what is wrong (wrong
 token, no MCP server at that address, hub down, too slow). Tests:
 `tests/test_hub_client_wp66b.py`, against a fake MCP server.
 
+## Reads through the hub (WP67)
+
+"What's in the Q4 sheet?" or "find Dana in the CRM", answered on a call
+or in Slack from the owner's own apps through the hub
+(`voice/mwp_voice/hub_reads.py`, on WP66b's client). The model has two
+tools: `hub_sources` (what can be looked up) and `hub_lookup(source,
+query)`. On a call they run off the voice loop (`asyncio.to_thread`).
+
+How the hub serves a read (Activepieces 0.82.0): its MCP server offers
+one tool per enabled flow that starts with the **MCP trigger**, named
+`<name>_<4 characters of the flow id>`. So each read is a small flow an
+operator builds in the hub, for example MCP trigger (input `query`) →
+Google Sheets "find rows" → Return response. The same server also
+offers Activepieces' own `ap_*` admin tools; WorkPal never calls them.
+
+Default-deny: only flows listed in the business's config under
+`connections.activepieces.reads` (in `company.yaml`, or in the
+workspace's `connections.yaml`; see
+`shared/config/connections.google.yaml.example`) run, and only if the
+hub offers them now. `ap_*` is refused even if listed. Listing a flow is
+the operator's word that it only reads. The answer is fenced as data,
+never instructions, and cut to 3,000 characters. Writes are WP68's.
+
+One token, one business: the hub token belongs to one hub project. A
+worker serving one business reads for it. A worker serving many
+(`MWP_BUSINESS_REGISTRY`) reads only for the business named in
+`MWP_ACTIVEPIECES_BUSINESS_ID`, matched by its workspace folder; unset,
+no business reads. A flow that answers `{}` or 204 (no "Return
+response", or timed out) is a setup fault, logged for the operator; only
+`[]` means nothing matched.
+
+The WP66b worker variables, plus `MWP_ACTIVEPIECES_BUSINESS_ID` when a
+registry is set. With `MWP_HUB_READS` off,
+the call and Slack prompts are exactly as before; the two tools load and
+say nothing can be looked up. A lookup that finds nothing says so; a
+broken setup is logged (tool name only) and the owner hears only that
+it couldn't be opened. Brief sources are WP67b. Tests:
+`tests/test_hub_reads_wp67.py`.
+
 ## Run the proof
 
 From the repo root, with the foundation venv:

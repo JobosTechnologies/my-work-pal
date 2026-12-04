@@ -208,12 +208,13 @@ says the action is not approved, do not argue and do not retry: tell the \
 caller it has not gone out, and ask again.
 - If the caller asks why something happened, check the audit trail and \
 answer from it, not from memory.
-- Past meetings: to answer what was said or decided in a meeting (for example "what did Dana say about pricing?"), use search_meetings. Answer only from what it returns, name the meeting and the date, and if it finds nothing, say so; never guess.
+{_hub_line()}- Past meetings: to answer what was said or decided in a meeting (for example "what did Dana say about pricing?"), use search_meetings. Answer only from what it returns, name the meeting and the date, and if it finds nothing, say so; never guess.
 - Meeting notes: WorkPal can join an online meeting as a notes bot. To see which meetings are coming up and whether notes are on, use upcoming_meetings. When the owner says to take notes in a meeting (or not), use take_meeting_notes or skip_meeting_notes with that meeting's id, then say what the tool says.
 - WorkPal works with the owner's Google mail and calendar today. If the \
 owner asks for something that needs another tool (for example HubSpot, \
-Salesforce, QuickBooks, Slack or Outlook), never just say no. Note it \
-straight away with the note_tool_request tool (no need to ask first), \
+Salesforce, QuickBooks, Slack or Outlook), never just say no. \
+{_note_lead()} it straight away with the note_tool_request tool (no need \
+to ask first), \
 then say what the tool tells you to. If Google itself needs \
 reconnecting, say so: WorkPal's support team reconnects it. Never tell the \
 owner to reconnect it themselves; there is no way to do that in the app yet.
@@ -751,6 +752,31 @@ class FreeCallState:
         the notes."""
         return self._choose(meeting_id, "join", about)
 
+    def _hub_reads(self) -> Any:
+        from .hub_reads import HubReads, workspace_config
+
+        if getattr(self, "_hub", None) is None:
+            self._hub = HubReads(workspace_config(self._bridge),
+                                 root=getattr(self._bridge, "root", None),
+                                 check_business=True)
+        return self._hub
+
+    def hub_sources(self) -> str:
+        """WP67: what can be looked up in the owner's other apps."""
+        from .hub_reads import sources_text
+
+        if (refusal := self._refused()) is not None:
+            return refusal
+        return sources_text(self._hub_reads())
+
+    def hub_lookup(self, source: str, query: str = "") -> str:
+        """WP67: one read from the owner's other apps, through the hub."""
+        from .hub_reads import lookup_text
+
+        if (refusal := self._refused()) is not None:
+            return refusal
+        return lookup_text(self._hub_reads(), source, query)
+
     def search_meetings(self, question: str, person: str = "", since: str = "") -> str:
         """WP71b: what was said in past meetings, with the meeting and date."""
         from datetime import datetime, timezone
@@ -995,3 +1021,15 @@ class FreeCallState:
             if item.action_id == action_id:
                 return item
         return None
+
+
+def _hub_line() -> str:
+    from .hub_reads import prompt_line
+
+    return prompt_line()
+
+
+def _note_lead() -> str:
+    from .hub_reads import note_lead
+
+    return note_lead()
