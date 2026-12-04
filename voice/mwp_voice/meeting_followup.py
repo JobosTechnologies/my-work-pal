@@ -289,6 +289,105 @@ def brief_sentences(records: Sequence[Mapping[str, Any]], tz: Any) -> list[str]:
     return sentences
 
 
+# -- the brief's daily offer ----------------------------------------------------------
+
+OFFERS_FILENAME = ".notes-offers.json"
+OFFER_IGNORED_LIMIT = 3          # offers in a row with no answer...
+OFFER_PAUSE = timedelta(days=7)  # ...then the brief stops asking for a week
+
+
+def _offers_path(root: str | Path) -> Path:
+    return Path(root) / "meetings" / OFFERS_FILENAME
+
+
+def _read_offers(root: str | Path) -> list[dict[str, str]]:
+    try:
+        data = json.loads(_offers_path(root).read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    offers = data.get("offers") if isinstance(data, Mapping) else None
+    return [dict(o) for o in offers if isinstance(o, Mapping)] if isinstance(offers, list) else []
+
+
+def _write_offers(root: str | Path, offers: list[dict[str, str]]) -> None:
+    path = _offers_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump({"offers": offers[-30:]}, handle)
+    os.replace(tmp, path)
+
+
+def notes_offer(config: Any, briefing: Mapping[str, Any] | None, root: str | Path,
+                now: datetime, tz: Any) -> dict[str, str] | None:
+    """At most one brief offer a day: "Want notes in your 2 PM, Acme sync?
+    Just say yes." Only for a meeting still ahead today, with a link, that
+    notes would not already cover and the owner has not decided on. After
+    three offers in a row with no answer, a week's pause. Owner-only state
+    in meetings/.notes-offers.json."""
+    from meeting_links import detect_meeting
+    from providers.meeting_bot import join_decision, load_join_details, load_meeting_scope
+
+    from .owner_brief import _source_items, spoken_time
+
+    from providers.meeting_bot import get_meeting_bot_provider
+
+    if not briefing or not get_meeting_bot_provider(config).configured():
+        return None  # never offer what the bot can't do
+    local_now = now.astimezone(tz)
+    today = local_now.date().isoformat()
+    details = load_join_details(root)
+    offers = _read_offers(root)
+    past = [o for o in offers if o.get("date") != today]
+    recent = past[-OFFER_IGNORED_LIMIT:]
+    if len(recent) == OFFER_IGNORED_LIMIT and not any(o.get("meeting_id") in details for o in recent):
+        try:
+            last = datetime.fromisoformat(str(recent[-1].get("date"))).date()
+            if local_now.date() - last < OFFER_PAUSE:
+                return None
+        except ValueError:
+            pass
+    todays = next((o for o in offers if o.get("date") == today), None)
+
+    scope = load_meeting_scope(root)
+    candidates = []
+    for event in _source_items(briefing, "calendar"):
+        if not isinstance(event, Mapping) or str(event.get("status") or "").lower() == "cancelled":
+            continue
+        meeting = detect_meeting(event)
+        if not meeting or not meeting.get("id") or meeting["id"] in details:
+            continue
+        try:
+            start = datetime.fromisoformat(str(meeting.get("start")).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=timezone.utc)
+        local = start.astimezone(tz)
+        if local.date() != local_now.date() or start <= now:
+            continue
+        decision = join_decision(config, meeting, choices={}, scope=scope)
+        if decision.get("will_join"):
+            continue
+        if "not connected" in str(decision.get("reason") or "") or not meeting.get("join_url"):
+            continue
+        candidates.append((start, local, meeting))
+    if todays is not None:
+        candidates = [c for c in candidates if c[2]["id"] == todays.get("meeting_id")]
+    if not candidates:
+        return None
+    _start, local, meeting = min(candidates, key=lambda c: c[0])
+    if todays is None:
+        _write_offers(root, offers + [{"date": today, "meeting_id": str(meeting["id"])}])
+    title = _short(str(meeting.get("title") or "your meeting"), 6)
+    return {
+        "meeting_id": str(meeting["id"]),
+        "title": title,
+        "sentence": f"Want notes in your {spoken_time(local)} meeting, {title}? Just say yes.",
+    }
+
+
 def app_cards(root: str | Path, limit: int = 5) -> list[dict[str, Any]]:
     """The app's "From your meetings" card: newest first, no transcript."""
     import meeting_notes
