@@ -426,6 +426,7 @@ def build(
 
     # WP67b: app lines that are for the screen only, never the call.
     app_only = [s for s in app_lines[1] if s not in set(app_lines[0])]
+    details = _quickbooks_wins(details, getattr(app_lines, "covered", None))
     messages = _mail_messages(briefing, operator, sent_side)
     names = _names_from_mail(messages)
     sections: list[tuple[list[str], list[str]]] = []  # (spoken, full)
@@ -491,6 +492,7 @@ def build(
         (i for i in overdue if i.get("direction") != "received"),
         key=lambda i: -float(i.get("amount") or 0),
     )
+
     bills = sorted(
         (i for i in overdue if i.get("direction") == "received"),
         key=lambda i: -float(i.get("amount") or 0),
@@ -732,6 +734,29 @@ def _as_date(value: Any) -> date | None:
 
 def _words(sentences: Sequence[str]) -> int:
     return sum(len(s.split()) for s in sentences)
+
+
+def _quickbooks_wins(details: Mapping[str, Any], covered: Any) -> Mapping[str, Any]:
+    """WP79a: when QuickBooks answered, its figure wins for money owed to
+    the owner. A local overdue invoice it covers (same number or same
+    customer) is not said again, anywhere in the brief; one it doesn't is
+    marked "not in QuickBooks yet". Bills the owner owes are untouched."""
+    if covered is None:
+        return details
+    bk = details.get("bookkeeper") or {}
+
+    def in_qb(i: Mapping[str, Any]) -> bool:
+        number = str(i.get("number") or i.get("id") or "").lower()
+        who = str(i.get("counterparty") or "").lower()
+        return bool((number and number in covered.numbers) or (who and who in covered.customers))
+
+    kept = []
+    for i in bk.get("overdue") or []:
+        if i.get("direction") == "received":
+            kept.append(i)
+        elif not in_qb(i):
+            kept.append(dict(i, counterparty=f"{i.get('counterparty') or 'A client'} (not in QuickBooks yet)"))
+    return dict(details, bookkeeper=dict(bk, overdue=kept))
 
 
 def _result(

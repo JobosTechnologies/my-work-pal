@@ -245,6 +245,38 @@ class ComposioClient:
         return {"status": upstream_status, "data": payload.get("data"),
                 "binary_data": payload.get("binary_data")}
 
+    def execute_tool(self, tool_slug: str, connected_account_id: str, user_id: str,
+                     arguments: Mapping[str, Any], version: str,
+                     timeout: int = 30) -> Any:
+        """WP79a: run one Composio tool; returns its ``data``.
+
+        Only ``composio_reads`` calls this, with a slug and a pinned
+        version from its reviewed list. Failures raise ComposioError
+        with a kind-like prefix and never the key."""
+        if not re.match(r"^[A-Z0-9_]{3,128}$", str(tool_slug or "")):
+            raise ComposioError("That is not a tool.")
+        if not _ID.match(str(connected_account_id or "")):
+            raise ComposioError("That is not a connected account id.")
+        status, payload = self._call("POST", f"/tools/execute/{tool_slug}", json_body={
+            "connected_account_id": connected_account_id,
+            "user_id": user_id,
+            "version": version,
+            "arguments": dict(arguments),
+        }, timeout=timeout)
+        if status in (401, 403):
+            raise ComposioError("key_refused: " + _describe(status, payload, self._key))
+        if status in (402, 429):
+            raise ComposioError("usage_limit: " + _describe(status, payload, self._key))
+        if status == 410:
+            # Only a gone account is the owner's to fix (reconnect); a 422
+            # is usually ours (an argument, a retired tool version).
+            raise ComposioError("not_active: " + _describe(status, payload, self._key))
+        if status != 200 or not isinstance(payload, Mapping):
+            raise ComposioError(_describe(status, payload, self._key))
+        if payload.get("successful") is not True:
+            raise ComposioError("tool_failed: " + _scrub(payload.get("error"), self._key))
+        return payload.get("data")
+
     def fetch(self, url: str, timeout: int = 120) -> bytes:
         """A file Composio's proxy stored for us (a download's bytes)."""
         if not str(url or "").startswith("https://"):

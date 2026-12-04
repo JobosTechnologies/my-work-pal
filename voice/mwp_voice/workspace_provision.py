@@ -560,6 +560,39 @@ class WorkspaceProvisioner:
         logger.info("composio: disconnect for %s: %s", body["business_id"], out)
         return 200, out
 
+    # -- WP79a: the owner's own apps through Composio --------------------
+
+    def connected_app(self, step: str, body: Any) -> tuple[int, dict[str, Any]]:
+        """Link, confirm, status or disconnect one business's app."""
+        import composio_apps
+        from composio_bridge import ComposioError
+
+        root, refusal = self._composio_root(body)
+        if refusal:
+            return refusal
+        business_id = str(body["business_id"]).strip()
+        if step == "status":
+            return 200, composio_apps.status(root)
+        app_key = str(body.get("app") or "")
+        if app_key not in composio_apps.APPS:
+            return 400, {"error": "unknown_app"}
+        try:
+            if step == "link":
+                out = composio_apps.start_connection(
+                    root, app_key, business_id, str(body.get("callback_url") or ""))
+            elif step == "confirm":
+                out = composio_apps.finish_connection(
+                    root, app_key, business_id,
+                    str(body.get("connected_account_id") or ""), str(body.get("state") or ""))
+            elif step == "disconnect":
+                out = composio_apps.remove_connection(root, app_key)
+            else:
+                return 404, {"error": "not_found"}
+        except ComposioError as exc:
+            return 409, {"error": "composio_refused", "detail": str(exc)}
+        logger.info("composio apps: %s %s for %s", step, app_key, business_id)
+        return 200, out
+
     def import_google_token(
         self, body: Mapping[str, Any]
     ) -> tuple[int, dict[str, Any]]:

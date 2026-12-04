@@ -762,20 +762,26 @@ class FreeCallState:
         return self._hub
 
     def hub_sources(self) -> str:
-        """WP67: what can be looked up in the owner's other apps."""
-        from .hub_reads import sources_text
+        """WP67/WP79a: what can be looked up in the owner's other apps,
+        connected by the owner or built in the hub."""
+        from .app_reads import sources_text
 
         if (refusal := self._refused()) is not None:
             return refusal
-        return sources_text(self._hub_reads())
+        return sources_text(self._hub_reads(), getattr(self._bridge, "root", None))
 
     def hub_lookup(self, source: str, query: str = "") -> str:
-        """WP67: one read from the owner's other apps, through the hub."""
-        from .hub_reads import lookup_text
+        """WP67/WP79a: one read from the owner's other apps."""
+        from datetime import datetime
+
+        from .app_reads import lookup_text
+        from .owner_brief import owner_timezone
 
         if (refusal := self._refused()) is not None:
             return refusal
-        return lookup_text(self._hub_reads(), source, query)
+        today = datetime.now(owner_timezone(getattr(self._bridge, "config", None))).date()
+        return lookup_text(self._hub_reads(), getattr(self._bridge, "root", None),
+                           source, query, today=today)
 
     def search_meetings(self, question: str, person: str = "", since: str = "") -> str:
         """WP71b: what was said in past meetings, with the meeting and date."""

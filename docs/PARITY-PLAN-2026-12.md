@@ -290,6 +290,9 @@ its own.
 
 ### WP69b: A real Connect button, under the My Work Pal name
 
+**Dropped 2026-12-04:** owners connect apps themselves through Composio
+(Phase C, WP79). Kept below for the record.
+
 **Blocked on the edition.** Self-serve Connect inside WorkPal needs
 Activepieces Embed (Enterprise). There are two alternatives:
 
@@ -480,6 +483,136 @@ before my 3pm" lands in the meeting brief.
 
 **Proof:** a real meeting gets a research brief before it starts.
 
+## Phase C: Owners connect their own apps (decided 2026-12-04)
+
+Ibrahim's decisions, 2026-12-04:
+
+- Composio is the **long-term** home for the apps owners connect
+  themselves beyond Google. It is not a bridge for these apps.
+- HubSpot may launch under Composio's name, behind the disclosure notice,
+  until our own HubSpot app is approved.
+- **Standing rule for every package.** WorkPal matches the agentic
+  systems owners already know, or beats them. It never ships below them.
+  - A limit that exists today is a **gap**: it is named with a package
+    and a date to close it, never called a design choice.
+  - The one restriction that is not a gap is the owner's yes before
+    anything leaves the business. The field's leaders work the same way.
+- **Two reversals follow from the rule:**
+  - Owners add brief questions themselves, by voice and in the app
+    (WP79c). Each question is grounded against an existing read. One that
+    can't be grounded gets a plain refusal and a noted request.
+  - Meaning-based meeting recall is WP71b's planned upgrade, not an
+    optional extra.
+
+**What this changes in the plan:**
+
+- WP69b (Enterprise Embed) is dropped. WP69a is on hold.
+- WP73, WP74 and WP75 become app cards here.
+- The hub (WP66b, WP67, WP67b) stays as the operator path for rare apps.
+
+**The program manager reviewed it: "GO WITH CHANGES".** The work is split,
+with QuickBooks first, and the changes are folded in below.
+
+### WP79a: Connect QuickBooks yourself, and hear who owes you
+
+**Do:**
+
+- **A Connect button on the QuickBooks card.**
+  - One notice comes before Intuit's screen. It names Composio, which
+    holds the connection.
+  - Intuit's screen shows our own Intuit app, through a Composio custom
+    auth config.
+  - Each business gets one connected account. Its record (0600, no
+    token) is kept at `<root>/connected-apps/quickbooks.json`, with its
+    own attempt file, so it never touches Google's.
+  - On return, three things are checked before anything is saved: the
+    attempt, the nonce, and Composio's own record (ACTIVE, this
+    business, the QuickBooks toolkit).
+  - A reconnect removes the earlier grant.
+  - Disconnect removes the account at Composio first, then our record.
+    It works with the switch off.
+- **Reads with no hand-built flow** (`shared/scripts/composio_reads.py`).
+  - Each read is a reviewed, in-code entry: one Composio tool, the
+    toolkit version it was written against (`20261120_00`), and the exact
+    arguments.
+  - The model picks a read id, never a tool. Every other tool, and every
+    write, is refused.
+  - The reads:
+    - who owes money (`QUICKBOOKS_QUERY_INVOICES`, unpaid);
+    - overdue invoices (the same tool, status Overdue);
+    - a customer by name (`QUICKBOOKS_QUERY_CUSTOMERS`). The name is
+      cleaned before it goes into the query.
+  - Totals, counts and days late are computed **in code** from the rows.
+    Currencies are never added together.
+  - A shape we don't recognise is a failure, never a guess.
+- **One tool pair on calls and in Slack.**
+  - `hub_sources` and `hub_lookup` cover both roads. Connected-app reads
+    use the ids `app:<read>`, and hub flows keep their names, so the two
+    can't collide.
+  - The prompt line appears when either road is on.
+- **Brief.**
+  - A connected QuickBooks adds one line, built in code with no model:
+    "From QuickBooks: 2 overdue invoices, $3,200.50 in all. The oldest:
+    Oak & Ivy, invoice 1042, $2,000, 15 days late."
+  - "Nothing is overdue" and a failed read show in the app only.
+  - The WP67b sentence check still applies to hub flows, and these lines
+    never pass through it.
+  - App lines and hub lines run side by side in one 8-second budget.
+    App lines come first, and at most 3 lines are spoken in all.
+- **Flag:** `MWP_COMPOSIO_APPS`, off by default, on both the web service
+  and the worker. With it off, the card keeps "Ask for" and nothing
+  reaches Composio.
+- **Secrets and config:**
+  - `COMPOSIO_API_KEY` stays on the worker only.
+  - `MWP_COMPOSIO_AUTH_QUICKBOOKS` (the auth config id) is set on the
+    worker.
+
+**Edge:**
+
+- The owner connects QuickBooks without an operator.
+- Owed money comes from the owner's own books, with every figure
+  computed in code, on the morning call and whenever they ask.
+
+**Gaps, each with a package and a date:**
+
+| Gap | Package | Date |
+|---|---|---|
+| HubSpot and Outlook connect and read | WP79a-2 | the week of 2026-12-14 |
+| Writes (invoice, deal update, Outlook draft), behind the owner's yes | WP79b | the week of 2026-12-14 |
+| Owner-added brief questions, by voice and in the app | WP79c | the week of 2026-12-14 |
+| Real owners on QuickBooks (Intuit production keys on the auth config) | operator sitting | before WP79a's step 5 |
+| Outlook as the owner's main mailbox | WP73 on the Composio connection | the week of 2026-12-21 |
+| Square and Calendly | WP79d | the week of 2026-12-21 |
+| HubSpot under our own name | HubSpot app review | when the review lands |
+
+**Deploy (RoseDen):**
+
+1. Merge and deploy the worker with the flag off. The routes are absent.
+2. Deploy the web service with the flag off. The card keeps "Ask for".
+3. Confirm `COMPOSIO_API_KEY` is on the worker.
+4. Set `MWP_COMPOSIO_AUTH_QUICKBOOKS` on the worker.
+5. Turn on `MWP_COMPOSIO_APPS=1`, worker first, then web.
+
+**Rollback:**
+
+1. Turn the flag off, web first, then the worker. Saved records stay but
+   are not used.
+2. An operator disconnects at Composio any account left behind.
+
+**Proof:**
+
+1. A test owner taps Connect on QuickBooks and signs in to the Intuit
+   sandbox company, with no operator. Count the taps.
+2. On a call, "Who still owes me money?" is answered from the sandbox.
+   MetaMuse checks every figure.
+3. The next morning brief speaks the overdue line.
+4. Disconnect. The next call says QuickBooks isn't connected, the
+   account is gone at Composio, and the Google connection is untouched.
+5. With production keys, one pilot owner connects their real
+   QuickBooks. MetaMuse checks the spoken overdue line against
+   QuickBooks' own A/R aging screen and records that no write tool was
+   offered.
+
 ## Deliberately later
 
 - The text channel (SMS, iMessage, WhatsApp), by the owner's decision on
@@ -513,3 +646,5 @@ WP70, WP71, WP72, WP73, WP76, WP77: direct paths, alongside Phase A
 | WP73 | A Microsoft app registration; a test tenant; `M365_REFRESH_TOKEN` and the tenant id from the one-time consent |
 | WP74 | An Intuit sandbox company now; later a real QuickBooks Online company, Intuit's production review, and the terms and privacy URL fix |
 | WP75 | Which CRM; then the env name of its API credential |
+| WP79a | A paid Composio plan with zero retention (it covers our own OAuth apps on paid plans; Composio's managed apps only on Enterprise); Composio's callback added as a redirect on the Intuit app; the QuickBooks auth config on our Intuit app (sandbox now, production keys for real owners); `MWP_COMPOSIO_AUTH_QUICKBOOKS` on the worker |
+| WP79a-2 | Composio's callback on the Microsoft app; a HubSpot auth config; for HubSpot on Composio's own app, zero retention needs Enterprise, so decide: Enterprise, our own HubSpot app first, or the disclosure without the "keeps no copy" line |

@@ -41,6 +41,10 @@ handful of routes before the file server sees them:
     GET  /connect/google-data/start                  connect Google via the Composio bridge (WP78b)
     GET  /connect/google-data/callback               its return (WP78b)
     POST /api/google-data/disconnect                 remove it, at Composio too (WP78b)
+    GET  /api/apps/connections                       the owner's own apps: status (WP79a)
+    GET  /connect/app/start?app=<app>                connect one through Composio (WP79a)
+    GET  /connect/app/callback                       its return (WP79a)
+    POST /api/apps/disconnect                        remove one, at Composio too (WP79a)
 
 WP41 adds the onboarding gate on top: a sign-in callback sends a
 wizard-incomplete owner to the setup wizard (/#/welcome/1) instead
@@ -763,6 +767,66 @@ class Handler(SimpleHTTPRequestHandler):
             return
         self._send_json(status, payload)
 
+    # -- WP79a routes -----------------------------------------------------
+
+    def _api_apps_connections(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        try:
+            status, payload = self._auth.apps_status_for(owner_id)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, payload)
+
+    def _app_start(self, query: dict) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._redirect("/")
+            return
+        app = str((query.get("app") or [""])[0] or "")
+        try:
+            status, payload = self._auth.app_start_for(owner_id, app)
+        except AuthError:
+            status, payload = 400, {}
+        if status == 404:
+            self._send_text(404, "Not found")
+            return
+        if status != 200:
+            self._redirect("/app/?app=" + urllib.parse.quote(app) + "&connect=failed")
+            return
+        self._redirect(payload["redirect"])
+
+    def _app_callback(self, query: dict) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._redirect("/")
+            return
+        try:
+            app, outcome = self._auth.app_finish_for(owner_id, query)
+        except AuthError:
+            app, outcome = "", "failed"
+        self._redirect("/app/?app=" + urllib.parse.quote(app) + "&connect=" + outcome)
+
+    def _api_app_disconnect(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        payload, error = self._read_json_body("the app")
+        if error is not None:
+            self._send_json(error[0], error[1])
+            return
+        app = str(payload.get("app") or "") if isinstance(payload, dict) else ""
+        try:
+            status, result = self._auth.app_disconnect_for(owner_id, app)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, result)
+
     def _logout(self) -> None:
         # WP52: end the session on the server too — every cookie this
         # owner holds, on every device — not just this browser's copy.
@@ -831,6 +895,15 @@ class Handler(SimpleHTTPRequestHandler):
         if parts.path == "/connect/google-data/callback":
             self._google_data_callback(urllib.parse.parse_qs(parts.query))
             return
+        if parts.path == "/api/apps/connections":
+            self._api_apps_connections()
+            return
+        if parts.path == "/connect/app/start":
+            self._app_start(urllib.parse.parse_qs(parts.query))
+            return
+        if parts.path == "/connect/app/callback":
+            self._app_callback(urllib.parse.parse_qs(parts.query))
+            return
         super().do_GET()
 
     def do_POST(self):
@@ -870,6 +943,9 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if parts.path == "/api/google-data/disconnect":
             self._api_google_data_disconnect()
+            return
+        if parts.path == "/api/apps/disconnect":
+            self._api_app_disconnect()
             return
         match = _QUEUE_ACTION.match(parts.path)
         if match:
