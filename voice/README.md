@@ -875,6 +875,24 @@ value>`. Prove one bot on a test meeting before setting it for an
 owner: the hook adds a `recording_config` to bot creation. Tests:
 `tests/test_meetings_wp71.py`.
 
+- Daily offer: when the provider is connected, the brief offers once a
+  day to take notes in one meeting ahead that has a link and no choice
+  yet ("Want me to take notes in your 2 PM meeting, Acme sync?"). The
+  app card gets Take notes / Not this one; the free-mode call model can
+  act on a yes. The scripted call never hears it. Three ignored offers
+  pause it for a week.
+
+**Ask about past meetings (WP71b).** Same switch, no new variables.
+"What did Dana say about pricing?" on a call (`search_meetings`), in
+Slack, or in the app's "Ask about your meetings" box
+(`POST /api/meetings/ask` → worker `/internal/meetings/ask`). The
+answer names the meeting and the date (the owner's timezone) and
+never guesses. `voice/mwp_voice/meeting_memory.py` ranks passages of
+the notes already in `meetings/notes/` with BM25 over word stems, in
+memory, per business, for the newest 400 notes. Keyword-based: it
+finds "price" for "pricing" but not "cost"; the call model is told to
+retry once with other words. Tests: `tests/test_meeting_memory_wp71b.py`.
+
 ## The core five, reconnected (WP38)
 
 **The gap this closes.** The template ships 26 skills, but the call

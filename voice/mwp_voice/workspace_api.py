@@ -19,6 +19,8 @@ Endpoints (all require ``Authorization: Bearer <token>``):
 * ``GET /internal/meetings`` — WP71: the app's "From your meetings"
   card: recent meeting notes (title, start, summary, decisions,
   follow-ups, how many wait for approval). Never the transcript.
+* ``POST /internal/meetings/ask`` — WP71b: ``{question}`` answered
+  from the meeting notes, with the meetings it came from.
 * ``GET /internal/scan`` — the latest daily run's record from the
   workspace's ``.runs`` (run id, date, outcome, start/finish), or
   ``{"scan": null}`` when no daily run is recorded. The scan counts
@@ -669,6 +671,28 @@ class WorkspaceApiService:
             end = text.find("\n---", 3)
             text = text[end + 4:].lstrip() if end != -1 else text
         return 200, {"title": str(record.get("title") or "Meeting"), "text": text[:200_000]}
+
+    def meeting_ask(self, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """WP71b: a question about past meetings, answered from the notes."""
+        from providers.meeting_bot import meeting_notes_enabled
+
+        from . import meeting_memory
+
+        env = self._voice_env()
+        if not meeting_notes_enabled(env):
+            return 409, {"error": "meeting_notes_off"}
+        question = body.get("question")
+        if not isinstance(question, str) or not question.strip():
+            return 400, {"error": "question_needed"}
+        model = self._ask_model() if hasattr(self, "_ask_model") else None
+        if model is None:
+            from .slack_chat import LiveKitTextModel
+            from .voice_config import resolve_llm_model
+
+            model = LiveKitTextModel(resolve_llm_model(env))
+        zone = getattr(self._bridge, "owner_timezone", None)
+        tz = zone() if callable(zone) else None
+        return 200, meeting_memory.answer(self._bridge.root, question, model, tz)
 
     def meeting_chat(self, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
         """WP71: a chat line from a notes bot; only the stop command acts."""
@@ -1416,11 +1440,14 @@ def make_handler(service: WorkspaceApiService, token: str) -> type[BaseHTTPReque
                     key = (parse_qs(urlparse(self.path).query).get("key") or [""])[0]
                     status, payload = service.meeting_note(key)
                 elif method == "POST" and path in ("/internal/meetings/choice",
-                                                   "/internal/meetings/chat"):
+                                                   "/internal/meetings/chat",
+                                                   "/internal/meetings/ask"):
                     if body is None:
                         status, payload = 400, {"error": "bad_json"}
                     elif path.endswith("/choice"):
                         status, payload = service.meeting_choice(body)
+                    elif path.endswith("/ask"):
+                        status, payload = service.meeting_ask(body)
                     else:
                         status, payload = service.meeting_chat(body)
                 elif method == "GET" and path == "/internal/scan":

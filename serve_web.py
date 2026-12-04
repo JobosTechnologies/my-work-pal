@@ -18,6 +18,7 @@ handful of routes before the file server sees them:
     GET  /api/meetings                               recent meeting notes card (WP71)
     GET  /api/meetings/note?key=                     one full meeting note (WP71)
     POST /api/meetings/choice                        notes on/off for a meeting, or the scope (WP71)
+    POST /api/meetings/ask                           a question about past meetings (WP71b)
     POST /recall/chat?token=                         the notes bot's chat webhook (WP71)
     GET  /api/scan                                   the latest daily scan (WP30)
     POST /api/queue/<id>/approve, /api/queue/<id>/reject
@@ -413,6 +414,22 @@ class Handler(SimpleHTTPRequestHandler):
             return
         try:
             status, body = self._auth.meeting_choice_for(owner_id, payload)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, body)
+
+    def _api_meeting_ask(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        payload, error = self._read_json_body("the question")
+        if error is not None:
+            self._send_json(error[0], error[1])
+            return
+        try:
+            status, body = self._auth.meeting_ask_for(owner_id, payload)
         except AuthError as exc:
             self._send_json(400, {"error": str(exc)})
             return
@@ -844,6 +861,9 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if parts.path == "/api/meetings/choice":
             self._api_meeting_choice()
+            return
+        if parts.path == "/api/meetings/ask":
+            self._api_meeting_ask()
             return
         if parts.path == "/api/admin/import-google-token":
             self._api_admin_import_google_token()
