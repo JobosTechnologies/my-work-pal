@@ -39,6 +39,7 @@ from mwp_voice.pin_gate import (  # noqa: E402
     verify_pin_hash,
 )
 from mwp_voice.voice_config import resolve_owner_pin_hash  # noqa: E402
+from _pin_assertions import pin_appears  # noqa: E402
 
 PIN = "4815"
 PIN_WORDS = "four eight one five"
@@ -132,7 +133,15 @@ def test_hash_round_trip_and_wrong_pin_fails():
 def test_hash_is_salted_and_never_the_pin():
     first, second = hash_pin(PIN), hash_pin(PIN)
     assert first != second  # fresh salt per hash
-    assert PIN not in first and PIN not in second
+    # Structural, not a substring search: random hex may contain the
+    # digits "4815" by chance (WP59).
+    for stored in (first, second):
+        scheme, iterations, salt_hex, digest_hex = stored.split("$")
+        assert scheme == "pbkdf2_sha256" and int(iterations) >= 100_000
+        salt, digest = bytes.fromhex(salt_hex), bytes.fromhex(digest_hex)
+        assert len(salt) >= 16 and len(digest) == 32
+        assert PIN not in (scheme, iterations, salt_hex, digest_hex)
+        assert not pin_appears(PIN, stored)
 
 
 def test_verify_fails_closed_on_a_malformed_stored_hash():
@@ -483,3 +492,15 @@ def test_free_mode_non_critical_item_skips_the_pin(free_call):
     assert state.note_owner_utterance("Yes, go ahead") == action["id"]
     assert state.pin_pending_id is None
     assert bridge.action_state(action["id"]) == "approved"
+
+
+def test_pin_check_ignores_digits_inside_random_hex_and_numbers():
+    # WP59: the old substring check failed about once in a hundred CI
+    # runs, when a fresh salt happened to contain the PIN's digits.
+    assert not pin_appears(PIN, "pbkdf2_sha256$200000$9a4815c0$ff")
+    assert not pin_appears(PIN, '{"failures": [1764815123.5]}')
+    assert not pin_appears(PIN, "a4815b")
+    # A PIN stored or shown as its own value is still caught.
+    assert pin_appears(PIN, '{"pin": "4815"}')
+    assert pin_appears(PIN, "pin=4815&x=1")
+    assert pin_appears(PIN, "4815")
