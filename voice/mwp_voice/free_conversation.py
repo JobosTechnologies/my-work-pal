@@ -181,6 +181,12 @@ owner's calendar with no invite, or to let the owner add the guest in \
 the app. Meetings are 30 minutes unless the owner says otherwise. Pass \
 times as the owner's local time. Then read the invite back exactly as \
 the tool gives it, including the spelled-out address.
+- The owner's Google Drive, Sheets and Docs: to find a file, use the \
+find_files tool with a word from its name; to read one, use read_sheet \
+or read_doc with the id it found. Never make up a file or an id; if more \
+than one file could be it, ask which. To add a row to a sheet or create \
+a doc, use propose_sheet_row or propose_doc: they only queue it. Read \
+back exactly what the tool gives you, ask for a clear yes, then execute.
 - Before anything is sent, read it back in full: who it goes to, the \
 subject, and what it says. Then ask plainly whether to send it. Only a \
 clear yes counts. If the answer is vague, unclear, or about something \
@@ -667,6 +673,77 @@ class FreeCallState:
             f"review queue. Read this back to the owner, word for word, and "
             f"ask for a clear yes before anything is booked or sent:" + "\n" + readback
         )
+
+    # -- WP72: Docs, Sheets and Drive -----------------------------------
+
+    def _files_off(self) -> str | None:
+        from . import google_files
+
+        if (refusal := self._refused()) is not None:
+            return refusal
+        if not google_files.enabled() or not self._bridge.files_supported():
+            return (
+                "I can't open your Drive files yet. Say so plainly, then offer "
+                "help with their mail and calendar."
+            )
+        return None
+
+    def find_files(self, words: str, kind: str = "") -> str:
+        if (off := self._files_off()) is not None:
+            return off
+        try:
+            return self._bridge.find_files(words, kind)
+        except Exception:  # noqa: BLE001 - say we couldn't, never guess
+            return "I couldn't search Drive just now. Do not guess a file."
+
+    def read_sheet(self, file_id: str) -> str:
+        if (off := self._files_off()) is not None:
+            return off
+        try:
+            return self._bridge.read_sheet(file_id)
+        except Exception:  # noqa: BLE001
+            return "I couldn't open that sheet just now. Do not guess what it says."
+
+    def read_doc(self, file_id: str) -> str:
+        if (off := self._files_off()) is not None:
+            return off
+        try:
+            return self._bridge.read_doc(file_id)
+        except Exception:  # noqa: BLE001
+            return "I couldn't open that doc just now. Do not guess what it says."
+
+    def _queued_file(self, action: dict[str, Any], what: str) -> str:
+        action_id = str(action["id"])
+        self._register_readback(action_id)
+        preview = self._preview(action_id)
+        readback = preview.readback() if preview is not None else ""
+        return (
+            f"Proposed, not {what}. Action id {action_id} is waiting in the "
+            "review queue. Read this back to the owner, word for word, and ask "
+            "for a clear yes before anything changes:\n" + readback
+        )
+
+    def propose_sheet_row(self, file_id: str, values: list[str]) -> str:
+        from .google_files import FileRefused
+
+        if (off := self._files_off()) is not None:
+            return off
+        try:
+            action = self._bridge.propose_sheet_row(file_id, values)
+        except FileRefused as exc:
+            return f"Nothing was queued. Tell the owner: {exc}"
+        return self._queued_file(action, "added")
+
+    def propose_doc(self, title: str, body: str) -> str:
+        from .google_files import FileRefused
+
+        if (off := self._files_off()) is not None:
+            return off
+        try:
+            action = self._bridge.propose_doc(title, body)
+        except FileRefused as exc:
+            return f"Nothing was queued. Tell the owner: {exc}"
+        return self._queued_file(action, "created")
 
     def read_back(self, action_id: str) -> str:
         if (refusal := self._refused()) is not None:

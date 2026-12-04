@@ -67,8 +67,44 @@ def _demo_mailbox_class():
             self.sent: list[dict[str, Any]] = []
             self.events: list[dict[str, Any]] = []
 
+        # WP72: a tiny Drive, so the sample workspace can read and
+        # write sheets and docs end to end without a network.
+        files: dict[str, dict[str, Any]] = {
+            "sheetQ4leads0001": {"id": "sheetQ4leads0001", "name": "Q4 Leads",
+                                 "mimeType": "application/vnd.google-apps.spreadsheet",
+                                 "modifiedTime": "2026-12-01T10:00:00Z"},
+            "docProposal0001": {"id": "docProposal0001", "name": "Acme proposal",
+                                "mimeType": "application/vnd.google-apps.document",
+                                "modifiedTime": "2026-11-30T10:00:00Z"},
+        }
+
         def supports(self, action: str) -> bool:
-            return action in {"gmail.send", "mail.send", "calendar.create"}
+            return action in {"gmail.send", "mail.send", "calendar.create",
+                              "sheets.append", "docs.create"}
+
+        def files_search(self, query: str, max_results: int = 10) -> list[dict[str, Any]]:
+            self.queries = getattr(self, "queries", []) + [query]
+            return list(self.files.values())[:max_results]
+
+        def files_get(self, file_id: str) -> dict[str, Any]:
+            return dict(self.files.get(file_id) or {})
+
+        def sheets_read(self, spreadsheet_id: str, cell_range: str | None = None) -> dict[str, Any]:
+            return {"values": [["Name", "Amount", "Status"], ["Dana", "1200", "paid"]]}
+
+        def docs_read(self, document_id: str) -> dict[str, Any]:
+            return {"title": "Acme proposal", "text": "Scope: three shoots in December."}
+
+        @guarded("sheets.append", target_arg="spreadsheet_id", audit_provider="demo", audit_tool="demo-mailbox")
+        def sheets_append_row(self, spreadsheet_id: str, values: list[Any],
+                              cell_range: str | None = None) -> dict[str, Any]:
+            self.rows = getattr(self, "rows", []) + [(spreadsheet_id, list(values))]
+            return {"updated_range": "Sheet1!A3:C3", "updated_rows": 1, "simulated": True}
+
+        @guarded("docs.create", target_arg="title", audit_provider="demo", audit_tool="demo-mailbox")
+        def docs_create(self, title: str, body: str, parent_id: str | None = None) -> dict[str, Any]:
+            self.docs = getattr(self, "docs", []) + [title]
+            return {"id": f"demo-doc-{len(self.docs):04d}", "name": title, "simulated": True}
 
         def acting_identity(self, family: str) -> str | None:
             return None

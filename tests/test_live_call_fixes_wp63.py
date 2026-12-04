@@ -387,6 +387,8 @@ def test_the_app_keeps_a_failed_approval_on_screen():
 def test_a_failed_email_that_reached_gmail_is_never_called_unsent():
     html = (ROOT / "ui" / "app" / "index.html").read_text(encoding="utf-8")
     assert "var mayHaveSent = failed && ['call', 'provider'].indexOf(stage) >= 0;" in html
-    assert "Check your Sent mail before asking WorkPal again." in html
+    # WP72: the place to check comes from the card's kind; email's is Sent mail.
+    assert "'We couldn’t confirm whether this went through. Check ' + W.where + ' before asking WorkPal again.'" in html
+    assert "where: 'your Sent mail'" in html
     # The 409 "failed" card cannot know how far it got, so it says check.
     assert "'It did not go through. Ask WorkPal to set it up again.'" not in html
