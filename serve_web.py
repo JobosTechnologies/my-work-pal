@@ -32,6 +32,10 @@ handful of routes before the file server sees them:
     POST /api/billing/webhook                        Stripe webhooks (WP32)
     POST /api/admin/import-google-token              token relay (WP44)
     POST /auth/logout                                end sessions everywhere (WP52)
+    GET  /api/google-data                            Google data connection status (WP78b)
+    GET  /connect/google-data/start                  connect Google via the Composio bridge (WP78b)
+    GET  /connect/google-data/callback               its return (WP78b)
+    POST /api/google-data/disconnect                 remove it, at Composio too (WP78b)
 
 WP41 adds the onboarding gate on top: a sign-in callback sends a
 wizard-incomplete owner to the setup wizard (/#/welcome/1) instead
@@ -615,6 +619,60 @@ class Handler(SimpleHTTPRequestHandler):
         )
         self._send_json(status, result)
 
+    # -- WP78b routes -----------------------------------------------------
+
+    def _api_google_data(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        try:
+            status, payload = self._auth.google_data_status_for(owner_id)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, payload)
+
+    def _google_data_start(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._redirect("/")
+            return
+        try:
+            status, payload = self._auth.google_data_start_for(owner_id)
+        except AuthError:
+            status, payload = 400, {}
+        if status == 404:
+            self._send_text(404, "Not found")
+            return
+        if status != 200:
+            self._redirect("/app/?google=failed")
+            return
+        self._redirect(payload["redirect"])
+
+    def _google_data_callback(self, query: dict) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._redirect("/")
+            return
+        try:
+            outcome = self._auth.google_data_finish_for(owner_id, query)
+        except AuthError:
+            outcome = "failed"
+        self._redirect("/app/?google=" + outcome)
+
+    def _api_google_data_disconnect(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        try:
+            status, payload = self._auth.google_data_disconnect_for(owner_id)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, payload)
+
     def _logout(self) -> None:
         # WP52: end the session on the server too — every cookie this
         # owner holds, on every device — not just this browser's copy.
@@ -668,6 +726,15 @@ class Handler(SimpleHTTPRequestHandler):
         if parts.path == "/api/billing":
             self._api_billing_get()
             return
+        if parts.path == "/api/google-data":
+            self._api_google_data()
+            return
+        if parts.path == "/connect/google-data/start":
+            self._google_data_start()
+            return
+        if parts.path == "/connect/google-data/callback":
+            self._google_data_callback(urllib.parse.parse_qs(parts.query))
+            return
         super().do_GET()
 
     def do_POST(self):
@@ -692,6 +759,9 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if parts.path == "/api/admin/import-google-token":
             self._api_admin_import_google_token()
+            return
+        if parts.path == "/api/google-data/disconnect":
+            self._api_google_data_disconnect()
             return
         match = _QUEUE_ACTION.match(parts.path)
         if match:

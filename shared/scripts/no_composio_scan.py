@@ -42,7 +42,15 @@ BRIDGE_FILES = frozenset({
     "voice/mwp_voice/workspace_api.py",
     "voice/mwp_voice/workspace_provision.py",
     "tests/test_composio_bridge_wp78.py",
+    # WP78b: the web half (connect, callback, status, disconnect).
+    "web_auth.py",
+    "serve_web.py",
+    "tests/test_composio_connect_wp78b.py",
 })
+# WP78b: the web service names the bridge but must never hold its key
+# or load an SDK. In these files only those references still fail.
+WEB_BRIDGE_FILES = frozenset({"web_auth.py", "serve_web.py"})
+_WEB_FORBIDDEN = re.compile(r"COMPOSIO_API_KEY|^\s*(?:import|from)\s+composio", re.IGNORECASE)
 # Historical / documentation trees: reported, never failing.
 _DOC_PREFIXES = ("docs/", ".hermes/")
 _DOC_FILES = {"CHANGELOG.md", "README.md", "BRIEF.md"}
@@ -78,6 +86,15 @@ def scan(root: Path) -> tuple[list[str], list[str]]:
             if _PATTERN.search(line):
                 entry = f"{rel_posix}:{lineno}: {line.strip()[:120]}"
                 (historical if is_doc else blocking).append(entry)
+    for name in sorted(WEB_BRIDGE_FILES):
+        path = root / name
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError):
+            continue
+        for lineno, line in enumerate(lines, 1):
+            if _WEB_FORBIDDEN.search(line):
+                blocking.append(f"{name}:{lineno}: {line.strip()[:120]}")
     return blocking, historical
 
 

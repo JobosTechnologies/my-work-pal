@@ -478,6 +478,26 @@ class WorkspaceProvisioner:
             return None, (404, {"error": "unknown_business"})
         return Path(record.workspace_root), None
 
+    def _own_token_paths(self, root: Path) -> list[Path]:
+        """Every place this business's own Google token may live, the
+        way the voice reader resolves it: the workspace's connections.yaml
+        token_path, and MWP_GOOGLE_TOKEN_PATH for the default (pilot)
+        workspace only, since that variable serves one workspace."""
+        from .voice_config import _connections_section, _oauth_token_path
+
+        paths: list[Path] = []
+        raw = _oauth_token_path(_connections_section(root, "google"))
+        if raw:
+            paths.append(Path(raw.replace("{root}", str(root))).expanduser())
+        env_path = (os.environ.get("MWP_GOOGLE_TOKEN_PATH") or "").strip()
+        try:
+            is_default = Path(root).resolve() == self._default_root.resolve()
+        except OSError:
+            is_default = False
+        if env_path and is_default:
+            paths.append(Path(env_path).expanduser())
+        return paths
+
     def composio_link(self, body: Any) -> tuple[int, dict[str, Any]]:
         """Start a Google connection through Composio: the redirect + state."""
         import composio_bridge
@@ -488,6 +508,7 @@ class WorkspaceProvisioner:
         try:
             out = composio_bridge.start_connection(
                 root, str(body["business_id"]).strip(), str(body.get("callback_url") or ""),
+                own_token_paths=self._own_token_paths(root),
             )
         except composio_bridge.ComposioError as exc:
             return 409, {"error": "composio_refused", "detail": str(exc)}
@@ -507,13 +528,23 @@ class WorkspaceProvisioner:
             out = composio_bridge.finish_connection(
                 root, root / "google-token.json", str(body["business_id"]).strip(),
                 str(body.get("connected_account_id") or ""), str(body.get("state") or ""),
-                commit_lock=lock,
+                commit_lock=lock, own_token_paths=self._own_token_paths(root),
             )
         except composio_bridge.ComposioError as exc:
             return 409, {"error": "composio_refused", "detail": str(exc)}
         logger.info("composio: google connected for %s", body["business_id"])
         return 200, {"connected": True, "business_id": str(body["business_id"]).strip(),
                      "scopes": out.get("scopes"), "workspace_root": str(root)}
+
+    def composio_status(self, body: Any) -> tuple[int, dict[str, Any]]:
+        """WP78b: is the bridge available, and how is this business connected?"""
+        import composio_bridge
+
+        root, refusal = self._composio_root(body)
+        if refusal:
+            return refusal
+        return 200, composio_bridge.connection_status(
+            root / "google-token.json", own_token_paths=self._own_token_paths(root))
 
     def composio_disconnect(self, body: Any) -> tuple[int, dict[str, Any]]:
         """Remove the account at Composio, then the record (never an own token)."""

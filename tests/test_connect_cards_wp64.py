@@ -248,7 +248,10 @@ def test_the_app_draws_cards_as_text_with_no_connect_button():
 def test_the_apps_dialog_never_fakes_a_connect():
     html = APP.read_text(encoding="utf-8")
     assert "sign-in sitting" not in html
-    assert "dlgConnect.textContent = 'Ask for ' + appName;" in html
+    # WP78b: Google tiles say "Connect Google" only when the real
+    # connect (through its disclosure) can run; otherwise "Ask for".
+    assert "? 'Connect Google' : 'Ask for ' + appName;" in html
+    assert "GOOGLE_KEYS[key] && window.mwpGoogleConnectAvailable && window.mwpGoogleConnectAvailable()" in html
     assert "mailto:support@jobos.us?subject=' + encodeURIComponent('Please connect ' + appName" in html
 
 

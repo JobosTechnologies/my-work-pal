@@ -1169,7 +1169,9 @@ class WorkspaceApiService:
         """
         import composio_bridge
 
-        if step != "disconnect" and not composio_bridge.enabled():
+        # Status and disconnect always answer: the app must be able to
+        # show a paused connection and remove it with the bridge off.
+        if step not in ("disconnect", "status") and not composio_bridge.enabled():
             return 404, {"error": "not_found"}
         if self._provisioner is None:
             return 503, {"error": "provisioning_not_configured"}
@@ -1177,6 +1179,7 @@ class WorkspaceApiService:
             "link": self._provisioner.composio_link,
             "confirm": self._provisioner.composio_confirm,
             "disconnect": self._provisioner.composio_disconnect,
+            "status": self._provisioner.composio_status,
         }.get(step)
         if call is None:
             return 404, {"error": "not_found"}

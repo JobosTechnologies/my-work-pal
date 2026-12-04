@@ -311,11 +311,39 @@ def test_a_callback_that_does_not_check_out_writes_nothing(fake, tmp_path, chang
 def test_a_business_own_google_token_is_never_replaced(fake, tmp_path):
     token = tmp_path / "google-token.json"
     own = json.dumps({"access_token": "ya29.pilot", "refresh_token": "1//pilot"})
-    token.write_text(own, encoding="utf-8")
     state = _start(tmp_path)["state"]
+    token.write_text(own, encoding="utf-8")  # imported while Google's screen was open
     with pytest.raises(cb.ComposioError, match="own Google connection"):
         cb.finish_connection(tmp_path, token, BIZ, ACCOUNT, state, now=1100.0)
     assert token.read_text() == own
+
+
+@pytest.mark.parametrize("where", ["root", "elsewhere"])
+def test_start_refuses_a_business_with_its_own_token_before_googles_screen(fake, tmp_path, where):
+    own = tmp_path / ("google-token.json" if where == "root" else "elsewhere.json")
+    own.write_text(json.dumps({"refresh_token": "1//pilot"}), encoding="utf-8")
+    with pytest.raises(cb.ComposioError, match="own Google connection"):
+        cb.start_connection(tmp_path, BIZ, "https://myworkpal.jobos.us/cb", own_token_paths=[own])
+    assert fake.calls == []  # no link: Composio never sees this business
+    assert not (tmp_path / cb.ATTEMPT_FILE).exists()
+
+
+def test_a_reconnect_removes_the_earlier_account_at_composio(fake, tmp_path):
+    token = tmp_path / "google-token.json"
+    token.write_text(json.dumps(_record(connected_account_id="ca_earlieraccount1")), encoding="utf-8")
+    state = _start(tmp_path)["state"]
+    cb.finish_connection(tmp_path, token, BIZ, ACCOUNT, state, now=1100.0)
+    assert json.loads(token.read_text())["connected_account_id"] == ACCOUNT
+    deleted = [c["url"] for c in fake.calls if c["method"] == "DELETE"]
+    assert deleted and deleted[0].endswith("/connected_accounts/ca_earlieraccount1")
+    assert not any(u.endswith(f"/connected_accounts/{ACCOUNT}") for u in deleted)
+
+
+def test_status_counts_an_own_token_wherever_it_lives(tmp_path):
+    other = tmp_path / "elsewhere.json"
+    other.write_text(json.dumps({"refresh_token": "1//pilot"}), encoding="utf-8")
+    out = cb.connection_status(tmp_path / "google-token.json", env={}, own_token_paths=[other])
+    assert out["via"] == "own"
 
 
 def test_disconnect_removes_the_account_at_composio_then_the_record(fake, tmp_path):
@@ -397,6 +425,19 @@ def test_flag_off_the_routes_do_not_exist_but_disconnect_always_works(service, m
     (root / "google-token.json").write_text(json.dumps(_record()), encoding="utf-8")
     status, out = svc.composio("disconnect", {"business_id": BIZ})
     assert status == 200 and out["removed"] is True
+
+
+def test_status_says_how_this_business_is_connected_even_with_the_flag_off(service, monkeypatch):
+    svc, root = service
+    assert svc.composio("status", {"business_id": BIZ}) == (
+        200, {"available": True, "via": None, "paused": False})
+    (root / "google-token.json").write_text(json.dumps(_record()), encoding="utf-8")
+    monkeypatch.delenv(cb.FLAG)
+    assert svc.composio("status", {"business_id": BIZ}) == (
+        200, {"available": False, "via": "composio", "paused": True})
+    (root / "google-token.json").write_text(json.dumps({"refresh_token": "1//r"}), encoding="utf-8")
+    assert svc.composio("status", {"business_id": BIZ})[1]["via"] == "own"
+    assert svc.composio("status", {"business_id": "nope"})[0] == 404
 
 
 # -- the other readers of the token slot ---------------------------------------------
