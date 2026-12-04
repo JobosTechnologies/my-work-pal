@@ -613,6 +613,76 @@ with QuickBooks first, and the changes are folded in below.
    QuickBooks' own A/R aging screen and records that no write tool was
    offered.
 
+### WP79a-2: HubSpot and Outlook, connected by the owner (reads)
+
+**Shipped WP79a as PR #30 (merged 2026-12-04, 4,829 tests).** Turn-on
+note from the merge: the line "It will show WorkPal's name" was true
+only if the auth config is built on our own app, which the code can't
+check. WP79a-2 closes it, below.
+
+**Do:**
+
+- **HubSpot and Outlook cards connect** on the same checked road as
+  QuickBooks. The toolkit check ignores case: Composio's pages show the
+  slugs in capitals.
+- **Whose name the app's screen shows.** For each app, the notice says
+  "It will show WorkPal's name" only when the operator sets
+  `MWP_COMPOSIO_OWN_APP_<APP>=1` after checking that the auth config is
+  built on our own app. Otherwise it says the screen will say
+  "Composio". This covers QuickBooks too, and HubSpot until our HubSpot
+  app is approved.
+- **Reads**, each pinned to the toolkit version it was written against
+  (HubSpot `20261116_01`, Outlook `20261204_00`):
+  - HubSpot:
+    - open deals (`HUBSPOT_SEARCH_DEALS`, open only, least recently
+      contacted first). A deal is quiet when nobody has contacted it for
+      more than the business's own stale threshold
+      (`stale_threshold_days`, 14 by default). Last contact is read
+      first; a workflow's edit never makes a deal look active;
+    - a contact by name, company or email.
+  - Outlook:
+    - find an email (`OUTLOOK_SEARCH_MESSAGES`). Subject, sender and
+      date only; the body is never read.
+    - today's calendar (`OUTLOOK_GET_CALENDAR_VIEW`) for the owner's own
+      day in their timezone.
+  - Search words are cleaned of quotes, colons and brackets.
+  - Figures are computed in code. A reply in any other shape fails, and
+    the operator log shows its key names only, never values, so the
+    sandbox proof can confirm the real shape.
+- **Brief:** "From HubSpot: 2 open deals have gone quiet for more than
+  2 weeks. The quietest is …", built in code. A local lead already named
+  in a quiet HubSpot deal is not said twice. It runs beside QuickBooks and
+  the hub flows within the same budget.
+- **The card copy promises reads only.** Drafting replies and updating
+  deals come with WP79b.
+
+**Flag:** the same `MWP_COMPOSIO_APPS`. Add `MWP_COMPOSIO_AUTH_HUBSPOT`
+and `MWP_COMPOSIO_AUTH_OUTLOOK` on the worker, and
+`MWP_COMPOSIO_OWN_APP_<APP>` only after the check.
+
+**Gaps:**
+
+| Gap | Package | Date |
+|---|---|---|
+| Writes: deal updates, Outlook drafts, the payment reminder, behind the owner's yes | WP79b | the week of 2026-12-14 |
+| Owner-added brief questions | WP79c | the week of 2026-12-14 |
+| Outlook as the main mailbox (brief and replies, as with Gmail) | WP73 on this connection | the week of 2026-12-21 |
+| The brief reads the Outlook calendar too | WP73 | the week of 2026-12-21 |
+| Promises made in Outlook email are caught, as with Gmail | WP73 | the week of 2026-12-21 |
+| "Find an email" can say what the email says (the body), as with Gmail | WP73 | the week of 2026-12-21 |
+| A quiet-deal follow-up offered on the call | WP79b | the week of 2026-12-14 |
+
+**Proof:**
+
+1. A test owner connects HubSpot and Outlook with no operator.
+2. On a call, "Which deals have gone quiet?" and "What's on my Outlook
+   calendar today?" are answered, and MetaMuse checks the answers
+   against HubSpot and Outlook.
+3. The next brief speaks the quiet-deals line.
+4. The log shows no "shape WorkPal doesn't read" warning for any of the
+   four tools.
+5. Disconnect both; the accounts are gone at Composio.
+
 ## Deliberately later
 
 - The text channel (SMS, iMessage, WhatsApp), by the owner's decision on

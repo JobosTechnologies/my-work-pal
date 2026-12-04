@@ -61,12 +61,20 @@ class App:
     label: str          # what the owner calls it
     auth_env: str       # env holding this app's Composio auth config id
 
+    @property
+    def own_app_env(self) -> str:
+        """Set to 1 by the operator only after checking that this app's
+        auth config is built on our own registered app, so the app's
+        screen names WorkPal. Never inferred: the code can't check it."""
+        return f"MWP_COMPOSIO_OWN_APP_{self.key.upper()}"
+
 
 # An app is listed here only together with its reads (composio_reads):
 # connecting an app WorkPal can't yet read from would promise nothing.
-# HubSpot and Outlook follow in WP79a-2 (gap, the week of 2026-12-14).
 APPS: dict[str, App] = {
     "quickbooks": App("quickbooks", "quickbooks", "QuickBooks", "MWP_COMPOSIO_AUTH_QUICKBOOKS"),
+    "hubspot": App("hubspot", "hubspot", "HubSpot", "MWP_COMPOSIO_AUTH_HUBSPOT"),
+    "outlook": App("outlook", "outlook", "Outlook", "MWP_COMPOSIO_AUTH_OUTLOOK"),
 }
 
 
@@ -184,7 +192,7 @@ def finish_connection(root: Path, app_key: str, business_id: str,
         raise ComposioError(f"{app.label} did not finish connecting (status {status or 'unknown'}).")
     if _account_user(account) != business_id:
         raise ComposioError("That connection belongs to another business.")
-    if _account_toolkit(account) != app.toolkit:
+    if _account_toolkit(account).lower() != app.toolkit:
         raise ComposioError(f"That connection is not the {app.label} one.")
     previous = read_record(root, app)
     _write_private(record_path(root, app), {
@@ -218,6 +226,8 @@ def status(root: Path, env: Mapping[str, str] | None = None) -> dict[str, Any]:
             "available": available(app, env),
             "connected": connected,
             "paused": connected and not on,
+            # Whose name the app's own screen shows (see App.own_app_env).
+            "own_app": str(env.get(app.own_app_env, "")).strip() == "1",
         }
     return {"apps": apps}
 

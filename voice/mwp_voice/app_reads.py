@@ -24,7 +24,6 @@ logger = logging.getLogger("mwp_voice.app_reads")
 
 _HEADER = ("You can look these up in the owner's apps (reads only; nothing here "
            "changes anything). Use hub_lookup with the source id:")
-_TAKES_QUERY = " (query: the customer's name)"
 
 
 _SCRIPTS = Path(__file__).resolve().parents[2] / "shared" / "scripts"
@@ -48,7 +47,10 @@ def sources_text(hub: Any, root: Any, env: Mapping[str, str] | None = None) -> s
         return hub_reads.sources_text(hub)
     lines = [_HEADER]
     lines += [f"- {r.about} (source id: {cr.SOURCE_PREFIX}{r.id})"
-              + (_TAKES_QUERY if r.takes_query else "") for r in apps]
+              + (f" (query: {r.query_hint})" if r.query_hint else "") for r in apps]
+    if any(r.id == "outlook.today" for r in apps):
+        lines.append("(The owner's Google calendar is separate: for what's on today, "
+                     "check both and say which calendar each event is on.)")
     if hub.enabled():
         hub_text = hub_reads.sources_text(hub)
         if hub_text.startswith("You can look these up"):
@@ -57,7 +59,8 @@ def sources_text(hub: Any, root: Any, env: Mapping[str, str] | None = None) -> s
 
 
 def lookup_text(hub: Any, root: Any, source: str, query: str = "", *,
-                today: date | None = None, env: Mapping[str, str] | None = None) -> str:
+                today: date | None = None, tz: str = "UTC", config: Any = None,
+                env: Mapping[str, str] | None = None) -> str:
     cr = _reads()
     source = str(source or "").strip()
     if not source.startswith(cr.SOURCE_PREFIX):
@@ -71,7 +74,8 @@ def lookup_text(hub: Any, root: Any, source: str, query: str = "", *,
         return hub_reads.OFF
     try:
         _read, answer = cr.run(Path(root), read_id, str(query or "")[:hub_reads.MAX_QUERY],
-                               today=today or datetime.now().date(), env=env)
+                               today=today or datetime.now().date(), tz=tz,
+                               quiet_after=cr.quiet_after(config), env=env)
     except cr.ReadFailed as exc:
         logger.warning("app reads: %s failed (%s)", read_id, exc.kind)
         if exc.kind == "off":
@@ -80,7 +84,8 @@ def lookup_text(hub: Any, root: Any, source: str, query: str = "", *,
             return (f"{label} isn't connected. Tell the owner they can connect it "
                     "themselves in Connected apps in the WorkPal app.")
         if exc.kind == "no_name":
-            return "Ask the owner which customer, then look again with their name as the query."
+            return (f"Ask the owner for {read.query_hint or 'what to look for'}, then look "
+                    "again with it as the query.")
         if exc.kind == "not_active":
             return (f"The {label} connection has stopped working. Tell the owner to "
                     f"reconnect {label} in Connected apps. Do not guess.")

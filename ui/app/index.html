@@ -3074,9 +3074,9 @@ Sample Co</div>
                 </div>
                 <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__use">WorkPal reads your Outlook mail for the brief and drafts replies for your yes.</span>
+              <span class="app-card__use">WorkPal finds your Outlook emails and reads your calendar when you ask.</span>
               <div class="app-card__foot">
-                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Reads only &middot; nothing changes without your yes</span>
                 <span class="app-card__connect">Connect</span>
               </div>
             </article>
@@ -3094,9 +3094,9 @@ Sample Co</div>
                 </div>
                 <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__use">WorkPal keeps deals moving and drafts the follow-ups.</span>
+              <span class="app-card__use">WorkPal tells you which deals are open and which have gone quiet.</span>
               <div class="app-card__foot">
-                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Draft &amp; hold &middot; your yes first</span>
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Reads only &middot; nothing changes without your yes</span>
                 <span class="app-card__connect">Connect</span>
               </div>
             </article>
@@ -3406,7 +3406,7 @@ Sample Co</div>
               </div>
               <span class="app-card__use">WorkPal tells you who owes you money and what&rsquo;s overdue.</span>
               <div class="app-card__foot">
-                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Reads only &middot; your yes before any change</span>
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Reads only &middot; nothing changes without your yes</span>
                 <span class="app-card__connect">Connect</span>
               </div>
             </article>
@@ -5700,8 +5700,8 @@ Sample Co</div>
                       "change": ["Drafts replies and new emails for your yes", "Sends only after you approve", "Labels and files mail for the inbox tidy"] },
       "gcal":       { "read": ["Your events, and what your day looks like"],
                       "change": ["Creates, moves and cancels events when you ask", "Every change is read back to you first"] },
-      "outlook":    { "read": ["Your Outlook emails and threads"],
-                      "change": ["Drafts replies for your yes", "Sends only after you approve"] },
+      "outlook":    { "read": ["Your Outlook emails, when you ask", "Your Outlook calendar"],
+                      "change": ["Not yet. Coming soon: drafting replies, sent only after your yes."] },
       "slack":      { "read": ["Messages in the channels and threads WorkPal is part of"],
                       "change": ["Posts replies in those channels, behind your approval"] },
       "teams":      { "read": ["Messages in your Teams channels"],
@@ -5752,8 +5752,8 @@ Sample Co</div>
                       "change": ["Creates invoices and updates records when you ask"] },
       "shopify":    { "read": ["Your orders, products and customers"],
                       "change": ["Updates products and order details when you ask"] },
-      "hubspot":    { "read": ["Deals, contacts and companies"],
-                      "change": ["Creates and updates deals and contacts", "Logs the follow-ups WorkPal drafts"] },
+      "hubspot":    { "read": ["Open deals and where they stand", "Contacts"],
+                      "change": ["Not yet. Coming soon: updating deals, only after your yes."] },
       "salesforce": { "read": ["Your leads, accounts and records"],
                       "change": ["Creates and updates records when you ask"] },
       "zoho":       { "read": ["Your leads, contacts and deals"],
@@ -6135,7 +6135,7 @@ Sample Co</div>
     var APPS = {
       quickbooks: {
         name: 'QuickBooks',
-        body: 'WorkPal connects to QuickBooks through Composio, our connection partner. Next, QuickBooks asks you to sign in and pick your company. It will show WorkPal’s name.',
+        body: 'WorkPal connects to QuickBooks through Composio, our connection partner. Next, QuickBooks asks you to sign in and pick your company.',
         data: [
           'WorkPal reads your invoices and customers. It never sends or changes anything without your yes.',
           'Composio holds the connection and passes WorkPal’s requests to QuickBooks.',
@@ -6143,6 +6143,29 @@ Sample Co</div>
         ],
         connected: 'QuickBooks is connected. Ask WorkPal “who owes me money?” on a call or in Slack. Your next brief includes overdue invoices.',
         stops: 'WorkPal stops reading your invoices and customers. Nothing in QuickBooks changes.'
+      },
+      hubspot: {
+        name: 'HubSpot',
+        body: 'WorkPal connects to HubSpot through Composio, our connection partner. Next, HubSpot asks you to sign in and pick your account.',
+        data: [
+          'WorkPal reads your deals and contacts. It never sends or changes anything without your yes.',
+          'Composio holds the connection and passes WorkPal’s requests to HubSpot.',
+          'Disconnect any time in Settings.'
+        ],
+        connected: 'HubSpot is connected. Ask WorkPal “which deals have gone quiet?” on a call or in Slack. Your next brief flags them.',
+        stops: 'WorkPal stops reading your deals and contacts. Nothing in HubSpot changes.'
+      },
+      outlook: {
+        name: 'Outlook',
+        body: 'WorkPal connects to Outlook through Composio, our connection partner. Next, Microsoft asks you to sign in.',
+        data: [
+          'WorkPal searches your Outlook mail and reads your calendar when you ask. It never sends or changes anything without your yes.',
+          'Composio holds the connection and passes WorkPal’s requests to Microsoft.',
+          'If Microsoft asks for an admin’s approval, your IT person allows it once.',
+          'Disconnect any time in Settings.'
+        ],
+        connected: 'Outlook is connected. Ask WorkPal to find an email or what’s on your Outlook calendar today, on a call or in Slack.',
+        stops: 'WorkPal stops reading your Outlook mail and calendar. Nothing in Outlook changes.'
       }
     };
     var state = null;
@@ -6153,7 +6176,12 @@ Sample Co</div>
       if (!app) return false;
       lastFocus = document.activeElement;
       title.textContent = 'Connect ' + app.name;
-      body.textContent = app.body;
+      // Whose name the app's own screen shows: ours only when the
+      // operator has checked the auth config is built on our own app.
+      var own = !!(state && state[key] && state[key].own_app);
+      body.textContent = app.body + (own
+        ? ' It will show WorkPal’s name.'
+        : ' The sign-in screen will say “Composio”. That’s expected.');
       list.innerHTML = '';
       app.data.forEach(function(line){
         var li = document.createElement('li');
@@ -6315,7 +6343,7 @@ Sample Co</div>
         state = {};
         Object.keys(APPS).forEach(function(key){
           var one = s.apps[key] || {};
-          state[key] = { available: one.available === true, connected: one.connected === true, paused: one.paused === true };
+          state[key] = { available: one.available === true, connected: one.connected === true, paused: one.paused === true, own_app: one.own_app === true };
         });
         render();
       });

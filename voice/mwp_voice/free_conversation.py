@@ -779,9 +779,11 @@ class FreeCallState:
 
         if (refusal := self._refused()) is not None:
             return refusal
-        today = datetime.now(owner_timezone(getattr(self._bridge, "config", None))).date()
+        config = getattr(self._bridge, "config", None)
+        tz = owner_timezone(config)
         return lookup_text(self._hub_reads(), getattr(self._bridge, "root", None),
-                           source, query, today=today)
+                           source, query, today=datetime.now(tz).date(), tz=str(tz.key),
+                           config=config)
 
     def search_meetings(self, question: str, person: str = "", since: str = "") -> str:
         """WP71b: what was said in past meetings, with the meeting and date."""
