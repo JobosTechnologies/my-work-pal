@@ -41,6 +41,7 @@ def test_same_day_view_leads_with_the_one_thing():
         "sentences": ["At 2 PM, Q1 quote review with Dana Ruiz."],
         "next_brief": "tomorrow at 7:30 AM",
         "timezone": "America/New_York",
+        "notes_offer": None,  # WP71: no offer in this brief
     }
 
 
