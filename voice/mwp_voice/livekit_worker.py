@@ -687,6 +687,17 @@ class _FreeAgent:
                 return self._mwp_state.take_meeting_notes(meeting_id, about)
 
             @function_tool()
+            async def hub_sources(self) -> str:
+                """List what can be looked up in the owner's other apps (a sheet, the CRM, the books), each with a source id. Reads only."""
+                # The hub is a network call: off the voice loop.
+                return await asyncio.to_thread(self._mwp_state.hub_sources)
+
+            @function_tool()
+            async def hub_lookup(self, source: str, query: str = "") -> str:
+                """Look something up in one of the owner's other apps. source: a source id from hub_sources. query: the owner's words (a name, a month), or empty. Reads only."""
+                return await asyncio.to_thread(self._mwp_state.hub_lookup, source, query)
+
+            @function_tool()
             async def search_meetings(self, question: str, person: str = "", since: str = "") -> str:
                 """Search the owner's past meeting notes to answer what was said or decided. person: a name if the owner asked about someone, else empty. since: YYYY-MM-DD if the owner gave a time frame, else empty. Reads only."""
                 return self._mwp_state.search_meetings(question, person, since)

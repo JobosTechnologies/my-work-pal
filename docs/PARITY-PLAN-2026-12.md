@@ -217,13 +217,31 @@ hub still shows the Google connections as connected.
 **Do:**
 
 - An allowlist of read actions (search, list, get) from connected apps.
-- "What's in the Q4 sheet" and "find Dana in the CRM" work on a call.
-- The brief can include hub sources.
+- "What's in the Q4 sheet" and "find Dana in the CRM" work on a call
+  and in Slack.
 - Writes are refused.
+
+**Found in the build (Activepieces 0.82.0 source):** the hub's MCP
+server does not expose app actions directly. It offers one tool per
+enabled flow that starts with the MCP trigger, plus its own `ap_*`
+admin tools. So each read is a small flow an operator builds (MCP
+trigger → for example Google Sheets "find rows" → Return response),
+listed by exact tool name in the business's
+`connections.activepieces.reads`. WorkPal refuses every `ap_*` tool, and
+the sitting turns off every one that can be turned off.
 
 **Edge:** answers come from the owner's own tools, spoken on a call.
 
-**Proof:** on a live call, WorkPal reads a real Sheet through the hub.
+**Proof:** on a live call, the owner asks what's in the Q4 sheet and
+WorkPal speaks a value MetaMuse checks against the real Sheet, naming
+the source. The same question in Slack gives the same answer. A source
+that isn't listed is refused.
+
+### WP67b: Hub sources in the brief
+
+The brief has no question to ask, so it needs its own config: which
+reads run each morning, and how each becomes one line. It has its own
+proof on a live morning call. Split out of WP67 (2026-12-04).
 
 ### WP68: Writes through the hub, behind the approval gate
 
