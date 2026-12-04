@@ -243,6 +243,13 @@ The brief has no question to ask, so it needs its own config: which
 reads run each morning, and how each becomes one line. It has its own
 proof on a live morning call. Split out of WP67 (2026-12-04).
 
+**Built:** a listed read with a `brief:` question gives one line,
+checked so every number came from the app. Failures show in the app
+only.
+
+**Proof:** on a live morning call, the brief speaks one line from the
+pilot's listed source, and MetaMuse checks it against the real Sheet.
+
 ### WP68: Writes through the hub, behind the approval gate
 
 **Do:** one new action type, `hub.action` (app, action, inputs):

@@ -1575,6 +1575,30 @@ broken setup is logged (tool name only) and the owner hears only that
 it couldn't be opened. Brief sources are WP67b. Tests:
 `tests/test_hub_reads_wp67.py`.
 
+## Hub sources in the brief (WP67b)
+
+A read can also put one line in the morning brief. Add `brief:` (the
+question, in the owner's words) and, if the flow needs words,
+`brief_query:` to its entry in `connections.activepieces.reads`. At most
+three such reads run, in parallel, started as the brief begins and
+given 8 seconds in all (`voice/mwp_voice/hub_brief.py`). One model turn,
+with no tools, turns each answer into one sentence of at most 20 words.
+A line is spoken only if every number in it (digits) is in what the app
+returned and it names a number or a name from that data. Names and
+number words are not otherwise checked, so the line is never called
+verified. "Nothing to report" (an empty answer, or NONE) is shown in the
+app only. A read that fails, runs late, doesn't answer (UNKNOWN) or
+doesn't pass the check shows in the app only ("I couldn't get a clear
+answer from … today") and is logged for the operator. The lines come
+after the inbox's replies and money, before quiet leads, so they never
+push those off the call. A morning where every source answered is kept
+in `.hub-brief.json` (0600) for 3 hours; a failure is tried again on the
+next brief. On a call the brief is built off the voice loop.
+
+Don't point a brief read at money the inbox already covers (for example
+overdue invoices): the owner would hear two figures for one thing. Same switches as WP67; no
+new variables. Tests: `tests/test_hub_brief_wp67b.py`.
+
 ## Run the proof
 
 From the repo root, with the foundation venv:

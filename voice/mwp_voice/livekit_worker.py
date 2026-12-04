@@ -589,7 +589,9 @@ class _FreeAgent:
             @function_tool()
             async def morning_brief(self) -> str:
                 """Read today's morning brief: schedule, inbox highlights, and anything waiting."""
-                return self._mwp_state.morning_brief()
+                # WP67b: building it reads the inbox and, when set up, the
+                # owner's other apps; off the voice loop so audio never stalls.
+                return await asyncio.to_thread(self._mwp_state.morning_brief)
 
             @function_tool()
             async def review_queue(self) -> str:

@@ -78,6 +78,10 @@ class ReadSource:
     tool: str
     about: str
     input: str = ""
+    # WP67b: what the morning brief should say from this source (a
+    # question, in the owner's words), and the words passed to the flow.
+    brief: str = ""
+    brief_query: str = ""
 
 
 def _section(config: Any) -> Mapping[str, Any]:
@@ -180,7 +184,9 @@ def sources_from_config(config: Any) -> list[ReadSource]:
         if field and not _INPUT.match(field):
             continue
         seen.add(tool)
-        out.append(ReadSource(tool, about, field))
+        brief = " ".join(str(entry.get("brief") or "").split())[:160]
+        brief_query = " ".join(str(entry.get("brief_query") or "").split())[:MAX_QUERY]
+        out.append(ReadSource(tool, about, field, brief, brief_query))
         if len(out) >= MAX_SOURCES:
             break
     return out
