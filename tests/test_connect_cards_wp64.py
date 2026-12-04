@@ -266,3 +266,14 @@ def test_other_tools_are_not_mistaken_for_google(workspace, name):
 def test_each_process_writes_its_own_temp_file():
     src = (ROOT / "voice" / "mwp_voice" / "connect_cards.py").read_text(encoding="utf-8")
     assert 'f"{path.name}.{os.getpid()}.tmp"' in src
+
+
+def test_the_owner_is_told_they_will_hear_when_it_is_ready(workspace):
+    """WP65: the owner's decision. RoseDen reviews noted requests weekly and
+    tells the owners who asked first when a tool goes live."""
+    from mwp_voice.free_conversation import FreeCallState
+
+    reply = FreeCallState(workspace, owner_name="Demo Owner").note_tool_request("Slack", "x")
+    assert "we'll let you know when it's ready" in reply
+    html = APP.read_text(encoding="utf-8")
+    assert "I’ve noted that you asked for it. We’ll let you know when it’s ready." in html
