@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-for _p in (ROOT, ROOT / "tests"):
+for _p in (ROOT, ROOT / "tests", ROOT / "shared" / "scripts", ROOT / "voice"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
@@ -146,9 +146,11 @@ def test_start_sends_the_owner_to_composio_with_our_callback(on):
 @pytest.mark.parametrize("answer", [
     (200, {"redirect_url": "http://connect.composio.dev/link/lk_1"}),
     (200, {"redirect_url": "javascript:alert(1)"}),
+    (200, {"redirect_url": "https://evil.example/link/lk_1"}),
+    (200, {"redirect_url": "https://composio.dev.evil.example/link"}),
     (409, {"error": "composio_refused"}),
 ])
-def test_start_never_redirects_anywhere_but_https(on, answer):
+def test_start_redirects_only_to_composio_over_https(on, answer):
     cookie = on.login()
     on.worker.composio["link"] = answer
     status, headers, _ = _get(on, "/connect/google-data/start", cookie)
@@ -252,13 +254,100 @@ def test_the_app_ships_the_disclosure_naming_composio_before_google():
     assert APP.count("/connect/google-data/start") == 1
 
 
-def test_the_connect_card_and_settings_ship_hidden():
-    for anchor in ('id="gdata-card"', 'id="gdata-section"', 'id="gdata-notice"', 'id="gdata-dialog"'):
+def test_the_settings_row_notice_and_dialog_ship_hidden():
+    for anchor in ('id="gdata-section"', 'id="gdata-notice"', 'id="gdata-dialog"'):
         tag = APP.split(anchor, 1)[1].split(">", 1)[0]
         assert "hidden" in tag, anchor
+
+
+def test_one_ask_the_finish_setup_email_row_opens_the_disclosure():
+    """No second Connect card: the existing "Connect your email" row
+    opens the disclosure when the bridge is on, else Connected apps."""
+    assert 'id="gdata-card"' not in APP
+    assert "if (window.mwpGoogleConnect && window.mwpGoogleConnect()) return;" in APP
+
+
+def test_the_disclosure_is_read_before_continue():
+    # Focus lands on the title, and the description covers the data list.
+    assert 'id="gdata-dialog-title" tabindex="-1"' in APP
+    desc = APP.split('<div id="gdata-dialog-desc">', 1)[1].split("</ul>", 1)[0]
+    assert "keeps no copy" in desc
 
 
 def test_the_return_outcomes_are_plain():
     assert "Google is connected. Your next brief will include your inbox." in APP
     assert "Google is connected, but not your mail." in APP
     assert "Google didn’t finish connecting. Nothing changed." in APP
+
+
+# -- end to end: the web through the real worker service ----------------------
+
+
+@pytest.fixture()
+def wired(tmp_path, monkeypatch):
+    """The web server, with the worker seam running the real
+    WorkspaceApiService and provisioner (only Composio is faked)."""
+    import composio_bridge as cb
+    from mwp_voice.business_registry import BusinessRecord
+    from mwp_voice.foundation_bridge import VoiceBridge
+    from mwp_voice.workspace_api import WorkspaceApiService
+    from mwp_voice.workspace_provision import WorkspaceProvisioner
+    from test_composio_bridge_wp78 import ON, FakeComposio, _business
+
+    composio = FakeComposio()
+    monkeypatch.setattr(cb, "_default_http", composio)
+    for k, v in ON.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("CHIEF_OF_STAFF_HERMES_HOME", str(tmp_path / "standin-home"))
+    (tmp_path / "web").mkdir()
+    server = _server(tmp_path / "web", composio_google=True)
+    prov = WorkspaceProvisioner(registry_path=tmp_path / "reg.json",
+                                workspaces_root=tmp_path / "workspaces",
+                                default_root=tmp_path / "pilot")
+    with VoiceBridge.sample(tmp_path / "ws") as bridge:
+        svc = WorkspaceApiService(bridge, provisioner=prov)
+        marker = "/internal/composio/"
+
+        def worker(method, url, token, body, timeout):
+            if marker in url:
+                return svc.composio(url.split(marker, 1)[1], body)
+            return ComposioWorker.__call__(server.worker, method, url, token, body, timeout)
+
+        server.service._worker_http = worker
+        cookie = server.login()
+        business_id = server.business()["business_id"]
+        root = tmp_path / "workspaces" / business_id
+        root.mkdir(parents=True)
+        record = _business(BusinessRecord, root)
+        prov._registry.register(BusinessRecord(**{**record.__dict__, "business_id": business_id}))
+        yield server, cookie, root, composio
+    server.stop()
+
+
+def test_a_business_with_its_own_token_is_never_sent_to_composio(wired):
+    """Typing the start address directly cannot skip the disclosure into a
+    stray grant: a business with its own Google token is refused before
+    Google's screen, and Composio never hears of it."""
+    server, cookie, root, composio = wired
+    (root / "google-token.json").write_text(json.dumps({"refresh_token": "1//own"}), encoding="utf-8")
+    status, headers, _ = _get(server, "/connect/google-data/start", cookie)
+    assert status == 302 and headers["Location"].endswith("/app/?google=failed")
+    assert composio.calls == []
+    payload = json.loads(_get(server, "/api/google-data", cookie)[2])
+    assert payload == {"available": True, "via": "own", "paused": False}
+
+
+def test_the_whole_connect_road_end_to_end(wired):
+    server, cookie, root, composio = wired
+    status, headers, _ = _get(server, "/connect/google-data/start", cookie)
+    assert status == 302 and headers["Location"].startswith("https://connect.composio.dev/")
+    state = composio.calls[0]["json"]["callback_url"].rsplit("state=", 1)[1]
+    composio.account["user_id"] = server.business()["business_id"]
+    composio.account["scopes"] = ["https://www.googleapis.com/auth/gmail.readonly"]
+    from test_composio_bridge_wp78 import ACCOUNT
+    outcome = _callback(server, cookie, status="success", connected_account_id=ACCOUNT, state=state)
+    assert outcome == "connected"
+    assert json.loads((root / "google-token.json").read_text())["kind"] == "composio"
+    assert json.loads(_get(server, "/api/google-data", cookie)[2])["via"] == "composio"
+    assert server.post_json("/api/google-data/disconnect", cookie) == (200, {"removed": True})
+    assert not (root / "google-token.json").exists()

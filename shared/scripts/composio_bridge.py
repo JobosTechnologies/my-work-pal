@@ -31,6 +31,7 @@ Off unless ``MWP_COMPOSIO_GOOGLE=1``.
 from __future__ import annotations
 
 import base64
+import logging
 import os
 import re
 import secrets
@@ -38,6 +39,8 @@ import sys
 import time
 from pathlib import Path
 from typing import Any, Callable, Mapping
+
+logger = logging.getLogger(__name__)
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
@@ -419,19 +422,31 @@ def _existing_own_token(token_path: Path) -> bool:
     )
 
 
+def _any_own_token(paths: Any) -> bool:
+    return any(_existing_own_token(Path(p)) for p in paths if p)
+
+
 def start_connection(root: Path, business_id: str, callback_url: str,
                      env: Mapping[str, str] | None = None, http: Any = None,
-                     now: float | None = None) -> dict[str, Any]:
+                     now: float | None = None,
+                     own_token_paths: Any = ()) -> dict[str, Any]:
     """Create a Connect Link and remember the attempt. Returns redirect + state.
 
     The state (a nonce) is made first and rides in the callback URL:
     Composio keeps our query parameters and adds ``status`` and
     ``connected_account_id``, so the return carries the state the
     confirm step must match.
+
+    A business with its own Google token (the pilot) is refused here,
+    before Google's screen: consenting to Composio and then being
+    refused at confirm would leave a live grant nothing removes.
+    ``own_token_paths`` names every place its own token may live.
     """
     env = os.environ if env is None else env
     if not enabled(env):
         raise ComposioError("The Composio bridge is switched off.")
+    if _any_own_token([Path(root) / "google-token.json", *own_token_paths]):
+        raise ComposioError("This business already has its own Google connection.")
     auth_config = str(env.get(AUTH_CONFIG_ENV, "") or "").strip()
     if not _ID.match(auth_config):
         raise ComposioError(f"{AUTH_CONFIG_ENV} is not set on this service.")
@@ -474,7 +489,8 @@ def _account_toolkit(account: Mapping[str, Any]) -> str:
 def finish_connection(root: Path, token_path: Path, business_id: str,
                       connected_account_id: str, state: str,
                       env: Mapping[str, str] | None = None, http: Any = None,
-                      now: float | None = None, commit_lock: Any = None) -> dict[str, Any]:
+                      now: float | None = None, commit_lock: Any = None,
+                      own_token_paths: Any = ()) -> dict[str, Any]:
     """Check the callback against the stored attempt and Composio, then save.
 
     The callback's own parameters prove nothing (Composio's docs say
@@ -486,13 +502,18 @@ def finish_connection(root: Path, token_path: Path, business_id: str,
     ``commit_lock`` (the worker's mutation lock) is held only for the
     final re-check and write, never across Composio's network calls, so
     an own token imported while Composio answered is never replaced.
+
+    A reconnect (say, to tick Gmail after leaving it out) replaces an
+    earlier Composio record; the earlier account is then removed at
+    Composio, so no grant is left behind that Disconnect cannot reach.
     """
     import json
 
     env = os.environ if env is None else env
     if not enabled(env):
         raise ComposioError("The Composio bridge is switched off.")
-    if _existing_own_token(token_path):
+    own_paths = [token_path, *own_token_paths]
+    if _any_own_token(own_paths):
         # Never replace a business's own Google connection (the pilot's).
         raise ComposioError("This business already has its own Google connection.")
     attempt_path = Path(root) / ATTEMPT_FILE
@@ -535,11 +556,31 @@ def finish_connection(root: Path, token_path: Path, business_id: str,
     with commit_lock if commit_lock is not None else contextlib.nullcontext():
         # Re-checked at the moment of writing: the first check was
         # before a network wait of up to 45 s.
-        if _existing_own_token(token_path):
+        if _any_own_token(own_paths):
             raise ComposioError("This business already has its own Google connection.")
+        previous = _read_record(Path(token_path))
         _write_private(Path(token_path), record)
     attempt_path.unlink(missing_ok=True)
+    old_id = str((previous or {}).get("connected_account_id") or "")
+    if old_id and old_id != connected_account_id:
+        try:
+            ComposioClient.from_env(env, http=http).delete_account(old_id)
+        except Exception:  # noqa: BLE001 - the new record is saved either way
+            # The new connection is saved; the old account stays at
+            # Composio until support removes it. Never echoed further.
+            logger.warning("composio: the earlier account was not removed")
     return {"connected": True, "scopes": scopes}
+
+
+def _read_record(token_path: Path) -> dict[str, Any] | None:
+    """The Composio record at this path, or None."""
+    import json
+
+    try:
+        record = json.loads(Path(token_path).read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    return dict(record) if is_record(record) else None
 
 
 def available(env: Mapping[str, str] | None = None) -> bool:
@@ -552,7 +593,8 @@ def available(env: Mapping[str, str] | None = None) -> bool:
     )
 
 
-def connection_status(token_path: Path, env: Mapping[str, str] | None = None) -> dict[str, Any]:
+def connection_status(token_path: Path, env: Mapping[str, str] | None = None,
+                      own_token_paths: Any = ()) -> dict[str, Any]:
     """WP78b: what the app shows. Never ids, never scopes' values.
 
     ``via`` is "composio" (the bridge holds it), "own" (our own app's
@@ -571,6 +613,8 @@ def connection_status(token_path: Path, env: Mapping[str, str] | None = None) ->
     elif isinstance(record, Mapping) and str(
         record.get("refresh_token") or record.get("access_token") or ""
     ).strip():
+        via = "own"
+    if via is None and _any_own_token(own_token_paths):
         via = "own"
     return {"available": available(env), "via": via, "paused": via == "composio" and not enabled(env)}
 

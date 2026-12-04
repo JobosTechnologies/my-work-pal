@@ -53,3 +53,15 @@ def test_scanner_treats_docs_as_historical(tmp_path):
     (tmp_path / "docs" / "HISTORY.md").write_text("upstream used composio here\n", encoding="utf-8")
     blocking, historical = no_composio_scan.scan(tmp_path)
     assert blocking == [] and len(historical) == 1
+
+
+def test_the_web_files_may_name_the_bridge_but_never_hold_its_key(tmp_path):
+    """WP78b: web_auth.py and serve_web.py talk to the worker's bridge
+    routes; the key and any SDK stay on the worker."""
+    (tmp_path / "web_auth.py").write_text('STEP = "/internal/composio/link"', encoding="utf-8")
+    assert no_composio_scan.scan(tmp_path)[0] == []
+    web = tmp_path / "serve_web.py"
+    web.write_text('KEY = os.environ["COMPOSIO_API_KEY"]', encoding="utf-8")
+    assert [h.split(":")[0] for h in no_composio_scan.scan(tmp_path)[0]] == ["serve_web.py"]
+    web.write_text("from composio import Composio", encoding="utf-8")
+    assert len(no_composio_scan.scan(tmp_path)[0]) == 1

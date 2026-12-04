@@ -2069,7 +2069,10 @@ class AuthService:
         except WorkerApiUnreachable:
             return 502, {"error": "workspace_not_reachable"}
         redirect = str(result.get("redirect_url") or "") if status == 200 else ""
-        if not redirect.startswith("https://"):
+        host = (urllib.parse.urlsplit(redirect).hostname or "").lower()
+        if not redirect.startswith("https://") or not (
+            host == "composio.dev" or host.endswith(".composio.dev")
+        ):
             return 502, {"error": "not_started"}
         return 200, {"redirect": redirect}
 
