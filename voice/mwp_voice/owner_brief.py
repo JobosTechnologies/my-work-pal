@@ -452,9 +452,12 @@ def build(
         more = len(meetings) - CAP_MEETINGS
         spoken.append(f"And {count_word(more)} more meeting{'s' if more > 1 else ''}.")
     # WP71: at most one offer a day to take notes in a meeting ahead.
-    if notes_offer and notes_offer.get("sentence"):
-        spoken.append(str(notes_offer["sentence"]))
-        full.append(str(notes_offer["sentence"]))
+    # Only the full brief carries it: the free-mode model (model_text)
+    # and the app card can act on a yes. The scripted call cannot, so
+    # it never hears the offer, and a yes there can't approve a queue
+    # item by mistake.
+    if notes_offer and (notes_offer.get("card") or notes_offer.get("sentence")):
+        full.append(str(notes_offer.get("card") or notes_offer["sentence"]))
     sections.append((spoken, full))
 
     # Replies.
@@ -981,6 +984,7 @@ def app_view(
     body = [b for b in body if b != lead and b != waiting]
     if not body and not lead:
         return None
+    offer = record.get("notes_offer")
     return {
         "is_today": is_today,
         "label": label,
@@ -989,4 +993,9 @@ def app_view(
         "sentences": body,
         "next_brief": next_brief,
         "timezone": str(tz.key),
+        # WP71: today's notes offer gets buttons on the card.
+        "notes_offer": (
+            {"meeting_id": str(offer.get("meeting_id")), "title": str(offer.get("title") or "")}
+            if is_today and isinstance(offer, Mapping) and offer.get("meeting_id") else None
+        ),
     }

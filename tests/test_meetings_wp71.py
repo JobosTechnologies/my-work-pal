@@ -1042,7 +1042,8 @@ def test_the_brief_offers_the_next_meeting_once(tmp_path, recall_key):
     )
     offer = mf.notes_offer(_offer_config(), briefing, tmp_path, OFFER_NOW, NY)
     assert offer == {"meeting_id": "next", "title": "Acme sync",
-                     "sentence": "Want notes in your 2 PM meeting, Acme sync? Just say yes."}
+                     "sentence": "Want me to take notes in your 2 PM meeting, Acme sync? Just say yes.",
+                     "card": "Want me to take notes in your 2 PM meeting, Acme sync?"}
     # Rebuilt later the same day: the same meeting, not a second offer.
     again = mf.notes_offer(_offer_config(), briefing, tmp_path, OFFER_NOW + timedelta(hours=1), NY)
     assert again["meeting_id"] == "next"
@@ -1089,11 +1090,50 @@ def test_the_offer_rides_the_meetings_and_tells_only_the_model_the_id():
     from test_owner_brief_wp57 import _build
 
     offer = {"meeting_id": "ev1", "title": "Q1 quote review",
-             "sentence": "Want notes in your 2 PM meeting, Q1 quote review? Just say yes."}
+             "sentence": "Want me to take notes in your 2 PM meeting, Q1 quote review? Just say yes.",
+             "card": "Want me to take notes in your 2 PM meeting, Q1 quote review?"}
     brief = _build(notes_offer=offer)
-    assert offer["sentence"] in brief["sentences"] and offer["sentence"] in brief["spoken"]
+    # The scripted call cannot take a yes, so it never hears the offer.
+    assert not any(offer["card"] in s or "take notes" in s for s in brief["spoken"])
+    assert offer["card"] in brief["sentences"] and offer["sentence"] not in brief["sentences"]
     assert not any("ev1" in s for s in brief["sentences"] + brief["spoken"])
     brief["notes_offer"] = {"meeting_id": "ev1", "title": "Q1 quote review"}
     text = ob.model_text(brief)
     assert "take_meeting_notes with meeting id ev1" in text and "Not to be read out" in text
     assert "meeting id" not in ob.text(brief)
+
+
+def test_the_app_card_gets_buttons_for_todays_offer_only():
+    from test_owner_brief_wp57 import NOW as BRIEF_NOW
+    from test_owner_brief_wp57 import _build
+
+    offer = {"meeting_id": "ev1", "title": "Q1 quote review",
+             "sentence": "Want me to take notes in your 2 PM meeting, Q1 quote review? Just say yes.",
+             "card": "Want me to take notes in your 2 PM meeting, Q1 quote review?"}
+    brief = _build(notes_offer=offer)
+    brief["notes_offer"] = {"meeting_id": "ev1", "title": "Q1 quote review"}
+    view = ob.app_view(brief, now=BRIEF_NOW)
+    assert view["notes_offer"] == {"meeting_id": "ev1", "title": "Q1 quote review"}
+    assert offer["card"] in view["sentences"]
+    tomorrow = ob.app_view(brief, now=BRIEF_NOW + timedelta(days=1))
+    assert tomorrow["notes_offer"] is None
+
+
+def test_the_buttons_go_once_the_owner_has_decided(tmp_path):
+    from mwp_voice import owner_brief
+
+    from test_owner_brief_wp57 import _build
+
+    offer = {"meeting_id": "ev1", "title": "Q1", "sentence": "s", "card": "c"}
+    brief = _build(notes_offer=offer)
+    brief["notes_offer"] = {"meeting_id": "ev1", "title": "Q1"}
+    brief["built_at"] = datetime.now(timezone.utc).isoformat()
+    owner_brief.write_today(tmp_path, brief)
+    service = _service(tmp_path)
+    service._env = {"MWP_MEETING_NOTES": "1"}
+
+    service._bridge.config = {}
+    view = service._owner_brief_view()
+    assert view and view["notes_offer"]["meeting_id"] == "ev1"
+    set_join_choice(tmp_path, "ev1", "skip")
+    assert service._owner_brief_view()["notes_offer"] is None

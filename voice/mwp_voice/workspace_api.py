@@ -749,7 +749,15 @@ class WorkspaceApiService:
                 return None
             record = owner_brief.read_today(self._bridge.root)
             morning = self._resolved_settings().get("morning_time")
-            return owner_brief.app_view(record, morning_time=morning)
+            view = owner_brief.app_view(record, morning_time=morning)
+            offer = (view or {}).get("notes_offer")
+            if offer:
+                # WP71: once the owner has decided, the buttons go.
+                from providers.meeting_bot import load_join_choices
+
+                if offer["meeting_id"] in load_join_choices(self._bridge.root, env=self._voice_env()):
+                    view["notes_offer"] = None
+            return view
         except Exception as exc:
             logger.warning("workspace api: owner brief view failed (%s)", type(exc).__name__)
             return None

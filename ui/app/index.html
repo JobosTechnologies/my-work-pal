@@ -1690,6 +1690,10 @@ body[data-view="customize"] .customview { display: block; }
 .brief-today__more .brief-today__list { margin-top: var(--space-2); }
 .brief-today__next { margin: var(--space-4) 0 0; color: var(--ink-muted); font: var(--text-body-sm); }
 .brief-today__next[hidden] { display: none; }
+.brief-offer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-4); }
+.brief-offer[hidden], .brief-offer__status:empty { display: none; }
+.brief-offer .mwp-btn { min-height: 44px; }
+.brief-offer__status { flex-basis: 100%; margin: 0; font: var(--text-body-sm); color: var(--ink-muted); }
 .meetings-card { margin-top: 0; margin-bottom: var(--space-6); }
 .meetings-card[hidden], .meeting-note__waiting[hidden] { display: none; }
 .meeting-note + .meeting-note { margin-top: var(--space-5); padding-top: var(--space-5); border-top: 1px solid var(--border); }
@@ -1816,6 +1820,11 @@ body[data-view="customize"] .customview { display: block; }
             <ul class="brief-today__list" id="brief-today-rest"></ul>
           </details>
           <p class="brief-today__next" id="brief-today-next" hidden></p>
+          <div class="brief-offer" id="brief-offer" hidden>
+            <button class="mwp-btn mwp-btn--secondary" type="button" id="brief-offer-yes">Take notes</button>
+            <button class="mwp-btn mwp-btn--ghost" type="button" id="brief-offer-no">Not this one</button>
+            <p class="brief-offer__status" id="brief-offer-status" role="status"></p>
+          </div>
         </section>
 
         <!-- WP71: meetings. Ships hidden; the WP71 script shows it only
@@ -7336,6 +7345,36 @@ Sample Co</div>
           next.hidden = false;
         } else {
           next.hidden = true;
+        }
+        // WP71: today's notes offer. Either tap is the owner's answer.
+        var offer = brief.notes_offer;
+        var offerBox = document.getElementById('brief-offer');
+        if (offer && offer.meeting_id && offerBox){
+          var yes = document.getElementById('brief-offer-yes');
+          var no = document.getElementById('brief-offer-no');
+          var said = document.getElementById('brief-offer-status');
+          yes.setAttribute('aria-label', 'Take notes in ' + (offer.title || 'this meeting'));
+          no.setAttribute('aria-label', 'No notes for ' + (offer.title || 'this meeting'));
+          var answer = function(choice){
+            yes.disabled = no.disabled = true;
+            fetch('/api/meetings/choice', {
+              method: 'POST', credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ meeting_id: offer.meeting_id, choice: choice })
+            }).then(function(r){
+              if (!r.ok) throw new Error('no');
+              yes.hidden = no.hidden = true;
+              said.textContent = choice === 'join'
+                ? 'Got it. WorkPal Notes will join and say so in the meeting chat.'
+                : 'Got it. No notes for that one.';
+            }).catch(function(){
+              yes.disabled = no.disabled = false;
+              said.textContent = 'Couldn\u2019t save that. Try again.';
+            });
+          };
+          yes.addEventListener('click', function(){ answer('join'); });
+          no.addEventListener('click', function(){ answer('skip'); });
+          offerBox.hidden = false;
         }
         card.hidden = false;
       });

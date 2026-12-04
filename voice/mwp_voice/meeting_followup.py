@@ -381,10 +381,12 @@ def notes_offer(config: Any, briefing: Mapping[str, Any] | None, root: str | Pat
     if todays is None:
         _write_offers(root, offers + [{"date": today, "meeting_id": str(meeting["id"])}])
     title = _short(str(meeting.get("title") or "your meeting"), 6)
+    card = f"Want me to take notes in your {spoken_time(local)} meeting, {title}?"
     return {
         "meeting_id": str(meeting["id"]),
         "title": title,
-        "sentence": f"Want notes in your {spoken_time(local)} meeting, {title}? Just say yes.",
+        "sentence": f"{card} Just say yes.",  # the call
+        "card": card,                          # the app, which has buttons instead
     }
 
 
