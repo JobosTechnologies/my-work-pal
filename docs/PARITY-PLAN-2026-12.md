@@ -57,6 +57,74 @@ Further rules:
     reasons; their pieces are installed. A direct connection is a
     per-app fallback, used only if a piece proves too shallow in testing.
 
+## Connections: login and Google data are split (decided 2026-12-04)
+
+Ibrahim's decision. It amends this plan.
+
+1. **Login stays on our own Google app, permanently.**
+   - Sign-in asks only who the owner is: the identity scopes `openid`,
+     `email` and `profile`.
+   - These scopes need no assessment and cost nothing.
+   - Our name is on the login screen from day one.
+2. **The Google data connection runs through Composio as a launch
+   bridge.** In Connected Apps, the owner's Gmail, Calendar and Drive use
+   Composio's managed, Google-verified app.
+   - **Why:** our own app is not verified yet. Its warning screen ("Google
+     hasn't verified this app", continue only through an "Advanced" link)
+     is the worst moment in the connect flow for non-technical owners,
+     and many will stop there. Composio's app is verified today.
+   - **Precedent:** a live competitor, readywhen (app.readywhen.ai), runs
+     this exact route. Its dialog says "readywhen connects through
+     Composio, a trusted partner", and Google's screen then reads "to
+     continue to Composio". Ibrahim's screenshots are dated 2026-12-03.
+3. **A disclosure dialog is required, not optional.**
+   - Before the owner reaches Google's screen, our UI names Composio in
+     plain language and says what it means for their data. Composio
+     holds the Google connection on our behalf, and Google's screen will
+     say "Composio".
+   - **Not copied from readywhen:** its "ISO 27001 certified" line. Our
+     rule is no compliance claims we cannot back.
+4. **The exit (this is a bridge, not a home).**
+   - Our own Google verification, including the CASA assessment for the
+     restricted Gmail scopes, continues in parallel and unchanged.
+   - When it lands, owners reconnect their Google data to our own app
+     (one consent each, at pilot scale), and Composio is removed from the
+     data path.
+5. **Nothing else changes.** The hub route for the long tail of apps
+   stands as WP66a found it. Every write still passes the owner's
+   approval, and the global allowlist applies to Composio tools too.
+
+**This reverses an earlier decision.** In November 2026, Composio and
+Hermes were removed because every consent screen was to say "My Work
+Pal". That rule now holds for login. The Google data connection is the
+one stated exception, for the length of the bridge.
+
+**Work this creates (the Composio bridge; a new WP, before self-serve
+sign-up):**
+
+- **Provider.** Bring back a Composio provider for Gmail, Calendar and
+  Drive. The earlier provider was removed from the repo.
+- **One connection per business.** Each business gets its own Composio
+  connection, and the provider sits behind the existing approval gate and
+  audit trail.
+- **Flag.** It ships behind `MWP_COMPOSIO_GOOGLE`, off by default.
+- **Secrets.** The Composio API key lives on the worker only, as
+  `COMPOSIO_API_KEY`. It is never in the repo or in chat.
+- **Copy checks before the bridge goes live:**
+  - **"Never shared."** The website line "Never sold, never shared, never
+    used to train models" must stay true. Name Composio in the privacy
+    policy as a processor that holds the Google connection.
+  - **"Never used to train models."** Confirm Composio's terms on data
+    retention and training before keeping that claim for Google data.
+  - **The disclosure dialog's wording** goes through product and UI
+    review.
+- **Proof.** A test owner connects Gmail through the disclosure dialog,
+  sees no "unverified app" warning, and the next brief reads their real
+  mail.
+- **Exit check.** The migration back to our own app is written down
+  before launch: which owners reconnect, and what the app and the brief
+  say while they do.
+
 ## Launch cut (launch week of 2026-12-07)
 
 **Before launch:**
@@ -362,6 +430,7 @@ WP70, WP71, WP72, WP73, WP76, WP77: direct paths, alongside Phase A
 
 | For | What |
 |---|---|
+| Composio bridge | A Composio account owned by JobOS; `COMPOSIO_API_KEY` on railway-worker; Composio's retention and training terms confirmed; privacy policy names Composio as a processor |
 | WP66a | Done |
 | WP66b | Operator sitting: MCP on for "JobOS Pilot"; `MWP_ACTIVEPIECES_MCP_TOKEN` on railway-worker; Google secret re-entered in the hub, then the old Nov 27 secret deleted; decide whether to upgrade 0.82.0 |
 | WP69a | Agree that onboarding is operator-assisted at launch |
