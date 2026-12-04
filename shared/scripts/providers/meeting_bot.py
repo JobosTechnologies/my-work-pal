@@ -67,7 +67,11 @@ can never disagree about whether a bot will join:
 """
 from __future__ import annotations
 
+import json
 import os
+import threading
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Mapping
 
 PROVIDER_NAME = "recall"
@@ -140,6 +144,71 @@ def join_platforms(config: Any) -> list[str] | None:
         return None
     platforms = [str(p).strip().lower() for p in raw if str(p).strip()]
     return platforms or None
+
+
+# ─── per-meeting choices (WP71) ───────────────────────────────────────
+# The owner can say "take notes in my 2pm" or "skip my 2pm" (on a call
+# or in Slack). The choice is kept per calendar event id in the
+# workspace, and join_decision reads it, so the driver and the brief
+# never disagree. "skip" always wins; "join" works even with
+# meetings.auto_join off (the plan's opt-in per meeting).
+
+CHOICES_FILENAME = ".join-choices.json"
+CHOICES_KEEP_DAYS = 14
+
+
+def _choices_path(root: Any) -> Path:
+    return Path(root) / "meetings" / CHOICES_FILENAME
+
+
+def load_join_choices(root: Any) -> dict[str, str]:
+    """{calendar event id: "join" | "skip"}; {} when none or unreadable."""
+    if not root:
+        return {}
+    try:
+        data = json.loads(_choices_path(root).read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    out: dict[str, str] = {}
+    for key, value in (data.get("choices") or {}).items() if isinstance(data, Mapping) else []:
+        choice = value.get("choice") if isinstance(value, Mapping) else value
+        if choice in ("join", "skip"):
+            out[str(key)] = str(choice)
+    return out
+
+
+def set_join_choice(root: Any, meeting_id: str, choice: str, *, title: str = "",
+                    now: datetime | None = None) -> None:
+    """Record the owner's choice for one meeting (owner-only file)."""
+    if choice not in ("join", "skip"):
+        raise ValueError("choice must be 'join' or 'skip'")
+    meeting_id = str(meeting_id or "").strip()
+    if not meeting_id:
+        raise ValueError("a meeting id is needed")
+    now = now or datetime.now(timezone.utc)
+    path = _choices_path(root)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        choices = dict(data.get("choices") or {}) if isinstance(data, Mapping) else {}
+    except Exception:
+        choices = {}
+    cutoff = now - timedelta(days=CHOICES_KEEP_DAYS)
+    kept: dict[str, Any] = {}
+    for key, value in choices.items():
+        at = value.get("at") if isinstance(value, Mapping) else None
+        try:
+            if at and datetime.fromisoformat(str(at)) < cutoff:
+                continue
+        except ValueError:
+            pass
+        kept[key] = value
+    kept[meeting_id] = {"choice": choice, "title": str(title)[:120], "at": now.isoformat()}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump({"choices": kept}, handle)
+    os.replace(tmp, path)
 
 
 # ─── the interface ────────────────────────────────────────────────────
@@ -450,8 +519,13 @@ def join_decision(
     *,
     env: Mapping[str, str] | None = None,
     provider: MeetingBotProvider | None = None,
+    choices: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Will a bot join this meeting? ``{will_join, reason}``, plain words.
+
+    WP71: ``choices`` (from :func:`load_join_choices`) carries the
+    owner's per-meeting word. "skip" always wins; "join" needs only a
+    connected bot service and a link, whatever auto-join says.
 
     The checks run in the order an owner would ask them: is auto-join
     on at all, is the bot service connected, is this platform
@@ -459,6 +533,16 @@ def join_decision(
     ``will_join``; the daily brief prints the same answer, so the
     owner is never surprised by a bot — or by its absence.
     """
+    choice = (choices or {}).get(str(meeting.get("id") or "").strip())
+    if choice == "skip":
+        return {"will_join": False, "reason": "you asked me to skip this one"}
+    if choice == "join":
+        provider = provider or get_meeting_bot_provider(config, env=env)
+        if not provider.configured():
+            return {"will_join": False, "reason": "meeting bot is not connected"}
+        if not str(meeting.get("join_url") or "").strip():
+            return {"will_join": False, "reason": "no join link"}
+        return {"will_join": True, "reason": "you asked me to take notes in this one"}
     if not auto_join_enabled(config):
         return {"will_join": False, "reason": "auto-join is off"}
     provider = provider or get_meeting_bot_provider(config, env=env)

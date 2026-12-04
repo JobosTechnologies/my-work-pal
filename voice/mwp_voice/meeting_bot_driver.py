@@ -234,11 +234,30 @@ def _production_intake_factory(root: Path) -> Intake:
     def _intake(config: Any, candidate: Mapping[str, Any]) -> Mapping[str, Any]:
         import meeting_notes
 
+        from .meeting_followup import summarizer_for
+
+        # WP71: the call model writes the notes (MWP_MEETING_SUMMARIZER
+        # =extractive switches back); a model failure falls back too.
         return meeting_notes.run_intake(
-            config, project_root=root, extra_candidates=[candidate]
+            config, project_root=root, extra_candidates=[candidate],
+            summarizer=summarizer_for(),
         )
 
     return _intake
+
+
+def _production_notifier(root: Path) -> Any:
+    def _notify(config: Any, record_keys: list[str]) -> None:
+        import meeting_notes
+
+        from .meeting_followup import notify_owner_in_slack
+
+        wanted = set(record_keys)
+        for record in meeting_notes.read_recent(root / "meetings"):
+            if record.get("key") in wanted:
+                notify_owner_in_slack(config, record)
+
+    return _notify
 
 
 # ─── the driver ───────────────────────────────────────────────────────
@@ -258,6 +277,7 @@ class MeetingBotDriver:
         config_loader: ConfigLoader | None = None,
         intake: Intake | None = None,
         now_fn: Callable[[], datetime] | None = None,
+        notify: Callable[[Any, list[str]], None] | None = None,
     ) -> None:
         import os
 
@@ -268,6 +288,10 @@ class MeetingBotDriver:
         self._client_factory = client_factory or _production_client
         self._config_loader = config_loader or _load_workspace_config
         self._intake = intake or _production_intake_factory(self.workspace_root)
+        # WP71: tests inject intake and leave notify off; production
+        # pairs the real intake with the real notice.
+        self._notify = notify if notify is not None else (
+            None if intake is not None else _production_notifier(self.workspace_root))
         self._now_fn = now_fn or (lambda: datetime.now(timezone.utc))
         self._stop = threading.Event()
 
@@ -411,6 +435,12 @@ class MeetingBotDriver:
         }
         result = self._intake(config, candidate)
         entry["status"] = "done"
+        records = result.get("records") if isinstance(result, Mapping) else None
+        if isinstance(records, list) and records and self._notify is not None:
+            try:  # WP71: the owner hears about it (Slack DM when Slack is on)
+                self._notify(config, [str(r) for r in records])
+            except Exception as exc:
+                logger.warning("meeting bot: owner notice failed (%s)", type(exc).__name__)
         notes = result.get("notes") if isinstance(result, Mapping) else None
         if isinstance(notes, list) and notes:
             entry["note"] = str(notes[0])
@@ -548,7 +578,9 @@ class MeetingBotDriver:
         # 2+3. Dispatch: fresh meetings in the join window, plus the
         # one retry a failed dispatch is owed. join_decision is the
         # single gate — the same answer the brief prints.
-        from providers.meeting_bot import join_decision
+        from providers.meeting_bot import join_decision, load_join_choices
+
+        choices = load_join_choices(self.workspace_root)  # WP71: the owner's per-meeting word
 
         if provider.configured():
             client = self._client_factory(config)
@@ -568,7 +600,8 @@ class MeetingBotDriver:
                 entry = entries.get(key)
                 if isinstance(entry, dict) and entry.get("status") != "create_failed":
                     continue  # already dispatched, live or settled: never twice
-                if not join_decision(config, meeting, provider=provider)["will_join"]:
+                if not join_decision(config, meeting, provider=provider,
+                                     choices=choices)["will_join"]:
                     continue
                 start_dt, end_dt = _meeting_window(meeting)
                 if start_dt is None or end_dt is None:

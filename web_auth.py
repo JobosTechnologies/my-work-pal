@@ -478,6 +478,9 @@ class WorkerApiClient:
     def scan(self) -> tuple[int, dict]:
         return self._call("GET", "/internal/scan")
 
+    def meetings(self) -> tuple[int, dict]:
+        return self._call("GET", "/internal/meetings")
+
     def approve(
         self, action_id: str, readback_confirmed: bool, pin: str | None = None
     ) -> tuple[int, dict]:
@@ -1615,6 +1618,24 @@ class AuthService:
             "brief": payload.get("brief"),
             "connections": payload.get("connections"),
             "owner_brief": payload.get("owner_brief"),
+        }
+
+    def meetings_for(self, owner_id: str) -> tuple[int, dict]:
+        """(status, payload) for GET /api/meetings: WP71's recent notes card."""
+        client = self._worker_for(self._business_or_raise(owner_id))
+        if client is None:
+            return 200, {"wired": False, "meetings": []}
+        try:
+            status, payload = client.meetings()
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
+        if status != 200:
+            return self._unreachable("workspace_api_error")
+        meetings = payload.get("meetings")
+        return 200, {
+            "wired": True,
+            "reachable": True,
+            "meetings": meetings if isinstance(meetings, list) else [],
         }
 
     def approve_for(

@@ -15,6 +15,7 @@ handful of routes before the file server sees them:
     GET  /api/wizard                                 the wizard's state
     PUT  /api/wizard                                 merge a wizard update
     GET  /api/queue                                  the real Review Queue (WP30)
+    GET  /api/meetings                               recent meeting notes card (WP71)
     GET  /api/scan                                   the latest daily scan (WP30)
     POST /api/queue/<id>/approve, /api/queue/<id>/reject
     GET  /api/settings                               the worker's settings (WP31)
@@ -373,6 +374,18 @@ class Handler(SimpleHTTPRequestHandler):
             return
         self._send_json(status, payload)
 
+    def _api_meetings(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        try:
+            status, payload = self._auth.meetings_for(owner_id)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, payload)
+
     def _api_queue_action(self, action_id: str, action: str) -> None:
         owner_id = self._session_owner_id()
         if owner_id is None:
@@ -724,6 +737,9 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if parts.path == "/api/scan":
             self._api_scan()
+            return
+        if parts.path == "/api/meetings":
+            self._api_meetings()
             return
         if parts.path == "/api/settings":
             self._api_settings_get()

@@ -1690,6 +1690,16 @@ body[data-view="customize"] .customview { display: block; }
 .brief-today__more .brief-today__list { margin-top: var(--space-2); }
 .brief-today__next { margin: var(--space-4) 0 0; color: var(--ink-muted); font: var(--text-body-sm); }
 .brief-today__next[hidden] { display: none; }
+.meetings-card { margin-top: 0; margin-bottom: var(--space-6); }
+.meetings-card[hidden], .meeting-note__waiting[hidden] { display: none; }
+.meeting-note + .meeting-note { margin-top: var(--space-5); padding-top: var(--space-5); border-top: 1px solid var(--border); }
+.meeting-note__title { margin: 0; font: var(--text-body); font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.meeting-note__when { margin: var(--space-1) 0 var(--space-3); color: var(--ink-muted); font: var(--text-body-sm); }
+.meeting-note__summary { margin: 0 0 var(--space-3); font: var(--text-body); color: var(--ink); overflow-wrap: anywhere; }
+.meeting-note__label { margin: var(--space-3) 0 var(--space-2); color: var(--ink-muted); font: var(--text-body-sm); font-weight: 600; }
+.meeting-note__list { margin: 0; padding-left: var(--space-5); display: grid; gap: var(--space-2); }
+.meeting-note__list li { font: var(--text-body); color: var(--ink); overflow-wrap: anywhere; }
+.meeting-note__waiting { margin: var(--space-3) 0 0; font: var(--text-body-sm); color: var(--ink-muted); }
 .brief-card__foot { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-4); }
 .right .ds { margin-bottom: var(--space-3); }
 .ds-toast-wrap { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 90; width: min(480px, calc(100vw - 32px)); }
@@ -1788,6 +1798,16 @@ body[data-view="customize"] .customview { display: block; }
             <ul class="brief-today__list" id="brief-today-rest"></ul>
           </details>
           <p class="brief-today__next" id="brief-today-next" hidden></p>
+        </section>
+
+        <!-- WP71: notes from meetings WorkPal joined. Ships hidden;
+             the WP71 script fills it from /api/meetings for a signed-in
+             owner who has notes, newest first. No transcript ever
+             reaches the app. Follow-ups only wait in Needs you: nothing
+             is sent without the owner's yes. -->
+        <section class="mwp-card meetings-card" id="meetings-card" aria-labelledby="meetings-title" hidden>
+          <h2 class="mwp-card__title" id="meetings-title">From your meetings</h2>
+          <div id="meetings-list"></div>
         </section>
 
         <!-- WP46: the finish-setup checklist. Ships hidden and
@@ -7057,6 +7077,82 @@ Sample Co</div>
           rows.forEach(function(r){ list.appendChild(r); });
           card.hidden = false;
         });
+      });
+    }).catch(function(){});
+  })();
+</script>
+<script>
+  // WP71: "From your meetings". textContent only: summaries and
+  // follow-ups come from what people said in a meeting.
+  (function(){
+    var card = document.getElementById('meetings-card');
+    var list = document.getElementById('meetings-list');
+    if (!card || !list) return;
+    var SHOWN = 2;
+    function el(tag, cls, text){
+      var node = document.createElement(tag);
+      if (cls) node.className = cls;
+      if (text != null) node.textContent = text;
+      return node;
+    }
+    function when(iso){
+      var d = new Date(iso);
+      if (!iso || isNaN(d.getTime())) return '';
+      try {
+        var time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+        var today = new Date(); today.setHours(0, 0, 0, 0);
+        var day = new Date(d.getTime()); day.setHours(0, 0, 0, 0);
+        var diff = Math.round((today - day) / 86400000);
+        if (diff === 0) return 'Today, ' + time;
+        if (diff === 1) return 'Yesterday, ' + time;
+        return d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) + ', ' + time;
+      } catch (e) { return ''; }
+    }
+    function bullets(label, items){
+      if (!items || !items.length) return null;
+      var wrap = document.createDocumentFragment();
+      wrap.appendChild(el('h4', 'meeting-note__label', label));
+      var ul = el('ul', 'meeting-note__list');
+      items.forEach(function(text){ if (text) ul.appendChild(el('li', '', text)); });
+      wrap.appendChild(ul);
+      return wrap;
+    }
+    function render(m){
+      var item = el('article', 'meeting-note');
+      item.appendChild(el('h3', 'meeting-note__title', m.title || 'Meeting'));
+      var w = when(m.start);
+      if (w) item.appendChild(el('p', 'meeting-note__when', w));
+      if (m.summary) item.appendChild(el('p', 'meeting-note__summary', m.summary));
+      var d = bullets('Decided', m.decisions || []);
+      if (d) item.appendChild(d);
+      var f = bullets('Follow-ups', (m.action_items || []).map(function(a){
+        return a && a.text ? a.text + (a.queued ? ' (waiting for your OK)' : '') : '';
+      }));
+      if (f) item.appendChild(f);
+      var n = Number(m.queued) || 0;
+      if (n > 0){
+        var waiting = el('p', 'meeting-note__waiting',
+          (n === 1 ? '1 follow-up is' : n + ' follow-ups are') + ' waiting for your OK in ');
+        var link = el('a', '', 'Needs you');
+        link.href = '#needs-you-section';
+        waiting.appendChild(link);
+        waiting.appendChild(document.createTextNode('. Nothing has been sent.'));
+        item.appendChild(waiting);
+      }
+      return item;
+    }
+    fetch('/api/me', { credentials: 'same-origin' }).then(function(r){
+      return r.ok ? r.json() : null;
+    }).then(function(me){
+      if (!me || !me.email) return;
+      return fetch('/api/meetings', { credentials: 'same-origin' }).then(function(r){
+        return r.ok ? r.json() : null;
+      }).then(function(payload){
+        var meetings = payload && Array.isArray(payload.meetings) ? payload.meetings : [];
+        if (!meetings.length) return;
+        list.textContent = '';
+        meetings.slice(0, SHOWN).forEach(function(m){ list.appendChild(render(m || {})); });
+        card.hidden = false;
       });
     }).catch(function(){});
   })();

@@ -955,6 +955,54 @@ class VoiceBridge:
 
         return owner_brief.owner_timezone(self._config)
 
+    # -- WP71: which meetings WorkPal takes notes in -----------------------
+
+    def upcoming_meetings(self, now: Any = None) -> list[dict[str, Any]]:
+        """Today's and tomorrow's meetings with a join link, each with
+        whether the notes bot will join and why. A read; nothing changes."""
+        from datetime import datetime, timedelta, timezone
+
+        from meeting_links import detect_meetings
+        from providers.meeting_bot import join_decision, load_join_choices
+
+        now = now or datetime.now(timezone.utc)
+        lister = getattr(self._mailbox, "calendar_list", None)
+        if lister is None:
+            return []
+        try:
+            events = lister(now.date().isoformat(), (now + timedelta(days=2)).date().isoformat())
+        except Exception:  # noqa: BLE001 - a failed read is "none found"
+            return []
+        choices = load_join_choices(self._root)
+        out = []
+        for meeting in detect_meetings(events if isinstance(events, list) else []):
+            end = str(meeting.get("end") or meeting.get("start") or "")
+            try:
+                ended = datetime.fromisoformat(end.replace("Z", "+00:00"))
+                if ended.tzinfo is None:
+                    ended = ended.replace(tzinfo=timezone.utc)
+                if ended < now:
+                    continue
+            except ValueError:
+                pass
+            decision = join_decision(self._config, meeting, choices=choices)
+            out.append({**meeting, "bot": decision})
+        return sorted(out, key=lambda m: str(m.get("start") or ""))
+
+    def bot_in_meeting(self, meeting_id: str) -> bool:
+        """Is a notes bot already out for this meeting (joining or in it)?"""
+        try:
+            state = json.loads((self._root / "meetings" / ".bot-state.json").read_text(encoding="utf-8"))
+        except Exception:
+            return False
+        entry = (state.get("meetings") or {}).get(str(meeting_id)) if isinstance(state, dict) else None
+        return isinstance(entry, dict) and entry.get("status") in ("dispatched", "joining", "in_call")
+
+    def choose_meeting_notes(self, meeting_id: str, choice: str, title: str = "") -> None:
+        from providers.meeting_bot import set_join_choice
+
+        set_join_choice(self._root, meeting_id, choice, title=title)
+
     def find_guests(self, name: str, limit: int = 3) -> list[Any]:
         """WP60: people the owner has exchanged mail with, matching a
         spoken name — a READ through the owner's own mail search.

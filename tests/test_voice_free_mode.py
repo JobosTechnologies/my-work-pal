@@ -374,6 +374,10 @@ def test_free_agent_exposes_the_bridge_tools(tmp_path, monkeypatch):
         "item_status",
         "note_tool_request",
         "end_call",
+        # WP71: the owner's word on which meetings get notes.
+        "upcoming_meetings",
+        "take_meeting_notes",
+        "skip_meeting_notes",
         "find_files",
         "read_sheet",
         "read_doc",

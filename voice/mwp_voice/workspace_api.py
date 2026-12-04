@@ -16,6 +16,9 @@ Endpoints (all require ``Authorization: Bearer <token>``):
 * ``GET /internal/queue`` — the workspace's waiting Review Queue
   items, with the fields the app renders (summary, what, why, risk,
   and the read-back fields: to, subject, body), plus queue counts.
+* ``GET /internal/meetings`` — WP71: the app's "From your meetings"
+  card: recent meeting notes (title, start, summary, decisions,
+  follow-ups, how many wait for approval). Never the transcript.
 * ``GET /internal/scan`` — the latest daily run's record from the
   workspace's ``.runs`` (run id, date, outcome, start/finish), or
   ``{"scan": null}`` when no daily run is recorded. The scan counts
@@ -574,6 +577,15 @@ class WorkspaceApiService:
         }
 
     # -- reads ---------------------------------------------------------
+
+    def meetings(self) -> tuple[int, dict[str, Any]]:
+        from .meeting_followup import app_cards
+
+        try:
+            return 200, {"meetings": app_cards(self._bridge.root)}
+        except Exception as exc:  # noqa: BLE001 - an empty card, never a crash
+            logger.warning("meetings card failed (%s)", type(exc).__name__)
+            return 200, {"meetings": []}
 
     def queue(self) -> tuple[int, dict[str, Any]]:
         items = [
@@ -1292,6 +1304,8 @@ def make_handler(service: WorkspaceApiService, token: str) -> type[BaseHTTPReque
             try:
                 if method == "GET" and path == "/internal/queue":
                     status, payload = service.queue()
+                elif method == "GET" and path == "/internal/meetings":
+                    status, payload = service.meetings()
                 elif method == "GET" and path == "/internal/scan":
                     status, payload = service.scan()
                 elif method == "GET" and path == "/internal/jobs":

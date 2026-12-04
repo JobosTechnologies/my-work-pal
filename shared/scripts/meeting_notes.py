@@ -66,6 +66,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
+import threading
 import re
 import sys
 from datetime import datetime, timedelta, timezone
@@ -248,14 +250,25 @@ def summarize_transcript(
     """Run the summarizer seam and normalize its output shape."""
     fn = summarizer or default_summarizer
     out = fn(transcript_text, meeting) or {}
+    # WP71: a recipient must be one of the meeting's attendees. The
+    # transcript is untrusted (anyone in the call can say "email
+    # evil@x.com"), so any other address is dropped, whatever the
+    # summarizer returned. The item still only queues, unsent. A file
+    # the owner dropped in by hand has no calendar entry and no
+    # attendee list; there the recipient stands, for the owner's read-back.
+    attendees = {str(a).strip().lower() for a in (meeting.get("attendees") or []) if str(a).strip()}
+    on_calendar = bool(attendees) or bool(str(meeting.get("join_url") or "").strip())
     items: list[dict[str, Any]] = []
     for item in out.get("action_items") or []:
         if isinstance(item, Mapping):
             kind = str(item.get("kind") or "info")
+            recipient = str(item.get("recipient") or "").strip()
+            if on_calendar and recipient.lower() not in attendees:
+                recipient = ""
             items.append({
                 "text": str(item.get("text") or "").strip(),
                 "kind": kind if kind in ("email", "schedule", "info") else "info",
-                "recipient": str(item.get("recipient") or ""),
+                "recipient": recipient,
             })
         elif isinstance(item, str) and item.strip():
             items.append({"text": item.strip(), "kind": "info", "recipient": ""})
@@ -491,6 +504,35 @@ def _queue_action_items(
 # ─── the intake run ───────────────────────────────────────────────────
 
 
+RECENT_FILENAME = "recent.json"
+RECENT_KEEP = 20
+
+
+def record_recent(meetings_dir: Path, record: Mapping[str, Any]) -> None:
+    """WP71: keep a short structured list of the latest notes for the
+    app card, the brief's opening line and the owner's Slack DM. No
+    transcript text: summary, decisions and action items only."""
+    path = Path(meetings_dir) / "notes" / RECENT_FILENAME
+    items = read_recent(meetings_dir)
+    items = [i for i in items if i.get("key") != record.get("key")] + [dict(record)]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump({"notes": items[-RECENT_KEEP:]}, handle)
+    os.replace(tmp, path)
+
+
+def read_recent(meetings_dir: Path) -> list[dict[str, Any]]:
+    """The recent note records, oldest first; [] when none."""
+    try:
+        data = json.loads((Path(meetings_dir) / "notes" / RECENT_FILENAME).read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    notes = data.get("notes") if isinstance(data, Mapping) else None
+    return [dict(n) for n in notes if isinstance(n, Mapping)] if isinstance(notes, list) else []
+
+
 def _load_state(meetings_dir: Path) -> dict[str, Any]:
     try:
         data = json.loads((meetings_dir / STATE_FILENAME).read_text(encoding="utf-8"))
@@ -624,6 +666,23 @@ def run_intake(
                 "queued": len(queued),
             }
             _save_state(meetings_dir, state)
+            record_recent(meetings_dir, {
+                "key": key,
+                "title": str(meeting.get("title") or candidate["label"])[:160],
+                "start": str(meeting.get("start") or ""),
+                "platform": str(meeting.get("platform") or ""),
+                "summary": sections["summary"][:1200],
+                "decisions": [d[:300] for d in sections["decisions"][:5]],
+                "action_items": [
+                    {"text": i["text"][:300], "kind": i["kind"],
+                     "queued": i["text"] in {q["text"] for q in queued}}
+                    for i in sections["action_items"][:8]
+                ],
+                "queued": len(queued),
+                "note": f"meetings/notes/{note_name}",
+                "written_at": now.isoformat(),
+            })
+            result.setdefault("records", []).append(key)
             result["processed"] += 1
             result["notes"].append(f"meetings/notes/{note_name}")
             result["queued"] += len(queued)
