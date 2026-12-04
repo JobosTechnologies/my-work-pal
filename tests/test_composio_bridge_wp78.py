@@ -232,8 +232,10 @@ def test_start_creates_a_link_for_this_business_and_remembers_the_attempt(fake, 
     out = _start(tmp_path)
     assert out["redirect_url"] == "https://connect.composio.dev/link/lk_1" and out["state"]
     link = fake.calls[0]["json"]
+    # The state rides in the callback, so Composio's return carries it.
     assert link == {"auth_config_id": "ac_googlesuper01", "user_id": BIZ,
-                    "callback_url": "https://myworkpal.jobos.us/connect/google-data/callback"}
+                    "callback_url": "https://myworkpal.jobos.us/connect/google-data/callback"
+                                    f"?state={out['state']}"}
     attempt = json.loads((tmp_path / cb.ATTEMPT_FILE).read_text())
     assert attempt["connected_account_id"] == ACCOUNT and attempt["nonce"] == out["state"]
     if os.name != "nt":

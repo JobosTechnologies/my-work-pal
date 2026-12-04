@@ -422,7 +422,13 @@ def _existing_own_token(token_path: Path) -> bool:
 def start_connection(root: Path, business_id: str, callback_url: str,
                      env: Mapping[str, str] | None = None, http: Any = None,
                      now: float | None = None) -> dict[str, Any]:
-    """Create a Connect Link and remember the attempt. Returns redirect + state."""
+    """Create a Connect Link and remember the attempt. Returns redirect + state.
+
+    The state (a nonce) is made first and rides in the callback URL:
+    Composio keeps our query parameters and adds ``status`` and
+    ``connected_account_id``, so the return carries the state the
+    confirm step must match.
+    """
     env = os.environ if env is None else env
     if not enabled(env):
         raise ComposioError("The Composio bridge is switched off.")
@@ -433,12 +439,18 @@ def start_connection(root: Path, business_id: str, callback_url: str,
         raise ComposioError("That is not a business id.")
     if not str(callback_url or "").startswith("https://"):
         raise ComposioError("The return address must be https.")
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+    nonce = secrets.token_urlsafe(24)
+    parts = urlsplit(callback_url)
+    query = [(k, v) for k, v in parse_qsl(parts.query) if k != "state"] + [("state", nonce)]
+    callback_with_state = urlunsplit(parts._replace(query=urlencode(query)))
     client = ComposioClient.from_env(env, http=http)
-    link = client.create_link(auth_config, business_id, callback_url)
+    link = client.create_link(auth_config, business_id, callback_with_state)
     attempt = {
         "connected_account_id": link["connected_account_id"],
         "user_id": business_id,
-        "nonce": secrets.token_urlsafe(24),
+        "nonce": nonce,
         "created": float(now if now is not None else time.time()),
     }
     _write_private(Path(root) / ATTEMPT_FILE, attempt)
