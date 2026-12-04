@@ -1515,6 +1515,27 @@ Signed out, the sample call stands and nothing is fetched.
 
 Proof: `tests/test_app_voice_wp61.py`.
 
+## The hub client (WP66b)
+
+`voice/mwp_voice/hub_client.py` connects the worker to one Activepieces
+project's MCP server (docs/WP66A-HUB-CHECK-2026-12-03.md) and lists the
+tools that project offers. It reads nothing from the owner's apps and
+runs no tool: WP67 adds reads behind a read-only allowlist, and WP68
+adds writes behind the approval gate.
+
+Worker variables (names only):
+
+- `MWP_HUB_READS=1`: the switch. Off by default.
+- `MWP_ACTIVEPIECES_MCP_URL`: the project's MCP address, for example
+  `https://<hub host>/mcp`. Plain http only on `*.railway.internal`.
+- `MWP_ACTIVEPIECES_MCP_TOKEN`: the project's MCP token. Never logged,
+  never printed, never sent through a redirect.
+
+Proof, on the worker: `python -m mwp_voice.hub_client tools` prints the
+project's tool names, or one plain line saying what is wrong (wrong
+token, no MCP server at that address, hub down, too slow). Tests:
+`tests/test_hub_client_wp66b.py`, against a fake MCP server.
+
 ## Run the proof
 
 From the repo root, with the foundation venv:

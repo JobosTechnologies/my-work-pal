@@ -198,8 +198,19 @@ the WP66a memo):
   words.
 - Test it against a fake MCP server.
 - Ship it behind the flag `MWP_HUB_READS`.
+- The address is `MWP_ACTIVEPIECES_MCP_URL` (added in the build), next
+  to `MWP_ACTIVEPIECES_MCP_TOKEN`. Both are worker variables for the
+  pilot only. WP69a moves the address and token into each business's
+  own config (`connections.activepieces`). Plain http is allowed only
+  if the hub is reachable on Railway's private network; RoseDen
+  confirms where it runs.
 
-**Proof:** the worker lists the real tools of the "JobOS Pilot" project.
+**Proof:** run on railway-worker over `railway ssh` (not `railway run`,
+which runs locally). `python -m mwp_voice.hub_client tools` lists the
+real tools of the "JobOS Pilot" project: the names include the
+connected pieces, and the count matches the hub UI. "0 tools" is a
+failure. At least an hour after the old Google secret is deleted, the
+hub still shows the Google connections as connected.
 
 ### WP67: Reads through the hub, on calls and in the brief
 
