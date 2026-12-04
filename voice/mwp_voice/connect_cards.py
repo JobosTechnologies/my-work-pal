@@ -48,8 +48,30 @@ def clean_tool(name: Any) -> str:
     return text[:MAX_TOOL_CHARS].strip()
 
 
+_FILLER_BEFORE = ("my ", "the ", "our ")
+_FILLER_AFTER = (" inbox", " account", " app", " emails", " events")
+_NOT_GOOGLE_MAIL = ("outlook", "microsoft", "office", "yahoo", "icloud", "drive",
+                    "sheets", "docs", "meet", "zoom")
+
+
 def is_google(name: Any) -> bool:
-    return clean_tool(name).lower() in _GOOGLE_NAMES
+    """The owner's connected Google mail or calendar, however phrased
+    ("my Gmail", "Gmail inbox", "Google Mail account", "my calendar")."""
+    text = clean_tool(name).lower()
+    changed = True
+    while changed:
+        changed = False
+        for word in _FILLER_BEFORE:
+            if text.startswith(word):
+                text, changed = text[len(word):].strip(), True
+        for word in _FILLER_AFTER:
+            if text.endswith(word):
+                text, changed = text[: -len(word)].strip(), True
+    if text in _GOOGLE_NAMES:
+        return True
+    if any(other in text for other in _NOT_GOOGLE_MAIL):
+        return False
+    return "gmail" in text or ("google" in text and ("mail" in text or "calendar" in text))
 
 
 def _path(root: str | Path) -> Path:
@@ -103,7 +125,11 @@ def add_notice(
         kept.append(notice)
         kept = kept[-MAX_NOTICES:]
         path = _path(root)
-        tmp = path.with_name(path.name + ".tmp")
+        # Two processes write here (the call, and the app's approve);
+        # a temp name per process keeps one from renaming the other's
+        # half-written file into place. A lost update between them is
+        # accepted for two-hour cards.
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
         tmp.write_text(json.dumps(kept), encoding="utf-8")
         os.replace(tmp, path)
         return notice

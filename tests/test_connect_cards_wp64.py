@@ -180,7 +180,8 @@ def test_the_task_text_is_never_stored(workspace):
     assert "HubSpot" in raw and "secret deal" not in raw
 
 
-@pytest.mark.parametrize("name", ["Gmail", "google calendar", "Email", " Calendar "])
+@pytest.mark.parametrize("name", ["Gmail", "google calendar", "Email", " Calendar ", "my Gmail",
+                                  "Gmail inbox", "Google Mail account", "my calendar"])
 def test_google_is_never_called_not_connected(workspace, name):
     from mwp_voice import connect_cards as cc
     from mwp_voice.free_conversation import FreeCallState
@@ -248,3 +249,20 @@ def test_the_apps_dialog_never_fakes_a_connect():
     assert "sign-in sitting" not in html
     assert "dlgConnect.textContent = 'Ask for ' + appName;" in html
     assert "mailto:support@jobos.us?subject=' + encodeURIComponent('Please connect ' + appName" in html
+
+
+@pytest.mark.parametrize("name", ["Outlook mail", "Outlook calendar", "Google Drive",
+                                  "Google Sheets", "Yahoo mail", "Slack", "HubSpot"])
+def test_other_tools_are_not_mistaken_for_google(workspace, name):
+    from mwp_voice import connect_cards as cc
+    from mwp_voice.free_conversation import FreeCallState
+
+    assert not cc.is_google(name)
+    reply = FreeCallState(workspace, owner_name="Demo Owner").note_tool_request(name, "x")
+    assert "I've noted that you asked for it" in reply
+    assert [c["tool"] for c in cc.recent_notices(workspace._root)] == [name]
+
+
+def test_each_process_writes_its_own_temp_file():
+    src = (ROOT / "voice" / "mwp_voice" / "connect_cards.py").read_text(encoding="utf-8")
+    assert 'f"{path.name}.{os.getpid()}.tmp"' in src
