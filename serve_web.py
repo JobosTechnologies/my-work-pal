@@ -16,6 +16,9 @@ handful of routes before the file server sees them:
     PUT  /api/wizard                                 merge a wizard update
     GET  /api/queue                                  the real Review Queue (WP30)
     GET  /api/meetings                               recent meeting notes card (WP71)
+    GET  /api/meetings/note?key=                     one full meeting note (WP71)
+    POST /api/meetings/choice                        notes on/off for a meeting, or the scope (WP71)
+    POST /recall/chat?token=                         the notes bot's chat webhook (WP71)
     GET  /api/scan                                   the latest daily scan (WP30)
     POST /api/queue/<id>/approve, /api/queue/<id>/reject
     GET  /api/settings                               the worker's settings (WP31)
@@ -386,6 +389,49 @@ class Handler(SimpleHTTPRequestHandler):
             return
         self._send_json(status, payload)
 
+    def _api_meeting_note(self, query: dict) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        key = (query.get("key") or [""])[0]
+        try:
+            status, payload = self._auth.meeting_note_for(owner_id, key)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, payload)
+
+    def _api_meeting_choice(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        payload, error = self._read_json_body("the choice")
+        if error is not None:
+            self._send_json(error[0], error[1])
+            return
+        try:
+            status, body = self._auth.meeting_choice_for(owner_id, payload)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, body)
+
+    def _recall_chat(self, query: dict) -> None:
+        # WP71: Recall is the caller; the URL token is the credential
+        # (web_recall.py). No session, no cookie.
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length > 100_000:
+            self._send_json(413, {"error": "too large"})
+            return
+        raw = self.rfile.read(length) if length > 0 else b""
+        status, payload = self._auth.recall_chat(raw, (query.get("token") or [None])[0])
+        self._send_json(status, payload)
+
     def _api_queue_action(self, action_id: str, action: str) -> None:
         owner_id = self._session_owner_id()
         if owner_id is None:
@@ -741,6 +787,9 @@ class Handler(SimpleHTTPRequestHandler):
         if parts.path == "/api/meetings":
             self._api_meetings()
             return
+        if parts.path == "/api/meetings/note":
+            self._api_meeting_note(urllib.parse.parse_qs(parts.query))
+            return
         if parts.path == "/api/settings":
             self._api_settings_get()
             return
@@ -789,6 +838,12 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if parts.path == "/slack/events":
             self._slack_events()
+            return
+        if parts.path == "/recall/chat":
+            self._recall_chat(urllib.parse.parse_qs(parts.query))
+            return
+        if parts.path == "/api/meetings/choice":
+            self._api_meeting_choice()
             return
         if parts.path == "/api/admin/import-google-token":
             self._api_admin_import_google_token()

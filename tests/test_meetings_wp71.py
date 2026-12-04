@@ -38,7 +38,9 @@ import state_db  # noqa: E402
 from providers.meeting_bot import (  # noqa: E402
     join_decision,
     load_join_choices,
+    load_meeting_scope,
     set_join_choice,
+    set_meeting_scope,
 )
 
 from mwp_voice import meeting_followup as mf  # noqa: E402
@@ -51,6 +53,12 @@ NY = ZoneInfo("America/New_York")
 MEETING = {"id": "evt-1", "platform": "zoom", "join_url": "https://zoom.us/j/1",
            "title": "Acme sync", "start": "2026-12-03T19:00:00Z",
            "attendees": ["dana@acme.example", "owner@test.com"]}
+
+
+@pytest.fixture(autouse=True)
+def _notes_on(monkeypatch):
+    """WP71 is switched on for these tests; the off tests switch it off."""
+    monkeypatch.setenv("MWP_MEETING_NOTES", "1")
 
 
 class Provider:
@@ -97,16 +105,35 @@ def test_the_choices_file_is_private_and_survives_garbage(tmp_path):
     assert load_join_choices(tmp_path) == {}
 
 
-def test_the_driver_obeys_the_owner_word(tmp_path):
-    from test_meeting_bot_wp37 import FakeBotProvider, _driver, _driver_config, _soon_event
+ON = {"MWP_MEETING_NOTES": "1"}
 
+
+def _notes_driver(root, provider, events, *, env=None, config=None, intake=None, notify=None):
     from test_meeting_bot_wp37 import NOW as DRIVER_NOW
+    from test_meeting_bot_wp37 import FakeCalendarClient, _driver_config
+
+    from mwp_voice.meeting_bot_driver import MeetingBotDriver
+
+    cfg = config if config is not None else _driver_config(root, meetings={"auto_join": False})
+    return MeetingBotDriver(
+        root,
+        provider_factory=lambda _c: provider,
+        client_factory=lambda _c: FakeCalendarClient(events),
+        config_loader=lambda _r: cfg,
+        intake=intake or (lambda _c, _cand: {"processed": 1, "notes": [], "queued": 0}),
+        env=ON if env is None else env, now_fn=lambda: DRIVER_NOW,
+        notify=notify,
+    )
+
+
+def test_the_driver_obeys_the_owner_word(tmp_path):
+    from test_meeting_bot_wp37 import NOW as DRIVER_NOW
+    from test_meeting_bot_wp37 import FakeBotProvider, _soon_event
 
     provider = FakeBotProvider()
-    config = _driver_config(tmp_path, meetings={"auto_join": False})
-    driver = _driver(tmp_path, provider=provider, events=[_soon_event()], config=config)
+    driver = _notes_driver(tmp_path, provider, [_soon_event()])
     driver.tick(DRIVER_NOW)
-    assert provider.created == []  # auto-join off, no word yet
+    assert provider.created == []  # scope "manual", no word yet
     set_join_choice(tmp_path, "evt-1", "join")
     driver.tick(DRIVER_NOW)
     assert len(provider.created) == 1
@@ -114,10 +141,26 @@ def test_the_driver_obeys_the_owner_word(tmp_path):
     other = tmp_path / "other"
     other.mkdir()
     provider2 = FakeBotProvider()
-    driver2 = _driver(other, provider=provider2, events=[_soon_event()])  # auto-join on
+    set_meeting_scope(other, "all")
     set_join_choice(other, "evt-1", "skip")
-    driver2.tick(DRIVER_NOW)
+    _notes_driver(other, provider2, [_soon_event()]).tick(DRIVER_NOW)
     assert provider2.created == []
+
+
+def test_switched_off_the_owner_word_and_scope_change_nothing(tmp_path, monkeypatch):
+    from test_meeting_bot_wp37 import NOW as DRIVER_NOW
+    from test_meeting_bot_wp37 import FakeBotProvider, _soon_event
+
+    monkeypatch.delenv("MWP_MEETING_NOTES")
+    set_join_choice(tmp_path, "evt-1", "join")
+    set_meeting_scope(tmp_path, "all")
+    assert load_join_choices(tmp_path) == {} and load_meeting_scope(tmp_path) is None
+    provider = FakeBotProvider()
+    _notes_driver(tmp_path, provider, [_soon_event()], env={}).tick(DRIVER_NOW)
+    assert provider.created == []  # auto_join off in config: exactly WP37
+    state = FreeCallState(FakeBridge([MEETING]))
+    assert "aren't switched on" in state.upcoming_meetings()
+    assert "aren't switched on" in state.take_meeting_notes("evt-1")
 
 
 def test_the_brief_line_and_the_driver_agree(tmp_path):
@@ -365,7 +408,10 @@ def test_app_cards_are_newest_first_without_the_note_path(tmp_path):
     meeting_notes.record_recent(meetings, {**RECORD, "key": "b", "title": "Second"})
     cards = mf.app_cards(tmp_path)
     assert [c["title"] for c in cards] == ["Second", "First"]
-    assert set(cards[0]) == {"title", "start", "summary", "decisions", "action_items", "queued"}
+    assert set(cards[0]) == {"key", "title", "start", "captured", "reason", "joined_on_request",
+                             "has_note", "summary", "decisions", "action_items",
+                             "open_questions", "risks", "queued"}
+    assert "note" not in cards[0]  # never a path
     assert mf.app_cards(tmp_path / "none") == []
 
 
@@ -475,11 +521,18 @@ def test_worker_meetings_route_returns_the_cards(tmp_path):
     class Bridge:
         root = tmp_path
 
+        def upcoming_meetings(self):
+            return [{**MEETING, "bot": {"will_join": False, "reason": "notes are only for meetings you pick"}}]
+
     service = WorkspaceApiService.__new__(WorkspaceApiService)
     service._bridge = Bridge()
+    service._env = {"MWP_MEETING_NOTES": "1"}
     status, payload = service.meetings()
-    assert status == 200
+    assert status == 200 and payload["enabled"] is True and payload["scope"] == "manual"
     assert payload["meetings"][0]["title"] == "Acme sync"
+    assert payload["upcoming"][0]["id"] == "evt-1" and payload["upcoming"][0]["will_join"] is False
+    service._env = {}
+    assert service.meetings() == (200, {"enabled": False, "meetings": [], "upcoming": []})
     assert "transcript" not in json.dumps(payload)
 
 
@@ -533,3 +586,423 @@ def test_the_model_cannot_name_a_recipient_outside_the_attendees():
     assert [i["recipient"] for i in out["action_items"]] == ["", "dana@acme.example"]
     dropped = mf.llm_summarizer(model)("t", {"title": "Dropped file"})  # no attendee list
     assert all(i["recipient"] == "" for i in dropped["action_items"])
+
+
+# -- the owner's scope ---------------------------------------------------------------
+
+
+def test_scope_external_internal_all_manual():
+    cfg = {"user": {"email": "owner@acme.example"}}
+    outside = {**MEETING, "attendees": ["owner@acme.example", "dana@client.example"]}
+    team = {**MEETING, "attendees": ["owner@acme.example", "sam@acme.example"]}
+    nobody = {**MEETING, "attendees": []}
+    p = Provider()
+    assert join_decision(cfg, outside, provider=p, scope="external")["will_join"] is True
+    assert join_decision(cfg, team, provider=p, scope="external")["will_join"] is False
+    assert join_decision(cfg, team, provider=p, scope="internal")["will_join"] is True
+    assert join_decision(cfg, outside, provider=p, scope="internal")["will_join"] is False
+    assert join_decision(cfg, nobody, provider=p, scope="external")["will_join"] is False
+    assert join_decision(cfg, team, provider=p, scope="all")["will_join"] is True
+    manual = join_decision(cfg, team, provider=p, scope="manual")
+    assert manual == {"will_join": False, "reason": "notes are only for meetings you pick"}
+    # The owner's skip still wins over any scope; join still needs the bot.
+    assert join_decision(cfg, team, provider=p, scope="all",
+                         choices={"evt-1": "skip"})["will_join"] is False
+    assert join_decision(cfg, team, provider=Provider(False), scope="all")["will_join"] is False
+
+
+def test_scope_and_choices_share_one_private_file(tmp_path):
+    set_join_choice(tmp_path, "evt-1", "join", about="pricing for the Q1 order")
+    set_meeting_scope(tmp_path, "external")
+    assert load_meeting_scope(tmp_path) == "external"
+    assert load_join_choices(tmp_path) == {"evt-1": "join"}
+    from providers.meeting_bot import load_join_details
+
+    assert load_join_details(tmp_path)["evt-1"]["about"] == "pricing for the Q1 order"
+    with pytest.raises(ValueError):
+        set_meeting_scope(tmp_path, "everyone")
+
+
+# -- the note's fixed structure ------------------------------------------------------
+
+
+def test_the_note_has_the_fixed_structure_and_says_it_was_requested(tmp_path):
+    cfg = _config(tmp_path)
+    cand = _candidate()
+    cand["meeting"]["joined_on_request"] = True
+    meeting_notes.run_intake(
+        cfg, project_root=tmp_path, client=_QueueClient(), now=NOW,
+        summarizer=lambda _t, _m: {
+            "meeting_type": "sales", "summary": "Pricing talk.",
+            "decisions": ["Plan B"],
+            "action_items": [{"text": "Send the quote", "owner": "Dana", "kind": "info",
+                              "quote": "Dana: I'll send the quote Friday."}],
+            "open_questions": ["Is shipping included?"], "risks": ["Budget not approved"]},
+        extra_candidates=[cand],
+    )
+    note = next((tmp_path / "meetings" / "notes").glob("*.md")).read_text(encoding="utf-8")
+    for part in ("Type: sales call", "joined this meeting at the owner's request",
+                 "- Dana: Send the quote", "> Dana: I'll send the quote Friday.",
+                 "## Open questions", "- Is shipping included?",
+                 "## Risks and blockers", "- Budget not approved"):
+        assert part in note
+    record = meeting_notes.read_recent(tmp_path / "meetings")[0]
+    assert record["joined_on_request"] is True and record["captured"] is True
+    assert record["open_questions"] == ["Is shipping included?"]
+
+
+def test_the_owner_steer_and_the_types_reach_the_prompt():
+    model = FakeModel('{"summary": "ok"}')
+    mf.llm_summarizer(model)("t", {**MEETING, "owner_note": "pricing for the Q1 order"})
+    system = model.messages[0]["content"]
+    assert "pricing for the Q1 order" in system and "open_questions" in system
+    assert "sales" in system and "{owner_note}" not in system
+    mf.llm_summarizer(model)("t", MEETING)
+    assert "said beforehand" not in model.messages[0]["content"]
+
+
+# -- consent ---------------------------------------------------------------------------
+
+
+def test_the_stop_command():
+    from mwp_voice.meeting_consent import is_stop_command
+
+    for yes in ("WorkPal stop", "workpal stop!", "@WorkPal stop", "stop workpal", "WorkPal notes stop"):
+        assert is_stop_command(yes), yes
+    for no in ("please don't stop workpal from listening", "stop", "workpal, stop sharing the screen"):
+        assert not is_stop_command(no), no
+
+
+class ConsentBot:
+    """A FakeBotProvider with the WP71 consent calls."""
+
+    def __init__(self):
+        from test_meeting_bot_wp37 import FakeBotProvider
+
+        self.inner = FakeBotProvider()
+        self.left: list[str] = []
+        self.deleted: list[str] = []
+        self.delete_error: Exception | None = None
+        self.supports_stop_command = True
+        self.supports_chat_message = True
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+    def get_bot(self, bot_id):
+        out = self.inner.get_bot(bot_id)
+        out["sub_code"] = self.inner.bots[bot_id].get("sub_code", "")
+        return out
+
+    def leave_call(self, bot_id):
+        self.left.append(bot_id)
+        return True
+
+    def delete_media(self, bot_id):
+        if self.delete_error:
+            raise self.delete_error
+        self.deleted.append(bot_id)
+        return True
+
+
+def test_a_participant_stop_leaves_deletes_and_writes_no_note(tmp_path):
+    from test_meeting_bot_wp37 import NOW as DRIVER_NOW
+    from test_meeting_bot_wp37 import _soon_event
+
+    from mwp_voice.meeting_consent import REASON_STOPPED, STOP_LINE, handle_chat
+
+    bot = ConsentBot()
+    intakes: list = []
+    told: list = []
+    set_join_choice(tmp_path, "evt-1", "join")
+    driver = _notes_driver(tmp_path, bot, [_soon_event()],
+                           intake=lambda c, cand: intakes.append(cand) or {},
+                           notify=lambda _c, keys: told.append(keys))
+    driver.tick(DRIVER_NOW)
+    bot.inner.bots["bot-1"]["status"] = "in_call"
+    driver.tick(DRIVER_NOW)
+    assert STOP_LINE in bot.inner.chat[0][1]  # the consent line says how to stop it
+
+    # Someone else's bot id changes nothing; this workspace's bot stops.
+    assert handle_chat(tmp_path, {"bot_id": "bot-9", "text": "WorkPal stop"}, lambda: bot)[1] == {"stopped": False}
+    assert handle_chat(tmp_path, {"bot_id": "bot-1", "text": "hello"}, lambda: bot)[1] == {"stopped": False}
+    assert handle_chat(tmp_path, {"bot_id": "bot-1", "text": "WorkPal stop"}, lambda: bot)[1] == {"stopped": True}
+    assert bot.left == ["bot-1"]
+
+    driver.tick(DRIVER_NOW)
+    bot.inner.bots["bot-1"]["status"] = "done"
+    bot.inner.bots["bot-1"]["transcript"] = "Dana: secret pricing"
+    driver.tick(DRIVER_NOW)
+    assert bot.deleted == ["bot-1"] and intakes == []
+    entry = json.loads((tmp_path / "meetings" / ".bot-state.json").read_text())["meetings"]["evt-1"]
+    assert entry["status"] == "removed"
+    record = meeting_notes.read_recent(tmp_path / "meetings")[-1]
+    assert record["captured"] is False and record["reason"] == REASON_STOPPED
+    assert told == [["bot:bot-1"]]
+    assert not list((tmp_path / "meetings").glob("notes/*.md"))
+
+
+def test_the_host_removing_the_bot_deletes_the_recording_and_a_failed_delete_retries(tmp_path):
+    from test_meeting_bot_wp37 import NOW as DRIVER_NOW
+    from test_meeting_bot_wp37 import _soon_event
+
+    from mwp_voice.meeting_consent import REASON_KICKED
+
+    bot = ConsentBot()
+    set_join_choice(tmp_path, "evt-1", "join")
+    driver = _notes_driver(tmp_path, bot, [_soon_event()])
+    driver.tick(DRIVER_NOW)
+    bot.inner.bots["bot-1"].update(status="done", transcript="x", sub_code="bot_kicked_from_call")
+    bot.delete_error = RuntimeError("busy")
+    driver.tick(DRIVER_NOW)
+    state = lambda: json.loads((tmp_path / "meetings" / ".bot-state.json").read_text())["meetings"]["evt-1"]
+    assert state()["status"] == "deleting"
+    bot.delete_error = None
+    driver.tick(DRIVER_NOW)
+    assert state()["status"] == "removed" and bot.deleted == ["bot-1"]
+    assert meeting_notes.read_recent(tmp_path / "meetings")[-1]["reason"] == REASON_KICKED
+
+
+def test_a_bot_held_in_the_lobby_is_marked_not_captured(tmp_path):
+    from test_meeting_bot_wp37 import NOW as DRIVER_NOW
+    from test_meeting_bot_wp37 import _soon_event
+
+    from mwp_voice.meeting_consent import REASON_LOBBY
+
+    bot = ConsentBot()
+    set_join_choice(tmp_path, "evt-1", "join")
+    driver = _notes_driver(tmp_path, bot, [_soon_event()])
+    driver.tick(DRIVER_NOW)
+    bot.inner.bots["bot-1"].update(status="done", transcript="", sub_code="timeout_exceeded_waiting_room")
+    driver.tick(DRIVER_NOW)
+    record = meeting_notes.read_recent(tmp_path / "meetings")[-1]
+    assert record["captured"] is False and record["reason"] == REASON_LOBBY
+    assert mf.brief_sentences([{**record, "start": "2026-12-03T19:00:00Z"}], NY) == [
+        "No notes from your 2 PM meeting, Supplier call — Patel Gems. " + REASON_LOBBY]
+    assert mf.slack_text(record).startswith("No notes from")
+
+
+def test_not_captured_reasons_are_plain():
+    from mwp_voice import meeting_consent as mc
+
+    assert mc.not_captured_reason("google_meet_bot_blocked") == mc.REASON_BLOCKED
+    assert mc.not_captured_reason("zoom_local_recording_request_denied_by_host") == mc.REASON_NO_RECORDING
+    assert mc.not_captured_reason("something_new") == mc.REASON_GENERAL
+    assert mc.not_captured_reason("", empty=True) == mc.REASON_EMPTY
+
+
+def test_recall_adds_the_chat_hook_only_with_an_https_url_and_can_leave_and_delete():
+    from test_meeting_bot_wp37 import FakeRecallHttp, _recall
+
+    http = FakeRecallHttp()
+    http.add("POST", "/api/v1/bot/", {"id": "bot-1"}, status=201)
+    plain = _recall(http)
+    plain.create_bot("https://zoom.us/j/1", "Pal")
+    assert "recording_config" not in http.calls[-1]["json_body"]
+    assert plain.supports_stop_command is False
+    hooked = _recall(http, env={"RECALL_API_KEY": "k",
+                                "MWP_RECALL_CHAT_WEBHOOK_URL": "https://web.example/recall/chat?token=t"})
+    hooked.create_bot("https://zoom.us/j/1", "Pal")
+    endpoint = http.calls[-1]["json_body"]["recording_config"]["realtime_endpoints"][0]
+    assert endpoint["events"] == ["participant_events.chat_message"]
+    assert hooked.supports_stop_command is True
+    insecure = _recall(http, env={"RECALL_API_KEY": "k", "MWP_RECALL_CHAT_WEBHOOK_URL": "http://x"})
+    assert insecure.supports_stop_command is False
+    http.add("POST", "/leave_call/", {"id": "bot-1"})
+    http.add("POST", "/delete_media/", {"id": "bot-1"})
+    assert hooked.leave_call("bot-1") and hooked.delete_media("bot-1")
+    assert [c["url"].rsplit("/api/v1/bot/", 1)[1] for c in http.calls[-2:]] == [
+        "bot-1/leave_call/", "bot-1/delete_media/"]
+
+
+def test_the_web_door_checks_the_token_and_forwards_only_id_and_text():
+    import web_recall
+
+    sent: list = []
+    body = json.dumps({"event": "participant_events.chat_message", "data": {
+        "bot": {"id": "bot-1", "metadata": {"x": 1}},
+        "data": {"text": "WorkPal stop", "participant": {"name": "Dana", "is_host": False}}}}).encode()
+    assert web_recall.handle(body, "t", secret="", forward=sent.append)[0] == 404
+    assert web_recall.handle(body, "wrong", secret="t", forward=sent.append)[0] == 401
+    assert web_recall.handle(body, None, secret="t", forward=sent.append)[0] == 401
+    assert web_recall.handle(b"{", "t", secret="t", forward=sent.append)[0] == 400
+    assert web_recall.handle(body, "t", secret="t", forward=sent.append) == (200, {"ok": True})
+    assert sent == [{"bot_id": "bot-1", "text": "WorkPal stop"}]
+    other = json.dumps({"event": "bot.done", "data": {"bot": {"id": "bot-1"}}}).encode()
+    web_recall.handle(other, "t", secret="t", forward=sent.append)
+    assert len(sent) == 1
+
+
+# -- the app's routes ----------------------------------------------------------------
+
+
+def _service(tmp_path, meetings=(MEETING,), live=()):
+    import threading as _threading
+
+    from mwp_voice.workspace_api import WorkspaceApiService
+
+    class Bridge:
+        root = tmp_path
+        config: dict = {}
+
+        def upcoming_meetings(self):
+            choices = load_join_choices(tmp_path)
+            return [{**m, "bot": {"will_join": choices.get(m["id"]) == "join", "reason": "x"}}
+                    for m in meetings]
+
+        def bot_in_meeting(self, meeting_id):
+            return meeting_id in live
+
+        def choose_meeting_notes(self, meeting_id, choice, title="", about=""):
+            set_join_choice(tmp_path, meeting_id, choice, title=title, about=about)
+
+    service = WorkspaceApiService.__new__(WorkspaceApiService)
+    service._bridge = Bridge()
+    service._env = {"MWP_MEETING_NOTES": "1"}
+    service._mutation_lock = _threading.Lock()
+    return service
+
+
+def test_the_app_can_pick_a_meeting_and_set_the_scope(tmp_path):
+    service = _service(tmp_path)
+    status, payload = service.meeting_choice({"meeting_id": "evt-1", "choice": "join"})
+    assert status == 200 and payload["upcoming"][0]["will_join"] is True
+    assert service.meeting_choice({"meeting_id": "made-up", "choice": "join"})[0] == 404
+    assert service.meeting_choice({"meeting_id": "evt-1", "choice": "send"})[0] == 400
+    assert service.meeting_choice({"scope": "external"})[1]["scope"] == "external"
+    assert service.meeting_choice({"scope": "everyone"})[0] == 400
+    assert service.meeting_choice({"meeting_id": "evt-1", "choice": "join"})[0] == 200
+    live = _service(tmp_path, live={"evt-1"})
+    assert live.meeting_choice({"meeting_id": "evt-1", "choice": "skip"})[0] == 409
+    service._env = {}
+    assert service.meeting_choice({"scope": "all"})[0] == 409
+
+
+def test_the_full_note_opens_by_key_only(tmp_path):
+    service = _service(tmp_path)
+    notes = tmp_path / "meetings" / "notes"
+    notes.mkdir(parents=True)
+    (notes / "2026-12-03-acme.md").write_text("---\ntype: note\n---\n\n# Acme sync\n\nBody", encoding="utf-8")
+    (tmp_path / "secret.md").write_text("no", encoding="utf-8")
+    meeting_notes.record_recent(tmp_path / "meetings", {**RECORD, "note": "meetings/notes/2026-12-03-acme.md"})
+    meeting_notes.record_recent(tmp_path / "meetings", {**RECORD, "key": "evil", "note": "../../secret.md"})
+    status, payload = service.meeting_note("bot:1")
+    assert status == 200 and payload["text"].startswith("# Acme sync") and "type: note" not in payload["text"]
+    assert service.meeting_note("evil")[0] == 404
+    assert service.meeting_note("nope")[0] == 404
+
+
+def test_web_choice_and_note_need_a_wired_workspace():
+    import web_auth
+
+    auth = web_auth.AuthService.__new__(web_auth.AuthService)
+    auth._business_or_raise = lambda owner_id: {"id": "b1"}
+    auth._worker_for = lambda business: None
+    assert auth.meeting_choice_for("o1", {"scope": "all"})[0] == 409
+    assert auth.meeting_choice_for("o1", "nope")[0] == 400
+    assert auth.meeting_note_for("o1", "k")[0] == 404
+    sent = []
+
+    class Client:
+        def meeting_choice(self, body):
+            sent.append(body)
+            return 200, {"enabled": True}
+
+    auth._worker_for = lambda business: Client()
+    auth.meeting_choice_for("o1", {"scope": "all", "owner_id": "someone-else", "extra": 1})
+    assert sent == [{"scope": "all"}]  # only the known fields travel
+
+
+def test_recall_reports_a_kick_even_after_the_bot_is_done():
+    from test_meeting_bot_wp37 import FakeRecallHttp, _recall
+
+    http = FakeRecallHttp()
+    http.add("GET", "/api/v1/bot/bot-1/", {"id": "bot-1", "status_changes": [
+        {"code": "in_call_recording", "sub_code": None},
+        {"code": "call_ended", "sub_code": "bot_kicked_from_call"},
+        {"code": "done", "sub_code": None},
+    ]})
+    bot = _recall(http).get_bot("bot-1")
+    assert bot["status"] == "done" and bot["sub_code"] == "bot_kicked_from_call"
+
+
+def test_a_stopped_bot_that_fails_is_never_sent_back(tmp_path):
+    from test_meeting_bot_wp37 import NOW as DRIVER_NOW
+    from test_meeting_bot_wp37 import _soon_event
+
+    from mwp_voice.meeting_consent import record_stop
+
+    bot = ConsentBot()
+    set_join_choice(tmp_path, "evt-1", "join")
+    driver = _notes_driver(tmp_path, bot, [_soon_event()])
+    driver.tick(DRIVER_NOW)
+    record_stop(tmp_path, "bot-1")
+    driver.tick(DRIVER_NOW)
+    bot.inner.bots["bot-1"]["status"] = "failed"
+    driver.tick(DRIVER_NOW)
+    assert len(bot.inner.created) == 1 and bot.deleted == ["bot-1"]
+
+
+def test_a_stop_that_lands_mid_tick_still_wins(tmp_path):
+    from test_meeting_bot_wp37 import NOW as DRIVER_NOW
+    from test_meeting_bot_wp37 import _soon_event
+
+    from mwp_voice.meeting_consent import record_stop
+
+    bot = ConsentBot()
+    intakes: list = []
+    set_join_choice(tmp_path, "evt-1", "join")
+    driver = _notes_driver(tmp_path, bot, [_soon_event()],
+                           intake=lambda c, cand: intakes.append(cand) or {})
+    driver.tick(DRIVER_NOW)
+    real_get = bot.get_bot
+
+    def get_then_stop(bot_id):
+        record_stop(tmp_path, bot_id)  # the stop arrives after the tick read the stops
+        return real_get(bot_id)
+
+    bot.get_bot = get_then_stop
+    bot.inner.bots["bot-1"].update(status="done", transcript="Dana: hi")
+    driver.tick(DRIVER_NOW)
+    assert intakes == [] and bot.deleted == ["bot-1"]
+
+
+def test_a_delete_that_keeps_failing_stops_and_says_so(tmp_path):
+    from test_meeting_bot_wp37 import NOW as DRIVER_NOW
+    from test_meeting_bot_wp37 import _soon_event
+
+    from mwp_voice.meeting_bot_driver import MAX_DELETE_ATTEMPTS
+    from mwp_voice.meeting_consent import REASON_DELETE_FAILED
+
+    bot = ConsentBot()
+    bot.delete_error = RuntimeError("gone")
+    set_join_choice(tmp_path, "evt-1", "join")
+    driver = _notes_driver(tmp_path, bot, [_soon_event()])
+    driver.tick(DRIVER_NOW)
+    bot.inner.bots["bot-1"].update(status="done", transcript="x", sub_code="bot_kicked_from_call")
+    for _ in range(MAX_DELETE_ATTEMPTS + 2):
+        driver.tick(DRIVER_NOW)
+    entry = json.loads((tmp_path / "meetings" / ".bot-state.json").read_text())["meetings"]["evt-1"]
+    assert entry["status"] == "removed" and entry["delete_attempts"] == MAX_DELETE_ATTEMPTS
+    assert meeting_notes.read_recent(tmp_path / "meetings")[-1]["reason"] == REASON_DELETE_FAILED
+
+
+def test_switched_off_a_host_kick_behaves_as_before(tmp_path):
+    from test_meeting_bot_wp37 import NOW as DRIVER_NOW
+    from test_meeting_bot_wp37 import _driver_config, _soon_event
+
+    bot = ConsentBot()
+    intakes: list = []
+    driver = _notes_driver(tmp_path, bot, [_soon_event()], env={},
+                           config=_driver_config(tmp_path),  # auto_join on: WP37
+                           intake=lambda c, cand: intakes.append(cand) or {})
+    driver.tick(DRIVER_NOW)
+    bot.inner.bots["bot-1"]["status"] = "in_call"
+    driver.tick(DRIVER_NOW)
+    from mwp_voice.meeting_consent import STOP_LINE
+
+    assert STOP_LINE not in bot.inner.chat[0][1]
+    bot.inner.bots["bot-1"].update(status="done", transcript="x", sub_code="bot_kicked_from_call")
+    driver.tick(DRIVER_NOW)
+    assert len(intakes) == 1 and bot.deleted == []
+    assert meeting_notes.read_recent(tmp_path / "meetings") == []

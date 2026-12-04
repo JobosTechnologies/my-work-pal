@@ -682,9 +682,9 @@ class _FreeAgent:
                 return self._mwp_state.upcoming_meetings()
 
             @function_tool()
-            async def take_meeting_notes(self, meeting_id: str) -> str:
-                """Have WorkPal's notes bot join one meeting, by its id from upcoming_meetings. Only when the owner asks."""
-                return self._mwp_state.take_meeting_notes(meeting_id)
+            async def take_meeting_notes(self, meeting_id: str, about: str = "") -> str:
+                """Have WorkPal's notes bot join one meeting, by its id from upcoming_meetings. Only when the owner asks. about: what the owner said the meeting is for, if they said, else empty."""
+                return self._mwp_state.take_meeting_notes(meeting_id, about)
 
             @function_tool()
             async def skip_meeting_notes(self, meeting_id: str) -> str:

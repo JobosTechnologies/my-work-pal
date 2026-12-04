@@ -847,9 +847,12 @@ def build_for_workspace(
         )
     from . import meeting_followup
 
+    from providers.meeting_bot import meeting_notes_enabled
+
     meeting_lines = _contained(
         lambda: meeting_followup.brief_sentences(
-            meeting_followup.recent_for_brief(root, now), tz),
+            meeting_followup.recent_for_brief(root, now), tz)
+        if meeting_notes_enabled() else [],
         [],
     )
     return build(

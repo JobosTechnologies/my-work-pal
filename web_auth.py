@@ -226,6 +226,8 @@ class WebAuthConfig:
     # the worker. The signing secret is a secret: env only, never logged.
     slack_events: bool = False
     slack_signing_secret: str = ""
+    # WP71: the meeting bot's chat webhook token (a secret: env only).
+    recall_webhook_token: str = ""
 
     @classmethod
     def from_env(cls, env: dict | None = None) -> "WebAuthConfig":
@@ -256,6 +258,7 @@ class WebAuthConfig:
             composio_google=str(env.get("MWP_COMPOSIO_GOOGLE", "")).strip() == "1",
             slack_events=str(env.get("MWP_SLACK_EVENTS", "")).strip() == "1",
             slack_signing_secret=env.get("MWP_SLACK_SIGNING_SECRET", ""),
+            recall_webhook_token=env.get("MWP_RECALL_WEBHOOK_TOKEN", ""),
         )
 
     def worker_mappings(self) -> list[WorkerApiMapping]:
@@ -558,6 +561,17 @@ class WorkerApiClient:
     def usage(self) -> tuple[int, dict]:
         """WP48: the workspace's usage summary, from its own records."""
         return self._call("GET", "/internal/usage")
+
+    def meeting_chat(self, body: dict) -> tuple[int, dict]:
+        """WP71: one chat line from a notes bot (bot id + text only)."""
+        return self._call("POST", "/internal/meetings/chat", body)
+
+    def meeting_choice(self, body: dict) -> tuple[int, dict]:
+        return self._call("POST", "/internal/meetings/choice", body)
+
+    def meeting_note(self, key: str) -> tuple[int, dict]:
+        quoted = urllib.parse.quote(key, safe="")
+        return self._call("GET", f"/internal/meetings/note?key={quoted}")
 
     def slack_event(self, body: dict) -> tuple[int, dict]:
         """WP70a: one checked, slimmed Slack event for the worker."""
@@ -1632,10 +1646,14 @@ class AuthService:
         if status != 200:
             return self._unreachable("workspace_api_error")
         meetings = payload.get("meetings")
+        upcoming = payload.get("upcoming")
         return 200, {
             "wired": True,
             "reachable": True,
+            "enabled": payload.get("enabled") is True,
+            "scope": payload.get("scope") if isinstance(payload.get("scope"), str) else None,
             "meetings": meetings if isinstance(meetings, list) else [],
+            "upcoming": upcoming if isinstance(upcoming, list) else [],
         }
 
     def approve_for(
@@ -2189,6 +2207,54 @@ class AuthService:
             secret=self.config.slack_signing_secret,
             forward=forward,
         )
+
+    def recall_chat(self, raw: bytes, token: str | None) -> tuple[int, dict]:
+        """(status, payload) for POST /recall/chat (see web_recall.py)."""
+        import threading
+
+        import web_recall
+
+        def forward(chat: dict) -> None:
+            client = self._deployment_worker()
+            if client is None:
+                return
+
+            def send() -> None:
+                try:
+                    client.meeting_chat(chat)
+                except WorkerApiUnreachable:
+                    import logging
+
+                    logging.getLogger("web_auth").warning(
+                        "meeting chat: the worker did not answer; line not delivered")
+
+            threading.Thread(target=send, name="recall-forward", daemon=True).start()
+
+        return web_recall.handle(raw, token, secret=self.config.recall_webhook_token,
+                                 forward=forward)
+
+    def meeting_choice_for(self, owner_id: str, payload: object) -> tuple[int, dict]:
+        """(status, payload) for POST /api/meetings/choice (WP71)."""
+        if not isinstance(payload, dict):
+            return 400, {"error": "a JSON object is needed"}
+        body = {k: payload.get(k) for k in ("meeting_id", "choice", "scope") if k in payload}
+        client = self._worker_for(self._business_or_raise(owner_id))
+        if client is None:
+            return 409, {"error": "workspace_not_wired"}
+        try:
+            return client.meeting_choice(body)
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
+
+    def meeting_note_for(self, owner_id: str, key: str) -> tuple[int, dict]:
+        """(status, payload) for GET /api/meetings/note?key= (WP71)."""
+        client = self._worker_for(self._business_or_raise(owner_id))
+        if client is None:
+            return 404, {"error": "not found"}
+        try:
+            return client.meeting_note(key)
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
 
     def import_google_token(
         self, payload: object, key: str | None

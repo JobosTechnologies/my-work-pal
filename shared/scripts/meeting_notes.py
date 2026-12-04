@@ -269,14 +269,37 @@ def summarize_transcript(
                 "text": str(item.get("text") or "").strip(),
                 "kind": kind if kind in ("email", "schedule", "info") else "info",
                 "recipient": recipient,
+                # WP71: who does it, and the line it came from.
+                "owner": str(item.get("owner") or "").strip()[:80],
+                "quote": str(item.get("quote") or "").strip()[:240],
             })
         elif isinstance(item, str) and item.strip():
-            items.append({"text": item.strip(), "kind": "info", "recipient": ""})
+            items.append({"text": item.strip(), "kind": "info", "recipient": "",
+                          "owner": "", "quote": ""})
+
+    def _texts(name: str, cap: int) -> list[str]:
+        return [str(x).strip() for x in out.get(name) or [] if str(x).strip()][:cap]
+
+    meeting_type = str(out.get("meeting_type") or "").strip().lower()
     return {
         "summary": str(out.get("summary") or "").strip(),
         "decisions": [str(d).strip() for d in out.get("decisions") or [] if str(d).strip()],
         "action_items": [i for i in items if i["text"]],
+        "open_questions": _texts("open_questions", 6),
+        "risks": _texts("risks", 6),
+        "meeting_type": meeting_type if meeting_type in MEETING_TYPES else "",
     }
+
+
+# WP71: the meeting types the AI notes adjust their emphasis for.
+MEETING_TYPES = {
+    "sales": "sales call",
+    "standup": "standup",
+    "one_on_one": "one-on-one",
+    "interview": "interview",
+    "client": "client check-in",
+    "general": "meeting",
+}
 
 
 # ─── sources ──────────────────────────────────────────────────────────
@@ -419,6 +442,10 @@ def _note_text(
         meta.append(f"When: {meeting['start']}")
     if meeting.get("attendees"):
         meta.append("Attendees: " + ", ".join(str(a) for a in meeting["attendees"]))
+    if sections.get("meeting_type"):
+        meta.append("Type: " + MEETING_TYPES.get(str(sections["meeting_type"]), "meeting"))
+    if meeting.get("joined_on_request"):
+        meta.append("WorkPal joined this meeting at the owner's request.")
     if meta:
         lines += meta + [""]
     lines += ["## Summary", "", str(sections.get("summary") or "_(no summary)_"), ""]
@@ -430,9 +457,15 @@ def _note_text(
     if items:
         for item in items:
             marker = "queued for review" if item["text"] in queued_texts else "in this note only"
-            lines.append(f"- {item['text']} _({marker})_")
+            who = f"{item['owner']}: " if item.get("owner") else ""
+            lines.append(f"- {who}{item['text']} _({marker})_")
+            if item.get("quote"):
+                lines.append(f"  > {item['quote']}")
     else:
         lines.append("- None recorded.")
+    for heading, key in (("Open questions", "open_questions"), ("Risks and blockers", "risks")):
+        lines += ["", f"## {heading}", ""]
+        lines += [f"- {x}" for x in sections.get(key) or []] or ["- None recorded."]
     lines += ["", "## Transcript", "", transcript_text.strip(), ""]
     return "\n".join(lines)
 
@@ -675,9 +708,15 @@ def run_intake(
                 "decisions": [d[:300] for d in sections["decisions"][:5]],
                 "action_items": [
                     {"text": i["text"][:300], "kind": i["kind"],
+                     "owner": i.get("owner", ""),
                      "queued": i["text"] in {q["text"] for q in queued}}
                     for i in sections["action_items"][:8]
                 ],
+                "open_questions": [q[:300] for q in sections.get("open_questions") or []][:4],
+                "risks": [r[:300] for r in sections.get("risks") or []][:4],
+                "meeting_type": sections.get("meeting_type", ""),
+                "joined_on_request": bool(meeting.get("joined_on_request")),
+                "captured": True,
                 "queued": len(queued),
                 "note": f"meetings/notes/{note_name}",
                 "written_at": now.isoformat(),

@@ -1700,6 +1700,24 @@ body[data-view="customize"] .customview { display: block; }
 .meeting-note__list { margin: 0; padding-left: var(--space-5); display: grid; gap: var(--space-2); }
 .meeting-note__list li { font: var(--text-body); color: var(--ink); overflow-wrap: anywhere; }
 .meeting-note__waiting { margin: var(--space-3) 0 0; font: var(--text-body-sm); color: var(--ink-muted); }
+.meetings-sub { margin: 0 0 var(--space-2); color: var(--ink-muted); font: var(--text-body-sm); font-weight: 600; }
+.meetings-upcoming { margin-bottom: var(--space-5); }
+.meetings-upcoming[hidden], .meetings-status:empty { display: none; }
+.meetings-upcoming__list { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--space-3); }
+.meetings-upcoming__item { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
+.meetings-upcoming__text { min-width: 0; flex: 1 1 200px; }
+.meetings-upcoming__name { margin: 0; font: var(--text-body); color: var(--ink); overflow-wrap: anywhere; }
+.meetings-upcoming__state { margin: 0; font: var(--text-body-sm); color: var(--ink-muted); }
+.meetings-upcoming__item .mwp-btn { min-height: 44px; }
+.meeting-note__nocapture { margin: 0; font: var(--text-body); color: var(--ink); }
+.meeting-note__open { margin-top: var(--space-3); min-height: 44px; }
+.meetings-scope { margin-top: var(--space-5); padding-top: var(--space-5); border-top: 1px solid var(--border); }
+.meetings-scope__label { display: block; margin-bottom: var(--space-2); font: var(--text-body-sm); font-weight: 600; color: var(--ink); }
+.meetings-scope .settings-control { width: 100%; min-height: 44px; }
+.meetings-scope__hint { margin: var(--space-2) 0 0; font: var(--text-body-sm); color: var(--ink-muted); }
+.meetings-status { margin: var(--space-3) 0 0; font: var(--text-body-sm); color: var(--ink-muted); }
+.meeting-note-dialog { max-width: 640px; }
+.meeting-note-dialog__text { white-space: pre-wrap; overflow-wrap: anywhere; font: var(--text-body); color: var(--ink); }
 .brief-card__foot { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-4); }
 .right .ds { margin-bottom: var(--space-3); }
 .ds-toast-wrap { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 90; width: min(480px, calc(100vw - 32px)); }
@@ -1800,15 +1818,40 @@ body[data-view="customize"] .customview { display: block; }
           <p class="brief-today__next" id="brief-today-next" hidden></p>
         </section>
 
-        <!-- WP71: notes from meetings WorkPal joined. Ships hidden;
-             the WP71 script fills it from /api/meetings for a signed-in
-             owner who has notes, newest first. No transcript ever
-             reaches the app. Follow-ups only wait in Needs you: nothing
-             is sent without the owner's yes. -->
+        <!-- WP71: meetings. Ships hidden; the WP71 script shows it only
+             when meeting notes are switched on for this business: the
+             meetings coming up (take notes / skip), the latest notes,
+             and the owner's scope. Follow-ups only wait in Needs you:
+             nothing is sent without the owner's yes. -->
         <section class="mwp-card meetings-card" id="meetings-card" aria-labelledby="meetings-title" hidden>
-          <h2 class="mwp-card__title" id="meetings-title">From your meetings</h2>
+          <h2 class="mwp-card__title" id="meetings-title">Meetings</h2>
+          <div class="meetings-upcoming" id="meetings-upcoming" hidden>
+            <h3 class="meetings-sub">Coming up</h3>
+            <ul class="meetings-upcoming__list" id="meetings-upcoming-list"></ul>
+          </div>
           <div id="meetings-list"></div>
+          <div class="meetings-scope">
+            <label class="meetings-scope__label" for="meetings-scope">Take notes without asking in</label>
+            <select class="settings-control" id="meetings-scope">
+              <option value="manual">Only meetings I pick</option>
+              <option value="external">Meetings with people outside my company</option>
+              <option value="internal">Team meetings only</option>
+              <option value="all">All my online meetings</option>
+            </select>
+            <p class="meetings-scope__hint">WorkPal Notes always says in the meeting chat that it&rsquo;s taking notes. You can also say &ldquo;take notes in my 2pm&rdquo; on a call or in Slack.</p>
+          </div>
+          <p class="meetings-status" id="meetings-status" role="status"></p>
         </section>
+
+        <div class="app-dialog-backdrop" id="meeting-note-dialog" hidden>
+          <div class="app-dialog meeting-note-dialog" role="dialog" aria-modal="true" aria-labelledby="meeting-note-title">
+            <button class="app-dialog__close" type="button" data-note-close aria-label="Close">
+              <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            </button>
+            <h2 class="app-dialog__name" id="meeting-note-title" tabindex="-1">Meeting note</h2>
+            <div class="meeting-note-dialog__text" id="meeting-note-text"></div>
+          </div>
+        </div>
 
         <!-- WP46: the finish-setup checklist. Ships hidden and
              empty; the WP46 script fills it with only the steps a
@@ -7082,13 +7125,22 @@ Sample Co</div>
   })();
 </script>
 <script>
-  // WP71: "From your meetings". textContent only: summaries and
-  // follow-ups come from what people said in a meeting.
+  // WP71: the meetings card. Shows only when meeting notes are switched
+  // on for this business. textContent only: titles, summaries and
+  // follow-ups come from calendars and from what people said in a
+  // meeting. Follow-ups wait in Needs you; nothing is sent from here.
   (function(){
     var card = document.getElementById('meetings-card');
     var list = document.getElementById('meetings-list');
+    var upWrap = document.getElementById('meetings-upcoming');
+    var upList = document.getElementById('meetings-upcoming-list');
+    var scopeSel = document.getElementById('meetings-scope');
+    var status = document.getElementById('meetings-status');
+    var dialog = document.getElementById('meeting-note-dialog');
+    var noteTitle = document.getElementById('meeting-note-title');
+    var noteText = document.getElementById('meeting-note-text');
     if (!card || !list) return;
-    var SHOWN = 2;
+    var SHOWN = 2, lastFocus = null;
     function el(tag, cls, text){
       var node = document.createElement(tag);
       if (cls) node.className = cls;
@@ -7105,6 +7157,7 @@ Sample Co</div>
         var diff = Math.round((today - day) / 86400000);
         if (diff === 0) return 'Today, ' + time;
         if (diff === 1) return 'Yesterday, ' + time;
+        if (diff === -1) return 'Tomorrow, ' + time;
         return d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) + ', ' + time;
       } catch (e) { return ''; }
     }
@@ -7117,16 +7170,43 @@ Sample Co</div>
       wrap.appendChild(ul);
       return wrap;
     }
+    function openNote(m, button){
+      lastFocus = button;
+      noteTitle.textContent = m.title || 'Meeting note';
+      noteText.textContent = 'Loading\u2026';
+      dialog.hidden = false;
+      noteTitle.focus();
+      fetch('/api/meetings/note?key=' + encodeURIComponent(m.key), { credentials: 'same-origin' })
+        .then(function(r){ return r.ok ? r.json() : null; })
+        .then(function(p){ noteText.textContent = p && p.text ? p.text : 'Couldn\u2019t open this note.'; })
+        .catch(function(){ noteText.textContent = 'Couldn\u2019t open this note.'; });
+    }
+    function closeNote(){
+      dialog.hidden = true;
+      if (lastFocus && lastFocus.focus) lastFocus.focus();
+    }
+    if (dialog){
+      dialog.querySelector('[data-note-close]').addEventListener('click', closeNote);
+      dialog.addEventListener('click', function(e){ if (e.target === dialog) closeNote(); });
+      document.addEventListener('keydown', function(e){
+        if (!dialog.hidden && e.key === 'Escape') closeNote();
+      });
+    }
     function render(m){
       var item = el('article', 'meeting-note');
       item.appendChild(el('h3', 'meeting-note__title', m.title || 'Meeting'));
       var w = when(m.start);
-      if (w) item.appendChild(el('p', 'meeting-note__when', w));
+      if (w) item.appendChild(el('p', 'meeting-note__when', w + (m.joined_on_request ? ' \u00b7 you asked for notes' : '')));
+      if (m.captured === false){
+        item.appendChild(el('p', 'meeting-note__nocapture', 'No notes. ' + (m.reason || '')));
+        return item;
+      }
       if (m.summary) item.appendChild(el('p', 'meeting-note__summary', m.summary));
       var d = bullets('Decided', m.decisions || []);
       if (d) item.appendChild(d);
       var f = bullets('Follow-ups', (m.action_items || []).map(function(a){
-        return a && a.text ? a.text + (a.queued ? ' (waiting for your OK)' : '') : '';
+        if (!a || !a.text) return '';
+        return (a.owner ? a.owner + ': ' : '') + a.text + (a.queued ? ' (waiting for your OK)' : '');
       }));
       if (f) item.appendChild(f);
       var n = Number(m.queued) || 0;
@@ -7139,21 +7219,64 @@ Sample Co</div>
         waiting.appendChild(document.createTextNode('. Nothing has been sent.'));
         item.appendChild(waiting);
       }
+      if (m.has_note && m.key){
+        var open = el('button', 'mwp-btn mwp-btn--secondary meeting-note__open', 'Open full note');
+        open.type = 'button';
+        open.addEventListener('click', function(){ openNote(m, open); });
+        item.appendChild(open);
+      }
       return item;
     }
+    function upcomingItem(u){
+      var li = el('li', 'meetings-upcoming__item');
+      var text = el('div', 'meetings-upcoming__text');
+      text.appendChild(el('p', 'meetings-upcoming__name', (when(u.start) ? when(u.start) + ' \u00b7 ' : '') + (u.title || 'Meeting')));
+      text.appendChild(el('p', 'meetings-upcoming__state', u.will_join ? 'WorkPal Notes will join' : 'No notes \u00b7 ' + (u.reason || '')));
+      li.appendChild(text);
+      var choice = u.will_join ? 'skip' : 'join';
+      var btn = el('button', 'mwp-btn ' + (u.will_join ? 'mwp-btn--ghost' : 'mwp-btn--secondary'),
+        u.will_join ? 'Skip' : 'Take notes');
+      btn.type = 'button';
+      btn.setAttribute('aria-label', (u.will_join ? 'Skip notes for ' : 'Take notes in ') + (u.title || 'this meeting'));
+      btn.addEventListener('click', function(){ send({ meeting_id: u.id, choice: choice }, btn); });
+      li.appendChild(btn);
+      return li;
+    }
+    function fill(payload){
+      if (!payload || payload.enabled !== true){ card.hidden = true; return; }
+      var meetings = Array.isArray(payload.meetings) ? payload.meetings : [];
+      var upcoming = Array.isArray(payload.upcoming) ? payload.upcoming : [];
+      list.textContent = '';
+      meetings.slice(0, SHOWN).forEach(function(m){ list.appendChild(render(m || {})); });
+      upList.textContent = '';
+      upcoming.forEach(function(u){ if (u && u.id) upList.appendChild(upcomingItem(u)); });
+      upWrap.hidden = !upcoming.length;
+      if (payload.scope) scopeSel.value = payload.scope;
+      card.hidden = false;
+    }
+    function send(body, control){
+      if (control) control.disabled = true;
+      status.textContent = '';
+      fetch('/api/meetings/choice', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+      }).then(function(r){
+        return r.json().catch(function(){ return null; }).then(function(p){ return { ok: r.ok, p: p }; });
+      }).then(function(res){
+        if (res.ok){ fill(res.p); status.textContent = 'Saved.'; return; }
+        status.textContent = (res.p && res.p.message) || 'Couldn\u2019t save that. Try again.';
+      }).catch(function(){
+        status.textContent = 'Couldn\u2019t save that. Try again.';
+      }).then(function(){ if (control) control.disabled = false; });
+    }
+    scopeSel.addEventListener('change', function(){ send({ scope: scopeSel.value }, scopeSel); });
     fetch('/api/me', { credentials: 'same-origin' }).then(function(r){
       return r.ok ? r.json() : null;
     }).then(function(me){
       if (!me || !me.email) return;
       return fetch('/api/meetings', { credentials: 'same-origin' }).then(function(r){
         return r.ok ? r.json() : null;
-      }).then(function(payload){
-        var meetings = payload && Array.isArray(payload.meetings) ? payload.meetings : [];
-        if (!meetings.length) return;
-        list.textContent = '';
-        meetings.slice(0, SHOWN).forEach(function(m){ list.appendChild(render(m || {})); });
-        card.hidden = false;
-      });
+      }).then(fill);
     }).catch(function(){});
   })();
 </script>

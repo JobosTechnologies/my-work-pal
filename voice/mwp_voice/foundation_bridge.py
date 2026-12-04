@@ -963,7 +963,7 @@ class VoiceBridge:
         from datetime import datetime, timedelta, timezone
 
         from meeting_links import detect_meetings
-        from providers.meeting_bot import join_decision, load_join_choices
+        from providers.meeting_bot import join_decision, load_join_choices, load_meeting_scope
 
         now = now or datetime.now(timezone.utc)
         lister = getattr(self._mailbox, "calendar_list", None)
@@ -974,6 +974,7 @@ class VoiceBridge:
         except Exception:  # noqa: BLE001 - a failed read is "none found"
             return []
         choices = load_join_choices(self._root)
+        scope = load_meeting_scope(self._root)
         out = []
         for meeting in detect_meetings(events if isinstance(events, list) else []):
             end = str(meeting.get("end") or meeting.get("start") or "")
@@ -985,7 +986,7 @@ class VoiceBridge:
                     continue
             except ValueError:
                 pass
-            decision = join_decision(self._config, meeting, choices=choices)
+            decision = join_decision(self._config, meeting, choices=choices, scope=scope)
             out.append({**meeting, "bot": decision})
         return sorted(out, key=lambda m: str(m.get("start") or ""))
 
@@ -998,10 +999,11 @@ class VoiceBridge:
         entry = (state.get("meetings") or {}).get(str(meeting_id)) if isinstance(state, dict) else None
         return isinstance(entry, dict) and entry.get("status") in ("dispatched", "joining", "in_call")
 
-    def choose_meeting_notes(self, meeting_id: str, choice: str, title: str = "") -> None:
+    def choose_meeting_notes(self, meeting_id: str, choice: str, title: str = "",
+                             about: str = "") -> None:
         from providers.meeting_bot import set_join_choice
 
-        set_join_choice(self._root, meeting_id, choice, title=title)
+        set_join_choice(self._root, meeting_id, choice, title=title, about=about)
 
     def find_guests(self, name: str, limit: int = 3) -> list[Any]:
         """WP60: people the owner has exchanged mail with, matching a

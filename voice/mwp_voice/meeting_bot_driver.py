@@ -95,6 +95,7 @@ DEFAULT_DURATION = timedelta(hours=1)
 # One dispatch + one retry, then the failure stands (the WP34 rule:
 # no retry loops).
 MAX_ATTEMPTS = 2
+MAX_DELETE_ATTEMPTS = 5  # WP71: a recording delete that keeps failing stops here
 
 STATE_FILENAME = ".bot-state.json"
 
@@ -102,7 +103,7 @@ STATE_FILENAME = ".bot-state.json"
 # mirror the provider's normalized statuses while a bot is live;
 # done / no_transcript / failed are terminal; create_failed is a
 # dispatch that never produced a bot and still holds retry budget.
-TERMINAL_ENTRY_STATUSES = frozenset({"done", "no_transcript", "failed"})
+TERMINAL_ENTRY_STATUSES = frozenset({"done", "no_transcript", "failed", "removed"})
 _ENTRY_FROM_BOT_STATUS = {
     "scheduled": "dispatched",
     "joining": "joining",
@@ -233,14 +234,16 @@ def _production_client(config: Any) -> Any:
 def _production_intake_factory(root: Path) -> Intake:
     def _intake(config: Any, candidate: Mapping[str, Any]) -> Mapping[str, Any]:
         import meeting_notes
+        from providers.meeting_bot import meeting_notes_enabled
 
         from .meeting_followup import summarizer_for
 
         # WP71: the call model writes the notes (MWP_MEETING_SUMMARIZER
         # =extractive switches back); a model failure falls back too.
+        # Switched off, the WP37 extractive notes stand.
         return meeting_notes.run_intake(
             config, project_root=root, extra_candidates=[candidate],
-            summarizer=summarizer_for(),
+            summarizer=summarizer_for() if meeting_notes_enabled() else None,
         )
 
     return _intake
@@ -249,8 +252,12 @@ def _production_intake_factory(root: Path) -> Intake:
 def _production_notifier(root: Path) -> Any:
     def _notify(config: Any, record_keys: list[str]) -> None:
         import meeting_notes
+        from providers.meeting_bot import meeting_notes_enabled
 
         from .meeting_followup import notify_owner_in_slack
+
+        if not meeting_notes_enabled():
+            return
 
         wanted = set(record_keys)
         for record in meeting_notes.read_recent(root / "meetings"):
@@ -396,7 +403,20 @@ class MeetingBotDriver:
         summary: dict[str, int],
     ) -> None:
         """A bot reached 'done': transcript -> WP34 intake, exactly once."""
+        from providers.meeting_bot import meeting_notes_enabled
+
+        from .meeting_consent import KICKED, load_stops, not_captured_reason
+
         bot_id = str(entry.get("bot_id") or "")
+        sub_code = str(bot.get("sub_code") or "").strip().lower()
+        if bot_id in load_stops(self.workspace_root):  # re-read: a stop may land mid-tick
+            entry["stop_requested"] = True
+        if entry.get("stop_requested") or (
+                sub_code in KICKED and meeting_notes_enabled(self._env)):
+            # WP71: a participant's stop or the host's removal. Delete
+            # what the service holds; never fetch the transcript.
+            self._discard(provider, config, entry, summary)
+            return
         try:
             transcript = provider.get_transcript(bot_id)
         except Exception as exc:
@@ -424,8 +444,18 @@ class MeetingBotDriver:
                 str(entry.get("title") or "meeting"),
                 entry["failure"],
             )
+            self._not_captured(config, entry, not_captured_reason(sub_code, empty=True))
             return
         meeting = _entry_meeting(entry)
+        # WP71: a meeting joined on the owner's word says so, and what
+        # the owner said it is about steers the notes.
+        from providers.meeting_bot import load_join_details
+
+        detail = load_join_details(self.workspace_root, env=self._env).get(meeting["id"]) or {}
+        if detail.get("choice") == "join":
+            meeting["joined_on_request"] = True
+            if str(detail.get("about") or "").strip():
+                meeting["owner_note"] = str(detail["about"])
         candidate = {
             "key": f"bot:{bot_id}",
             "source": "WorkPal meeting bot",
@@ -452,6 +482,69 @@ class MeetingBotDriver:
             str(entry.get("title") or "meeting"),
         )
 
+    def _discard(self, provider: Any, config: Mapping[str, Any], entry: dict[str, Any],
+                 summary: dict[str, int]) -> None:
+        """WP71: end a capture the meeting refused: delete the service's
+        recording, write no note, tell the owner. A delete that keeps
+        failing stops after MAX_DELETE_ATTEMPTS and says so honestly."""
+        from .meeting_consent import REASON_DELETE_FAILED, REASON_KICKED, REASON_STOPPED
+
+        bot_id = str(entry.get("bot_id") or "")
+        reason = REASON_STOPPED if entry.get("stop_requested") else REASON_KICKED
+        try:
+            provider.delete_media(bot_id)
+        except Exception as exc:
+            tries = int(entry.get("delete_attempts") or 0) + 1
+            entry["delete_attempts"] = tries
+            entry["updated_at"] = self._now_fn().isoformat()
+            if tries < MAX_DELETE_ATTEMPTS:
+                entry["status"] = "deleting"  # not terminal: the next tick retries
+                logger.warning("meeting bot: recording delete failed (%s); retrying",
+                               type(exc).__name__)
+                return
+            entry["status"] = "removed"
+            entry["failure"] = REASON_DELETE_FAILED
+            summary["completed"] += 1
+            logger.warning("meeting bot: recording delete failed %s times (%s); "
+                           "giving up, owner told", tries, type(exc).__name__)
+            self._not_captured(config, entry, REASON_DELETE_FAILED)
+            return
+        entry["status"] = "removed"
+        entry["failure"] = reason
+        entry["updated_at"] = self._now_fn().isoformat()
+        summary["completed"] += 1
+        self._not_captured(config, entry, reason)
+        logger.info("meeting bot: capture ended by the meeting; recording deleted")
+
+    def _not_captured(self, config: Mapping[str, Any], entry: Mapping[str, Any],
+                      reason: str) -> None:
+        """WP71: a meeting the bot could not capture is never silently absent."""
+        from providers.meeting_bot import meeting_notes_enabled
+
+        if not meeting_notes_enabled(self._env):
+            return
+        import meeting_notes
+
+        key = f"bot:{entry.get('bot_id') or meeting_key(_entry_meeting(entry))}"
+        try:
+            meeting_notes.record_recent(self.workspace_root / "meetings", {
+                "key": key,
+                "title": str(entry.get("title") or "Meeting")[:160],
+                "start": str(entry.get("start") or ""),
+                "platform": str(entry.get("platform") or ""),
+                "captured": False,
+                "reason": reason,
+                "written_at": self._now_fn().isoformat(),
+            })
+        except Exception as exc:
+            logger.warning("meeting bot: not-captured record failed (%s)", type(exc).__name__)
+            return
+        if self._notify is not None:
+            try:
+                self._notify(config, [key])
+            except Exception as exc:
+                logger.warning("meeting bot: owner notice failed (%s)", type(exc).__name__)
+
     def _poll_bots(
         self,
         provider: Any,
@@ -461,7 +554,10 @@ class MeetingBotDriver:
         summary: dict[str, int],
     ) -> bool:
         """Follow every live bot one step. Returns True when state changed."""
+        from .meeting_consent import load_stops
+
         changed = False
+        stops = load_stops(self.workspace_root)
         for entry in entries.values():
             if not isinstance(entry, dict):
                 continue
@@ -470,6 +566,13 @@ class MeetingBotDriver:
             if entry.get("status") == "create_failed" or not entry.get("bot_id"):
                 continue  # the dispatch retry below owns these
             summary["active"] += 1
+            if str(entry["bot_id"]) in stops and not entry.get("stop_requested"):
+                entry["stop_requested"] = True  # WP71: a participant typed the stop
+                changed = True
+                try:
+                    provider.leave_call(str(entry["bot_id"]))
+                except Exception as exc:
+                    logger.warning("meeting bot: leave after stop failed (%s)", type(exc).__name__)
             try:
                 bot = provider.get_bot(str(entry["bot_id"]))
             except Exception as exc:
@@ -481,9 +584,16 @@ class MeetingBotDriver:
                 continue
             status = str(bot.get("status") or "")
             if status == "done":
-                before = entry.get("status")
+                before = (entry.get("status"), entry.get("delete_attempts"))
                 self._finish_bot(provider, config, entry, bot, summary)
-                changed = changed or entry.get("status") != before
+                changed = changed or (entry.get("status"), entry.get("delete_attempts")) != before
+                continue
+            if status == "failed" and entry.get("stop_requested"):
+                # WP71: never send a bot back into a meeting that asked
+                # it to leave; delete what was held instead.
+                before = (entry.get("status"), entry.get("delete_attempts"))
+                self._discard(provider, config, entry, summary)
+                changed = changed or (entry.get("status"), entry.get("delete_attempts")) != before
                 continue
             if status == "failed":
                 entry["failure"] = (
@@ -501,9 +611,13 @@ class MeetingBotDriver:
                     )
                     summary["retried"] += 1
                 else:
+                    from .meeting_consent import not_captured_reason
+
                     entry["status"] = "failed"
                     entry["updated_at"] = self._now_fn().isoformat()
                     summary["failed"] += 1
+                    self._not_captured(
+                        config, entry, not_captured_reason(str(bot.get("sub_code") or "")))
                     logger.warning(
                         "meeting bot: %r failed for good (%s)",
                         str(entry.get("title") or "meeting"),
@@ -519,11 +633,16 @@ class MeetingBotDriver:
             if status == "in_call" and not entry.get("chat_sent"):
                 if getattr(provider, "supports_chat_message", False):
                     assistant = resolve_assistant_name(self._env, config)
+                    line = consent_message(assistant, _business_label(self._env, config))
+                    from providers.meeting_bot import meeting_notes_enabled
+
+                    if (getattr(provider, "supports_stop_command", False)
+                            and meeting_notes_enabled(self._env)):
+                        from .meeting_consent import STOP_LINE
+
+                        line = f"{line} {STOP_LINE}"
                     try:
-                        sent = provider.send_chat_message(
-                            str(entry["bot_id"]),
-                            consent_message(assistant, _business_label(self._env, config)),
-                        )
+                        sent = provider.send_chat_message(str(entry["bot_id"]), line)
                     except Exception as exc:
                         logger.warning(
                             "meeting bot: consent message failed (%s); "
@@ -578,9 +697,11 @@ class MeetingBotDriver:
         # 2+3. Dispatch: fresh meetings in the join window, plus the
         # one retry a failed dispatch is owed. join_decision is the
         # single gate — the same answer the brief prints.
-        from providers.meeting_bot import join_decision, load_join_choices
+        from providers.meeting_bot import join_decision, load_join_choices, load_meeting_scope
 
-        choices = load_join_choices(self.workspace_root)  # WP71: the owner's per-meeting word
+        # WP71: the owner's per-meeting word and scope ({} / None when switched off).
+        choices = load_join_choices(self.workspace_root, env=self._env)
+        scope = load_meeting_scope(self.workspace_root, env=self._env)
 
         if provider.configured():
             client = self._client_factory(config)
@@ -601,7 +722,7 @@ class MeetingBotDriver:
                 if isinstance(entry, dict) and entry.get("status") != "create_failed":
                     continue  # already dispatched, live or settled: never twice
                 if not join_decision(config, meeting, provider=provider,
-                                     choices=choices)["will_join"]:
+                                     choices=choices, scope=scope)["will_join"]:
                     continue
                 start_dt, end_dt = _meeting_window(meeting)
                 if start_dt is None or end_dt is None:

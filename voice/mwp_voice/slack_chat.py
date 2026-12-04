@@ -94,8 +94,9 @@ SLACK_TOOLS: dict[str, dict[str, Any]] = {
         "Today's and tomorrow's online meetings, with ids, and whether WorkPal "
         "takes notes in each."),
     "take_meeting_notes": _spec(
-        "Have WorkPal's notes bot join one meeting, by its id from upcoming_meetings.",
-        meeting_id=dict(_STR)),
+        "Have WorkPal's notes bot join one meeting, by its id from upcoming_meetings. "
+        "about: what the owner said the meeting is for, if they said, else empty.",
+        meeting_id=dict(_STR), about=dict(_STR, optional=True)),
     "skip_meeting_notes": _spec(
         "Keep WorkPal's notes bot out of one meeting, by its id from upcoming_meetings.",
         meeting_id=dict(_STR)),

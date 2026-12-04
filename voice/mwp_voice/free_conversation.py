@@ -686,11 +686,19 @@ class FreeCallState:
         except Exception:  # noqa: BLE001 - say we couldn't, never guess
             return []
 
+    _NOTES_OFF = ("Meeting notes aren't switched on for this business yet. "
+                  "WorkPal support turns them on.")
+
+    def _notes_off(self) -> str | None:
+        from providers.meeting_bot import meeting_notes_enabled
+
+        return None if meeting_notes_enabled() else self._NOTES_OFF
+
     def upcoming_meetings(self) -> str:
         """Today's and tomorrow's online meetings and whether notes are on."""
         from .meeting_followup import meeting_line
 
-        if (refusal := self._refused()) is not None:
+        if (refusal := self._refused() or self._notes_off()) is not None:
             return refusal
         meetings = self._meetings()
         if not meetings:
@@ -705,8 +713,8 @@ class FreeCallState:
                 tz = None
         return "\n".join(meeting_line(m, tz) for m in meetings)
 
-    def _choose(self, meeting_id: str, choice: str) -> str:
-        if (refusal := self._refused()) is not None:
+    def _choose(self, meeting_id: str, choice: str, about: str = "") -> str:
+        if (refusal := self._refused() or self._notes_off()) is not None:
             return refusal
         meeting = next((m for m in self._meetings() if str(m.get("id")) == str(meeting_id)), None)
         if meeting is None:
@@ -721,7 +729,10 @@ class FreeCallState:
                     "meeting ends. Say exactly that.")
         if choice == "join" and not str(meeting.get("join_url") or "").strip():
             return f"'{title}' has no Zoom, Meet or Teams link, so I can't join it."
-        self._bridge.choose_meeting_notes(str(meeting_id), choice, title)
+        if about.strip():
+            self._bridge.choose_meeting_notes(str(meeting_id), choice, title, about.strip())
+        else:
+            self._bridge.choose_meeting_notes(str(meeting_id), choice, title)
         if choice == "skip":
             return f"Done: WorkPal won't take notes in '{title}'."
         # Re-read: the decision now reflects the owner's choice.
@@ -733,9 +744,11 @@ class FreeCallState:
         return (f"Got it. WorkPal Notes will join '{title}' and post in the meeting "
                 "chat that it's taking notes.")
 
-    def take_meeting_notes(self, meeting_id: str) -> str:
-        """The owner's word: take notes in this one meeting."""
-        return self._choose(meeting_id, "join")
+    def take_meeting_notes(self, meeting_id: str, about: str = "") -> str:
+        """The owner's word: take notes in this one meeting. ``about`` is
+        what the owner said the meeting is for, if they said; it steers
+        the notes."""
+        return self._choose(meeting_id, "join", about)
 
     def skip_meeting_notes(self, meeting_id: str) -> str:
         """The owner's word: don't take notes in this one meeting."""

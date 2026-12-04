@@ -672,10 +672,11 @@ def _bot_join_decision(config: Any, meeting: dict[str, Any],
     nothing rather than printing a guess.
     """
     try:
-        from providers.meeting_bot import join_decision, load_join_choices
+        from providers.meeting_bot import join_decision, load_join_choices, load_meeting_scope
 
         # WP71: the owner's per-meeting word, as the driver reads it.
-        decision = join_decision(config, meeting, choices=load_join_choices(project_root))
+        decision = join_decision(config, meeting, choices=load_join_choices(project_root),
+                                 scope=load_meeting_scope(project_root))
     except Exception:
         return None
     return decision if isinstance(decision, dict) else None
