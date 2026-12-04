@@ -381,7 +381,8 @@ class FreeCallState:
         name = clean_tool(tool) or "that tool"
         return (
             f"Noted. Say: \"I'm not connected to {name} yet, so I can't do "
-            f"that. I've noted that you asked for it.\" Then, only if one "
+            f"that. I've noted that you asked for it, and we'll let you "
+            "know when it's ready.\" Then, only if one "
             "really fits, offer the nearest thing you can do with their "
             "Google mail or calendar (for example, send it as an email)."
         )

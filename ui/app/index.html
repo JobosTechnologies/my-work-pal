@@ -7138,7 +7138,9 @@ Sample Co</div>
       card.setAttribute('aria-label', title);
       card.appendChild(make('h3', 'mwp-heading', title));
       var body = n.kind === 'tool'
-        ? 'I’ve noted that you asked for it.'
+        // WP65: RoseDen reviews noted requests weekly; owners who asked
+        // are told first when a tool goes live (owner's decision).
+        ? 'I’ve noted that you asked for it. We’ll let you know when it’s ready.'
         : (n.support_told
           ? 'Our support team has been told and will reconnect it within one business day. Nothing to do on your side.'
           : 'Email support@jobos.us and we’ll reconnect it within one business day.');

@@ -4,7 +4,8 @@ Two kinds, both honest about what WorkPal can do today:
 
 * ``tool`` — the owner asked for a tool WorkPal is not connected to.
   The request is noted (audit trail) and the app shows "<Tool> isn't
-  connected yet / I've noted that you asked for it." No Connect button:
+  connected yet / I've noted that you asked for it. We'll let you know
+  when it's ready." No Connect button:
   nothing connects from the app yet, so none is offered.
 * ``reconnect`` — an approved item could not use Google. The card names
   who renews the access (support) and by when.
