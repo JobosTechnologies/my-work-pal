@@ -36,7 +36,7 @@ that scores WorkPal against this whole field is section 3 of
 | Nomadian | AI workforce platform: a team of named AI specialists (by Hancom) | Not published | Web app (virtual office), beta from Dec 15, 2026 |
 | Meta Muse | Meta's personal AI agent for consumers | Free tier, then $20 per month | Mobile app, web, WhatsApp |
 | Grok | xAI's general assistant, with an agent tier (Grok Bot) | Free tier, paid from $8 per month (reported) | Web, X, mobile apps, voice |
-| readywhen | AI assistant; onboarding starts with email connect | Not published | Web app |
+| readywhen | Commitment tracker for individuals; mines meetings, Slack and email | Not published | Web app, iPhone app |
 
 ## 1. Lindy AI
 
@@ -363,17 +363,27 @@ and Grok Bot summary from vendor documentation).
 ## 7. readywhen (app.readywhen.ai)
 
 **Evidence note.** Firsthand: Ibrahim screenshotted readywhen's email
-connect flow himself on December 3, 2026. Everything in this section
-comes from those three screenshots. Pricing, channels beyond the web
-connect flow, and the rest of the product were not examined; where
-this section has no evidence it says so rather than guessing. This is
-a sighting record, not a teardown.
+connect flow himself on December 3, 2026, then connected it to the
+JobOS Technologies workspace and screenshotted the app in use the
+same day. Everything in this section comes from those six
+screenshots. Pricing was not examined; where this section has no
+evidence it says so rather than guessing. This is a sighting record,
+not a teardown.
 
-**What it is.** An AI assistant whose onboarding starts with
-connecting email: "Every good assistant starts with your email.
-That's where readywhen learns." The first screen, headed "Give
-readywhen its first superpower", offers "Connect Gmail" (the primary
-button) or "Connect Outlook", with a "Skip for now" link.
+**What it is.** A commitment tracker for individuals. Its onboarding
+starts with connecting email: "Every good assistant starts with your
+email. That's where readywhen learns." The first screen, headed
+"Give readywhen its first superpower", offers "Connect Gmail" (the
+primary button) or "Connect Outlook", with a "Skip for now" link.
+Once connected, its own welcome text states the job: "Hi, I'm
+readywhen. I keep track of the things you said you'd do: I find the
+commitments buried in your meetings, Slack, and email, draft your
+follow-ups, set up routines that bring the work to you, and make
+sure nothing slips." It mines meetings, Slack and email for things
+the user promised, puts them on a Board, drafts follow-ups, and runs
+Routines. It is a chat-first web app, and an iPhone app exists and
+is on the App Store (a promo card with a QR code appears inside the
+web app).
 
 **The connect flow, as evidenced.** Before the Google screen,
 readywhen shows a pre-consent dialog, "Heads up before you connect
@@ -397,9 +407,48 @@ tool calls. What that route costs and carries is set out in the
 December 3, 2026 research note on Google OAuth and CASA routes, held
 outside this repo.
 
+**Inside the app, as evidenced.** The left sidebar holds Board,
+New chat and Chats, and under Resources: "2nd Brain", Assets, Skills
+and Routines. The composer reads "Delegate something to me. Type @
+to use a skill." On connect it began reading email immediately:
+"Email is the only source connected, so I'll read that first."
+
+**The first scan, and its honesty.** The first email pass reported
+mostly automated alerts, receipts and sign-up emails, and no
+commitments found. It named the closest miss and explained why it
+was not saved: "The closest was your July note to Bill with the PRD
+and market analysis. It was a hand-off with no promise attached, so
+I haven't saved it as a commitment." It also said its first full
+pass was still running and it could not yet say the board was
+clear, rather than declaring the board clear. Follow-up chips
+offered: "Show me what I've missed", "Connect Slack", "Connect
+Calendar".
+
+**The Connected apps page.** Headed "Connected apps — Connect your
+apps so readywhen can fill your board and get things done for you",
+with a "Private by design" badge and a help card: "Not sure where to
+start? Tell readywhen which apps you use and it will set them up
+with you in chat", with an "Ask readywhen" button. Every app in the
+list carries a Connect button, its own "Ask readywhen" button, and
+a one-line description written as an outcome, not a feature: Gmail
+(Connected — "Catches what you agree to over email"), Slack
+("Catches what you agree to in messages"), Google Calendar ("Knows
+your meetings and when things are due"), Notion ("Catches asks in
+your pages and comments"), Granola ("Catches what's agreed in your
+meeting notes"; a personal notes key, so only your meetings come
+in), Fathom ("Catches what's agreed on your calls"), Jira ("Brings
+in issues assigned to you"), Linear ("Brings in issues assigned to
+you"), ClickUp ("Brings in tasks assigned to you"), Monday.com
+(Beta — "Brings in items assigned to you"), Salesforce (Beta —
+"Brings in follow-ups on your deals"), Microsoft Teams (Beta —
+"Catches what you agree to in chats"), Outlook ("Catches what you
+agree to over email"), Google Drive ("Catches what's agreed in your
+calls and docs"). Apps that are not ready carry an honest Beta
+label rather than presenting as finished.
+
 **Pricing.** Not examined. Unknown.
 
-**Two comparisons that matter.** readywhen's "never sends or deletes
+**Comparisons that matter.** readywhen's "never sends or deletes
 without your approval" is the same owner-yes rule WorkPal is built
 on. readywhen states it as a promise in its onboarding; WorkPal
 enforces the same rule in the execution path (signed gateway,
@@ -411,18 +460,34 @@ Google app and is on the own-verification path (branding verification
 plus the AL1 CASA assessment for the restricted scopes), so the
 consent screen WorkPal's owners see carries My Work Pal's name.
 
+The centres are different. readywhen's centre is one person's
+commitments: what the user promised, tracked on a Board. Nothing in
+either sighting shows a phone-call layer, approval by voice, or
+money work such as invoice chasing. WorkPal's centre is the
+business owner: the morning call, the approval gate, and actions
+carried out across the business's own apps. readywhen's "Ask
+readywhen" setup, where the assistant sets an app up with you in
+chat, is the same direction as WorkPal's connect-in-the-moment rule
+(the WP64 connect card), arrived at independently. And readywhen's
+iPhone app is shipped; WorkPal's mobile app is last in the build
+order, by Ibrahim's decision.
+
 **What WorkPal must match.** Stating the final-say rule and the
 data-handling terms up front, inside the connect flow itself, before
 the owner grants access — not only in a privacy policy.
 
 **Where WorkPal can beat it.** The consent screen: WorkPal's owners
 continue to "My Work Pal", not to a partner's app, and no third
-party's servers carry the mail in between. Nothing in the sighting
-shows a voice or phone channel for readywhen; that absence is only
-an absence of evidence, not a finding.
+party's servers carry the mail in between. Nothing in either
+sighting shows a voice or phone channel for readywhen; that absence
+is only an absence of evidence, not a finding. Two of its habits
+are worth matching regardless: outcome-first one-liners on every
+connected app, and a scan that explains its near-misses instead of
+only reporting successes.
 
-Sources: Ibrahim's screenshots of the readywhen connect flow,
-December 3, 2026 (held outside this repo).
+Sources: Ibrahim's screenshots of the readywhen connect flow and of
+the app in use on the JobOS Technologies workspace, December 3, 2026
+(held outside this repo).
 
 ## Wider field, from Claude Code's review, 2026-12-03
 
