@@ -36,6 +36,7 @@ that scores WorkPal against this whole field is section 3 of
 | Nomadian | AI workforce platform: a team of named AI specialists (by Hancom) | Not published | Web app (virtual office), beta from Dec 15, 2026 |
 | Meta Muse | Meta's personal AI agent for consumers | Free tier, then $20 per month | Mobile app, web, WhatsApp |
 | Grok | xAI's general assistant, with an agent tier (Grok Bot) | Free tier, paid from $8 per month (reported) | Web, X, mobile apps, voice |
+| readywhen | AI assistant; onboarding starts with email connect | Not published | Web app |
 
 ## 1. Lindy AI
 
@@ -359,9 +360,73 @@ https://fruitpunch.ai/review/grok (current plan names and prices as
 checked November 2026); https://workinsiders.com/tools/grok/ (feature
 and Grok Bot summary from vendor documentation).
 
+## 7. readywhen (app.readywhen.ai)
+
+**Evidence note.** Firsthand: Ibrahim screenshotted readywhen's email
+connect flow himself on December 3, 2026. Everything in this section
+comes from those three screenshots. Pricing, channels beyond the web
+connect flow, and the rest of the product were not examined; where
+this section has no evidence it says so rather than guessing. This is
+a sighting record, not a teardown.
+
+**What it is.** An AI assistant whose onboarding starts with
+connecting email: "Every good assistant starts with your email.
+That's where readywhen learns." The first screen, headed "Give
+readywhen its first superpower", offers "Connect Gmail" (the primary
+button) or "Connect Outlook", with a "Skip for now" link.
+
+**The connect flow, as evidenced.** Before the Google screen,
+readywhen shows a pre-consent dialog, "Heads up before you connect
+Gmail", with three points. First, under a Composio badge: "readywhen
+connects through Composio, a trusted partner. Tick all the boxes so
+readywhen can do its job properly." Second: "You have the final say —
+readywhen never sends or deletes without your approval." Third: "Your
+data stays yours — ISO 27001 certified. Never used to train AI
+models." A "Learn how my data is handled" link sits under the points,
+with Cancel and Continue buttons. The trust line on the connect
+screen itself reads "ISO 27001 certified, encrypted and never used
+for training". Continuing lands on Google's account chooser, which
+reads "to continue to Composio" and links Composio's Privacy Policy
+and Terms of Service.
+
+**Auth route.** Composio's managed OAuth app. The Google consent
+screen carries Composio's name, not readywhen's, so the Google
+verification and the CASA assessment for the Gmail scopes sit with
+Composio, and the owner's mail is read and written through Composio's
+tool calls. What that route costs and carries is set out in the
+December 3, 2026 research note on Google OAuth and CASA routes, held
+outside this repo.
+
+**Pricing.** Not examined. Unknown.
+
+**Two comparisons that matter.** readywhen's "never sends or deletes
+without your approval" is the same owner-yes rule WorkPal is built
+on. readywhen states it as a promise in its onboarding; WorkPal
+enforces the same rule in the execution path (signed gateway,
+read-back, keypad PIN, audit trail). And readywhen names the third
+party in its own dialog before the Google screen appears. That
+disclosure is the honest way to run the managed-auth route. It is
+not the route WorkPal is taking: WorkPal connects through its own
+Google app and is on the own-verification path (branding verification
+plus the AL1 CASA assessment for the restricted scopes), so the
+consent screen WorkPal's owners see carries My Work Pal's name.
+
+**What WorkPal must match.** Stating the final-say rule and the
+data-handling terms up front, inside the connect flow itself, before
+the owner grants access — not only in a privacy policy.
+
+**Where WorkPal can beat it.** The consent screen: WorkPal's owners
+continue to "My Work Pal", not to a partner's app, and no third
+party's servers carry the mail in between. Nothing in the sighting
+shows a voice or phone channel for readywhen; that absence is only
+an absence of evidence, not a finding.
+
+Sources: Ibrahim's screenshots of the readywhen connect flow,
+December 3, 2026 (held outside this repo).
+
 ## Wider field, from Claude Code's review, 2026-12-03
 
-The six sections above are the rivals Ibrahim named. Claude Code's
+The seven sections above are the rivals Ibrahim named. Claude Code's
 review of the same field, written the same day, covers a wider set,
 mostly inbox and calendar assistants, platform built-ins and
 open-source tools. Its full text is preserved in
