@@ -1006,3 +1006,134 @@ def test_switched_off_a_host_kick_behaves_as_before(tmp_path):
     driver.tick(DRIVER_NOW)
     assert len(intakes) == 1 and bot.deleted == []
     assert meeting_notes.read_recent(tmp_path / "meetings") == []
+
+
+# -- the brief's daily offer -----------------------------------------------------------
+
+OFFER_NOW = datetime(2026, 12, 3, 14, 0, tzinfo=timezone.utc)  # 9 AM New York
+
+
+def _offer_config():
+    return {"user": {"email": "owner@acme.example"},
+            "connections": {"meeting_bot": {"provider": "recall"}}}
+
+
+def _offer_briefing(*events):
+    return {"sources": {"calendar": {"status": "ok", "items": list(events)}}}
+
+
+def _ev(eid, title, start, link="https://zoom.us/j/1"):
+    return {"id": eid, "title": title, "start": start, "end": start,
+            "location": link, "attendees": ["owner@acme.example", "dana@client.example"]}
+
+
+@pytest.fixture
+def recall_key(monkeypatch):
+    monkeypatch.setenv("RECALL_API_KEY", "k")
+
+
+def test_the_brief_offers_the_next_meeting_once(tmp_path, recall_key):
+    briefing = _offer_briefing(
+        _ev("past", "Earlier", "2026-12-03T13:00:00Z"),
+        _ev("late", "Board prep", "2026-12-03T21:00:00Z"),
+        _ev("next", "Acme sync", "2026-12-03T19:00:00Z"),
+        _ev("room", "Walk-in", "2026-12-03T16:00:00Z", link="Showroom"),
+        _ev("tmrw", "Tomorrow", "2026-12-04T15:00:00Z"),
+    )
+    offer = mf.notes_offer(_offer_config(), briefing, tmp_path, OFFER_NOW, NY)
+    assert offer == {"meeting_id": "next", "title": "Acme sync",
+                     "sentence": "Want me to take notes in your 2 PM meeting, Acme sync? Just say yes.",
+                     "card": "Want me to take notes in your 2 PM meeting, Acme sync?"}
+    # Rebuilt later the same day: the same meeting, not a second offer.
+    again = mf.notes_offer(_offer_config(), briefing, tmp_path, OFFER_NOW + timedelta(hours=1), NY)
+    assert again["meeting_id"] == "next"
+    # Once the owner answers, no more offers for it today.
+    set_join_choice(tmp_path, "next", "skip")
+    assert mf.notes_offer(_offer_config(), briefing, tmp_path, OFFER_NOW, NY) is None
+
+
+def test_no_offer_when_notes_already_cover_it_or_the_bot_is_not_connected(tmp_path, recall_key, monkeypatch):
+    briefing = _offer_briefing(_ev("next", "Acme sync", "2026-12-03T19:00:00Z"))
+    set_meeting_scope(tmp_path, "external")  # outside meeting: notes join anyway
+    assert mf.notes_offer(_offer_config(), briefing, tmp_path, OFFER_NOW, NY) is None
+    set_meeting_scope(tmp_path, "manual")
+    monkeypatch.delenv("RECALL_API_KEY")
+    assert mf.notes_offer(_offer_config(), briefing, tmp_path, OFFER_NOW, NY) is None
+
+
+def test_three_ignored_offers_pause_the_offer_for_a_week(tmp_path, recall_key):
+    config = _offer_config()
+    for day in (1, 2, 3):
+        now = datetime(2026, 12, day, 14, 0, tzinfo=timezone.utc)
+        briefing = _offer_briefing(_ev(f"m{day}", "Sync", f"2026-12-0{day}T19:00:00Z"))
+        assert mf.notes_offer(config, briefing, tmp_path, now, NY) is not None
+    day4 = _offer_briefing(_ev("m4", "Sync", "2026-12-04T19:00:00Z"))
+    assert mf.notes_offer(config, day4, tmp_path, datetime(2026, 12, 4, 14, tzinfo=timezone.utc), NY) is None
+    day10 = _offer_briefing(_ev("m10", "Sync", "2026-12-10T19:00:00Z"))
+    assert mf.notes_offer(config, day10, tmp_path,
+                          datetime(2026, 12, 10, 14, tzinfo=timezone.utc), NY) is not None
+
+
+def test_an_answered_offer_keeps_the_offers_coming(tmp_path, recall_key):
+    config = _offer_config()
+    for day in (1, 2, 3):
+        now = datetime(2026, 12, day, 14, 0, tzinfo=timezone.utc)
+        briefing = _offer_briefing(_ev(f"m{day}", "Sync", f"2026-12-0{day}T19:00:00Z"))
+        mf.notes_offer(config, briefing, tmp_path, now, NY)
+        if day == 2:
+            set_join_choice(tmp_path, "m2", "join")
+    day4 = _offer_briefing(_ev("m4", "Sync", "2026-12-04T19:00:00Z"))
+    assert mf.notes_offer(config, day4, tmp_path, datetime(2026, 12, 4, 14, tzinfo=timezone.utc), NY)
+
+
+def test_the_offer_rides_the_meetings_and_tells_only_the_model_the_id():
+    from test_owner_brief_wp57 import _build
+
+    offer = {"meeting_id": "ev1", "title": "Q1 quote review",
+             "sentence": "Want me to take notes in your 2 PM meeting, Q1 quote review? Just say yes.",
+             "card": "Want me to take notes in your 2 PM meeting, Q1 quote review?"}
+    brief = _build(notes_offer=offer)
+    # The scripted call cannot take a yes, so it never hears the offer.
+    assert not any(offer["card"] in s or "take notes" in s for s in brief["spoken"])
+    assert offer["card"] in brief["sentences"] and offer["sentence"] not in brief["sentences"]
+    assert not any("ev1" in s for s in brief["sentences"] + brief["spoken"])
+    brief["notes_offer"] = {"meeting_id": "ev1", "title": "Q1 quote review"}
+    text = ob.model_text(brief)
+    assert "take_meeting_notes with meeting id ev1" in text and "Not to be read out" in text
+    assert "meeting id" not in ob.text(brief)
+
+
+def test_the_app_card_gets_buttons_for_todays_offer_only():
+    from test_owner_brief_wp57 import NOW as BRIEF_NOW
+    from test_owner_brief_wp57 import _build
+
+    offer = {"meeting_id": "ev1", "title": "Q1 quote review",
+             "sentence": "Want me to take notes in your 2 PM meeting, Q1 quote review? Just say yes.",
+             "card": "Want me to take notes in your 2 PM meeting, Q1 quote review?"}
+    brief = _build(notes_offer=offer)
+    brief["notes_offer"] = {"meeting_id": "ev1", "title": "Q1 quote review"}
+    view = ob.app_view(brief, now=BRIEF_NOW)
+    assert view["notes_offer"] == {"meeting_id": "ev1", "title": "Q1 quote review"}
+    assert offer["card"] in view["sentences"]
+    tomorrow = ob.app_view(brief, now=BRIEF_NOW + timedelta(days=1))
+    assert tomorrow["notes_offer"] is None
+
+
+def test_the_buttons_go_once_the_owner_has_decided(tmp_path):
+    from mwp_voice import owner_brief
+
+    from test_owner_brief_wp57 import _build
+
+    offer = {"meeting_id": "ev1", "title": "Q1", "sentence": "s", "card": "c"}
+    brief = _build(notes_offer=offer)
+    brief["notes_offer"] = {"meeting_id": "ev1", "title": "Q1"}
+    brief["built_at"] = datetime.now(timezone.utc).isoformat()
+    owner_brief.write_today(tmp_path, brief)
+    service = _service(tmp_path)
+    service._env = {"MWP_MEETING_NOTES": "1"}
+
+    service._bridge.config = {}
+    view = service._owner_brief_view()
+    assert view and view["notes_offer"]["meeting_id"] == "ev1"
+    set_join_choice(tmp_path, "ev1", "skip")
+    assert service._owner_brief_view()["notes_offer"] is None

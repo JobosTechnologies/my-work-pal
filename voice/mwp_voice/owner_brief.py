@@ -401,6 +401,7 @@ def build(
     minor_lines: Sequence[str] = (),
     sent_side: Any = None,
     meeting_lines: Sequence[str] = (),
+    notes_offer: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The brief as ordered sentences: spoken (capped) and full (app).
 
@@ -450,6 +451,13 @@ def build(
     if len(meetings) > CAP_MEETINGS:
         more = len(meetings) - CAP_MEETINGS
         spoken.append(f"And {count_word(more)} more meeting{'s' if more > 1 else ''}.")
+    # WP71: at most one offer a day to take notes in a meeting ahead.
+    # Only the full brief carries it: the free-mode model (model_text)
+    # and the app card can act on a yes. The scripted call cannot, so
+    # it never hears the offer, and a yes there can't approve a queue
+    # item by mistake.
+    if notes_offer and (notes_offer.get("card") or notes_offer.get("sentence")):
+        full.append(str(notes_offer.get("card") or notes_offer["sentence"]))
     sections.append((spoken, full))
 
     # Replies.
@@ -746,7 +754,15 @@ def model_text(brief: Mapping[str, Any]) -> str:
     waiting-approval count and the one thing, which the scripted call
     covers separately but the model must say itself."""
     sentences = list(brief.get("sentences") or [])
-    return " ".join(sentences[1:] if sentences else [])
+    out = " ".join(sentences[1:] if sentences else [])
+    offer = brief.get("notes_offer")
+    if isinstance(offer, Mapping) and offer.get("meeting_id"):
+        # WP71: for the model only, never to be read out.
+        out += ("\n(Not to be read out: if the owner says yes to notes in "
+                f"'{offer.get('title') or 'that meeting'}', call take_meeting_notes "
+                f"with meeting id {offer['meeting_id']}. If they say no, call "
+                "skip_meeting_notes with that id.)")
+    return out
 
 
 # -- the workspace ------------------------------------------------------------------
@@ -855,8 +871,14 @@ def build_for_workspace(
         if meeting_notes_enabled() else [],
         [],
     )
-    return build(
+    notes_offer = _contained(
+        lambda: meeting_followup.notes_offer(config, briefing, root, now, tz)
+        if meeting_notes_enabled() and briefing else None,
+        None,
+    )
+    brief = build(
         meeting_lines=meeting_lines,
+        notes_offer=notes_offer,
         briefing=briefing,
         details=details,
         now=now,
@@ -868,6 +890,10 @@ def build_for_workspace(
         minor_lines=minor,
         sent_side=sent_side,
     )
+    if notes_offer:
+        brief["notes_offer"] = {"meeting_id": notes_offer["meeting_id"],
+                                "title": notes_offer["title"]}
+    return brief
 
 
 def write_today(root: str | Path, brief: Mapping[str, Any]) -> None:
@@ -958,6 +984,7 @@ def app_view(
     body = [b for b in body if b != lead and b != waiting]
     if not body and not lead:
         return None
+    offer = record.get("notes_offer")
     return {
         "is_today": is_today,
         "label": label,
@@ -966,4 +993,9 @@ def app_view(
         "sentences": body,
         "next_brief": next_brief,
         "timezone": str(tz.key),
+        # WP71: today's notes offer gets buttons on the card.
+        "notes_offer": (
+            {"meeting_id": str(offer.get("meeting_id")), "title": str(offer.get("title") or "")}
+            if is_today and isinstance(offer, Mapping) and offer.get("meeting_id") else None
+        ),
     }
