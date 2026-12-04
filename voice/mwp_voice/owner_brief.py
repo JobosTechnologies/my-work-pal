@@ -539,6 +539,13 @@ def build(
 
     # Leads that have gone quiet.
     stale = list((details.get("pipeline") or {}).get("stale") or [])
+    # WP79a-2: when HubSpot named its quiet deals, a local quiet lead
+    # whose client is in one of them isn't said again.
+    hs_quiet = getattr(app_lines, "quiet_deals", None)
+    if hs_quiet:
+        stale = [d for d in stale if not any(
+            str(d.get("client_name") or "").lower() in name
+            for name in hs_quiet if str(d.get("client_name") or "").strip())]
     lead_lines = [
         f"{d.get('client_name')} hasn't heard from you in {_days(d.get('stale_days'))}."
         for d in stale

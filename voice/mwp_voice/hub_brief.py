@@ -281,13 +281,32 @@ def app_lines(root: str | Path, *, now: datetime, tz: Any,
                     covered=covered[0] if covered else None)
 
 
+def hubspot_lines(config: Any, root: str | Path, *, now: datetime, tz: Any,
+                  env: Mapping[str, str] | None = None) -> tuple[list[str], list[str]]:
+    """WP79a-2: HubSpot deals gone quiet, built in code, no model, with
+    the business's own "quiet" threshold (stale_threshold_days)."""
+    from .app_reads import _reads
+
+    cr = _reads()
+    quiet: list = []
+    got = cr.hubspot_brief_line(Path(root), today=now.astimezone(tz).date(), env=env,
+                                quiet_after=cr.quiet_after(config), covered=quiet)
+    if got is None:
+        return [], []
+    spoken, shown = got
+    return AppLines(([spoken] if spoken else []), [shown],
+                    quiet_deals=quiet[0] if quiet else None)
+
+
 class AppLines(tuple):
     """(spoken, full), plus what QuickBooks answered for (``covered``),
     so the brief's own money section never says the same debt twice."""
 
-    def __new__(cls, spoken: list[str], full: list[str], covered: Any = None):
+    def __new__(cls, spoken: list[str], full: list[str], covered: Any = None,
+                quiet_deals: Any = None):
         self = super().__new__(cls, (spoken, full))
         self.covered = covered
+        self.quiet_deals = quiet_deals   # WP79a-2: HubSpot's quiet deal names, lower case
         return self
 
 
@@ -313,6 +332,9 @@ def start(config: Any, root: str | Path, *, now: datetime, tz: Any,
     threads = [
         threading.Thread(target=run, name="hub-brief-apps", daemon=True,
                          args=("apps", lambda: app_lines(root, now=now, tz=tz, env=env))),
+        threading.Thread(target=run, name="hub-brief-hubspot", daemon=True,
+                         args=("hubspot", lambda: hubspot_lines(config, root, now=now, tz=tz,
+                                                                 env=env))),
         threading.Thread(target=run, name="hub-brief-start", daemon=True,
                          args=("hub", lambda: lines(config, root, now=now, tz=tz, env=env))),
     ]
@@ -330,12 +352,13 @@ def start(config: Any, root: str | Path, *, now: datetime, tz: Any,
             thread.join(max(0.0, deadline - time.monotonic()))
         spoken: list[str] = []
         full: list[str] = []
-        for name in ("apps", "hub"):
+        for name in ("apps", "hubspot", "hub"):
             said, shown = boxes.get(name) or ([], [])
             spoken += said
             full += shown
         # Over the cap, a line stays in the app but leaves the call.
         return AppLines(spoken[:MAX_BRIEF], full,
-                        covered=getattr(boxes.get("apps"), "covered", None))
+                        covered=getattr(boxes.get("apps"), "covered", None),
+                        quiet_deals=getattr(boxes.get("hubspot"), "quiet_deals", None))
 
     return result

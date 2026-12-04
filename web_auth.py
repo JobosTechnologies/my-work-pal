@@ -2189,11 +2189,12 @@ class AuthService:
     # is checked against the short list below before anything is sent.
 
     APPS_CALLBACK = "/connect/app/callback"
-    CONNECTABLE_APPS = ("quickbooks",)
+    CONNECTABLE_APPS = ("quickbooks", "hubspot", "outlook")
 
     def apps_status_for(self, owner_id: str) -> tuple[int, dict]:
         """(status, payload) for GET /api/apps/connections."""
-        empty = {"apps": {k: {"available": False, "connected": False, "paused": False}
+        empty = {"apps": {k: {"available": False, "connected": False, "paused": False,
+                              "own_app": False}
                           for k in self.CONNECTABLE_APPS}}
         if not self.config.composio_apps:
             # Off here: no worker round-trip on every app load. A
@@ -2219,6 +2220,7 @@ class AuthService:
                 "available": bool(self.config.composio_apps and one.get("available")),
                 "connected": bool(one.get("connected")),
                 "paused": bool(one.get("paused")),
+                "own_app": bool(one.get("own_app")),
             }
         return 200, {"apps": out}
 

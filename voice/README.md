@@ -1632,10 +1632,23 @@ worker it also needs `COMPOSIO_API_KEY` and
 `MWP_COMPOSIO_AUTH_QUICKBOOKS`. Off, nothing reaches Composio, and a
 connected app can still be disconnected.
 
+**WP79a-2: HubSpot and Outlook.**
+
+- They connect on the same road.
+- HubSpot reads open deals (the ones nobody has contacted for more than
+  the business's `stale_threshold_days`, 14 by default, are flagged) and finds a contact. Outlook finds an email (subject, sender
+  and date; never the body) and reads today's calendar.
+- The brief adds HubSpot's quiet deals.
+- The notice says "It will show WorkPal's name" only when
+  `MWP_COMPOSIO_OWN_APP_<APP>=1`. The operator sets it after checking
+  that the auth config is built on our own app; otherwise the notice
+  says the screen will say "Composio".
+- A reply in a shape WorkPal doesn't read fails, and the log shows only
+  its key names.
+
 **Gaps, each with a package and a date** (`docs/PARITY-PLAN-2026-12.md`,
 Phase C):
 
-- HubSpot and Outlook: WP79a-2, the week of 2026-12-14.
 - Writes: WP79b, the week of 2026-12-14.
 - Owner-added brief questions: WP79c, the week of 2026-12-14.
 

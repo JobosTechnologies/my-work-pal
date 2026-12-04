@@ -175,7 +175,7 @@ def test_only_listed_apps_connect_and_only_with_everything_set(fake, tmp_path, m
     with pytest.raises(cb.ComposioError):
         ca.start_connection(tmp_path, "quickbooks", BIZ, "http://x.example/cb")
     assert ca.status(tmp_path)["apps"]["quickbooks"] == {
-        "available": True, "connected": False, "paused": False}
+        "available": True, "connected": False, "paused": False, "own_app": False}
     monkeypatch.delenv("MWP_COMPOSIO_AUTH_QUICKBOOKS")
     assert ca.status(tmp_path)["apps"]["quickbooks"]["available"] is False
     with pytest.raises(cb.ComposioError, match="MWP_COMPOSIO_AUTH_QUICKBOOKS"):
@@ -546,8 +546,8 @@ def test_web_status_is_available_only_when_both_halves_say_so(web):
         cookie = server.login()
         status, _, body = server.request("GET", "/api/apps/connections?business_id=x", cookie=cookie)
         assert status == 200
-        assert json.loads(body) == {"apps": {"quickbooks": {
-            "available": expected, "connected": False, "paused": False}}}
+        assert json.loads(body)["apps"]["quickbooks"] == {
+            "available": expected, "connected": False, "paused": False, "own_app": False}
     on = web["on"]
     assert on.worker.steps("status") == [{"business_id": on.business()["business_id"]}]
     # Off: no worker round-trip on every app load.
@@ -555,8 +555,8 @@ def test_web_status_is_available_only_when_both_halves_say_so(web):
     on.worker.answers["status"] = (200, {"apps": {"quickbooks": {
         "available": False, "connected": True, "paused": True, "connected_account_id": "ca_x"}}})
     body = on.request("GET", "/api/apps/connections", cookie=on.login())[2]
-    assert json.loads(body) == {"apps": {"quickbooks": {
-        "available": False, "connected": True, "paused": True}}}
+    assert json.loads(body)["apps"]["quickbooks"] == {
+        "available": False, "connected": True, "paused": True, "own_app": False}
 
 
 def test_web_start_exists_only_when_on_and_only_for_listed_apps(web):

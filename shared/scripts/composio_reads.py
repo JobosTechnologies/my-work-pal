@@ -59,9 +59,13 @@ class AppRead:
     about: str                 # what the owner hears it called
     tool: str                  # Composio tool slug
     version: str
-    arguments: Callable[[str], dict[str, Any]]
-    answer: Callable[[Any, str, date], str]
-    takes_query: bool = False
+    arguments: Callable[[str, date, str], dict[str, Any]]   # (query, today, tz name)
+    answer: Callable[..., str]   # (data, query, today, quiet_after, tz)
+    query_hint: str = ""       # what the query is, when the read takes one
+
+    @property
+    def takes_query(self) -> bool:
+        return bool(self.query_hint)
 
 
 # -- cleaning ------------------------------------------------------------------------------
@@ -170,6 +174,7 @@ def _invoices(data: Any) -> list[Invoice]:
     if rows is None:
         if _no_rows(data):
             return []
+        _log_shape("quickbooks", data)
         raise ReadFailed("unknown_shape")
     out = []
     for row in rows[:MAX_ROWS]:
@@ -218,7 +223,8 @@ def overdue(invoices: list[Invoice], today: date) -> list[Invoice]:
     return sorted(late, key=lambda i: (i.due, -i.balance))
 
 
-def _owed_answer(data: Any, query: str, today: date) -> str:
+def _owed_answer(data: Any, query: str, today: date, quiet_after: int = 14,
+                 tz: str = "UTC") -> str:
     invoices = _invoices(data)
     if not invoices:
         return "Nobody owes you money. QuickBooks shows no unpaid invoices."
@@ -234,7 +240,8 @@ def _owed_answer(data: Any, query: str, today: date) -> str:
     return "\n".join(lines)
 
 
-def _overdue_answer(data: Any, query: str, today: date) -> str:
+def _overdue_answer(data: Any, query: str, today: date, quiet_after: int = 14,
+                    tz: str = "UTC") -> str:
     late = overdue(_invoices(data), today)
     if not late:
         return "Nothing is overdue in QuickBooks."
@@ -245,14 +252,15 @@ def _overdue_answer(data: Any, query: str, today: date) -> str:
     return "\n".join(lines)
 
 
-def _customer_args(query: str) -> dict[str, Any]:
+def _customer_args(query: str, today: date, tz: str) -> dict[str, Any]:
     name = clean_name(query)
     if not name:
         raise ReadFailed("no_name")
     return {"query": f"SELECT * FROM Customer WHERE DisplayName LIKE '%{name}%' MAXRESULTS 10"}
 
 
-def _customer_answer(data: Any, query: str, today: date) -> str:
+def _customer_answer(data: Any, query: str, today: date, quiet_after: int = 14,
+                     tz: str = "UTC") -> str:
     rows = _find_rows(data, ("DisplayName",))
     if rows is None:
         if _no_rows(data):
@@ -276,21 +284,410 @@ def _customer_answer(data: Any, query: str, today: date) -> str:
     return "\n".join(lines)
 
 
+# -- HubSpot (WP79a-2) ----------------------------------------------------------------------
+# HubSpot's own CRM search shape: results[] of {id, properties{...}}. Composio
+# documents only {data, successful, error}, so anything else is a failure.
+
+HUBSPOT_VERSION = "20261116_01"
+QUIET_AFTER = 14     # the business's stale_threshold_days, as the local pipeline uses it
+# "Quiet" means no contact: HubSpot's last-contacted date, then its last
+# activity, and only then the last edit (workflows touch that one).
+_CONTACT_PROPS = ("notes_last_contacted", "notes_last_updated", "hs_lastmodifieddate")
+_DEAL_PROPS = ["dealname", "amount", "dealstage", "closedate", *_CONTACT_PROPS,
+               "deal_currency_code"]
+_STAGES = {
+    "appointmentscheduled": "appointment scheduled", "qualifiedtobuy": "qualified to buy",
+    "presentationscheduled": "presentation scheduled",
+    "decisionmakerboughtin": "decision maker bought in", "contractsent": "contract sent",
+}
+
+
+@dataclass(frozen=True)
+class Deal:
+    name: str
+    amount: Decimal | None
+    currency: str
+    stage: str
+    quiet_days: int | None
+
+
+def _hubspot_rows(data: Any, must: str) -> list[Mapping[str, Any]]:
+    rows = _find_rows(data, ("properties",))
+    if rows is None:
+        if _no_rows(data) or _empty_results(data):
+            return []
+        _log_shape("hubspot", data)
+        raise ReadFailed("unknown_shape")
+    props = [r.get("properties") for r in rows]
+    if not all(isinstance(p, Mapping) and must in p for p in props):
+        raise ReadFailed("partial_rows")
+    return props
+
+
+def _empty_results(data: Any) -> bool:
+    """HubSpot's own empty answer: results [] (with total / paging)."""
+    for _ in range(3):
+        if not isinstance(data, Mapping):
+            return False
+        if "results" in data and data["results"] == [] and set(data) <= {"results", "total", "paging"}:
+            return True
+        if len(data) == 1 and next(iter(data)) in ("response_data", "data"):
+            data = next(iter(data.values()))
+            continue
+        return False
+    return False
+
+
+def _total_count(data: Any) -> int | None:
+    """HubSpot's own count of matches, when the reply carries it."""
+    for _ in range(3):
+        if not isinstance(data, Mapping):
+            return None
+        if isinstance(data.get("total"), int) and "results" in data:
+            return data["total"]
+        if len(data) == 1 and next(iter(data)) in ("response_data", "data"):
+            data = next(iter(data.values()))
+            continue
+        return None
+    return None
+
+
+def _hs_day(value: Any) -> date | None:
+    text = str(value or "")[:10]
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise ReadFailed("bad_date") from None
+
+
+def _deals(data: Any, today: date) -> list[Deal]:
+    out = []
+    for p in _hubspot_rows(data, "dealname"):
+        raw = p.get("amount")
+        amount = _money(raw) if raw not in (None, "") else None
+        touched = next((d for d in (_hs_day(p.get(k)) for k in _CONTACT_PROPS) if d), None)
+        stage = str(p.get("dealstage") or "")
+        out.append(Deal(_plain(p.get("dealname")) or "a deal", amount,
+                        str(p.get("deal_currency_code") or "").upper()[:3],
+                        _STAGES.get(stage, ""),
+                        (today - touched).days if touched else None))
+    return out
+
+
+def span(days: int) -> str:
+    """Days as an owner says them: "9 days", "3 weeks"."""
+    if days >= 14 and days % 7 == 0:
+        return f"{days // 7} weeks"
+    if days >= 21:
+        return f"{round(days / 7)} weeks"
+    return f"{days} day{'s' if days != 1 else ''}"
+
+
+def _quiet(d: "Deal", quiet_after: int) -> bool:
+    """The local pipeline's rule: quiet when strictly more than the threshold."""
+    return d.quiet_days is not None and d.quiet_days > quiet_after
+
+
+def _deal_item(d: Deal, quiet_after: int = QUIET_AFTER) -> str:
+    bits = [d.name]
+    if d.amount is not None:
+        bits.append(say_money(d.amount, d.currency))
+    if d.stage:
+        bits.append(d.stage)
+    if _quiet(d, quiet_after):
+        bits.append(f"quiet for {span(d.quiet_days)}")
+    return ", ".join(bits)
+
+
+def _deal_total(deals: list[Deal]) -> str:
+    priced = [d for d in deals if d.amount is not None]
+    if not priced:
+        return ""
+    sums: dict[str, Decimal] = {}
+    for d in priced:
+        sums[d.currency] = sums.get(d.currency, Decimal(0)) + d.amount
+    text = " and ".join(say_money(v, k) for k, v in sorted(sums.items()))
+    if len(deals) >= MAX_ROWS:
+        text = "at least " + text
+    return text
+
+
+def _open_deals_args(query: str, today: date, tz: str) -> dict[str, Any]:
+    return {
+        "filterGroups": [{"filters": [
+            {"propertyName": "hs_is_closed", "operator": "EQ", "value": "false"}]}],
+        "properties": list(_DEAL_PROPS),
+        "sorts": [{"propertyName": "notes_last_contacted", "direction": "ASCENDING"}],
+        "limit": MAX_ROWS,
+    }
+
+
+def _open_deals_answer(data: Any, query: str, today: date, quiet_after: int = 14,
+                       tz: str = "UTC") -> str:
+    deals = _deals(data, today)
+    if not deals:
+        return "There are no open deals in HubSpot."
+    n = len(deals)
+    total_count = _total_count(data)
+    if total_count is not None and total_count > n:
+        lead = f"{total_count} open deal{'s' if total_count != 1 else ''} (the first {n} read)"
+    else:
+        lead = f"{'at least ' if n >= MAX_ROWS else ''}{n} open deal{'s' if n != 1 else ''}"
+    total = _deal_total(deals)
+    unpriced = sum(1 for d in deals if d.amount is None)
+    note = f" ({unpriced} with no amount)" if total and unpriced else ""
+    lines = [lead + (f", {total} in all{note}." if total else ".")]
+    quiet = [d for d in deals if _quiet(d, quiet_after)]
+    if quiet:
+        lines.append(f"{len(quiet)} of them {'have' if len(quiet) != 1 else 'has'} gone "
+                     f"quiet for more than {span(quiet_after)}.")
+    shown = sorted(deals, key=lambda d: -(d.quiet_days or 0))[:MAX_SPOKEN_ITEMS]
+    lines += ["- " + _deal_item(d, quiet_after) for d in shown]
+    if n > len(shown):
+        lines.append(f"(and {n - len(shown)} more)")
+    return "\n".join(lines)
+
+
+_SAFE_WORDS = re.compile(r"[^\w &.@'-]|_", re.UNICODE)
+
+
+def clean_words(text: str) -> str:
+    """The owner's words for a search: letters, digits, spaces and
+    & . @ - only; quotes, colons and brackets (search operators) go."""
+    out = _SAFE_WORDS.sub(" ", str(text or "")).replace("'", " ")
+    return " ".join(out.split())[:80]
+
+
+def _contact_args(query: str, today: date, tz: str) -> dict[str, Any]:
+    words = clean_words(query)
+    if not words:
+        raise ReadFailed("no_name")
+    return {"query": words, "properties": ["firstname", "lastname", "email", "company"],
+            "limit": MAX_SPOKEN_ITEMS}
+
+
+def _contact_answer(data: Any, query: str, today: date, quiet_after: int = 14,
+                    tz: str = "UTC") -> str:
+    rows = _hubspot_rows(data, "email") if data else []
+    if not rows:
+        return f"No contact in HubSpot matches “{clean_words(query)}”."
+    lines = []
+    for p in rows[:MAX_SPOKEN_ITEMS]:
+        name = " ".join(x for x in (_plain(p.get("firstname")), _plain(p.get("lastname"))) if x)
+        bits = [name or _plain(p.get("email")) or "a contact"]
+        if p.get("company"):
+            bits.append(_plain(p["company"]))
+        if p.get("email") and name:
+            bits.append(_plain(p["email"]))
+        lines.append("- " + ", ".join(bits))
+    return "\n".join(lines)
+
+
+# -- Outlook (WP79a-2) ----------------------------------------------------------------------
+# Microsoft Graph's own shapes: search hits (value[].hitsContainers[].hits[]
+# .resource) and calendar events (value[] of {subject, start, end, isAllDay}).
+
+OUTLOOK_VERSION = "20261204_00"
+
+
+def _mail_args(query: str, today: date, tz: str) -> dict[str, Any]:
+    words = clean_words(query)
+    if not words:
+        raise ReadFailed("no_name")
+    return {"query": words, "size": 10}
+
+
+def _mail_rows(data: Any) -> list[Mapping[str, Any]]:
+    hits = _find_rows(data, ("resource",))
+    if hits is not None:
+        rows = [h.get("resource") for h in hits]
+    else:
+        rows = _find_rows(data, ("subject", "receivedDateTime"))
+    if rows is None:
+        if _no_rows(data) or _empty_hits(data):
+            return []
+        _log_shape("outlook", data)
+        raise ReadFailed("unknown_shape")
+    if not all(isinstance(r, Mapping) and "subject" in r for r in rows):
+        raise ReadFailed("partial_rows")
+    return rows
+
+
+def _empty_hits(data: Any) -> bool:
+    """Graph's own empty search: hitsContainers with no hits, or value []."""
+    for _ in range(3):
+        if not isinstance(data, Mapping):
+            return False
+        value = data.get("value")
+        if set(data) <= {"value", "@odata.context"} and isinstance(value, list):
+            if value == []:
+                return True
+            containers = [c for v in value if isinstance(v, Mapping)
+                          for c in (v.get("hitsContainers") or [])]
+            return bool(containers) and all(
+                isinstance(c, Mapping) and not c.get("hits") and c.get("total", 0) == 0
+                for c in containers)
+        if len(data) == 1 and next(iter(data)) in ("response_data", "data"):
+            data = next(iter(data.values()))
+            continue
+        return False
+    return False
+
+
+def _sender(r: Mapping[str, Any]) -> str:
+    who = r.get("from") or r.get("sender") or {}
+    addr = who.get("emailAddress") if isinstance(who, Mapping) else None
+    if isinstance(addr, Mapping):
+        return _plain(addr.get("name") or addr.get("address"))
+    return ""
+
+
+def _mail_answer(data: Any, query: str, today: date, quiet_after: int = 14,
+                 tz: str = "UTC") -> str:
+    rows = _mail_rows(data)
+    if not rows:
+        return f"No Outlook email matches “{clean_words(query)}”."
+    lines = []
+    for r in rows[:MAX_SPOKEN_ITEMS]:
+        bits = [_plain(r.get("subject")) or "(no subject)"]
+        who = _sender(r)
+        if who:
+            bits.append(f"from {who}")
+        received = str(r.get("receivedDateTime") or "")
+        if received:
+            from datetime import datetime as _dt
+            from zoneinfo import ZoneInfo
+
+            try:
+                when = _dt.fromisoformat(received.replace("Z", "+00:00"))
+            except ValueError:
+                raise ReadFailed("bad_date") from None
+            if when.tzinfo is not None:
+                when = when.astimezone(ZoneInfo(tz))
+            bits.append(_day(when.date()))
+        lines.append("- " + ", ".join(bits))
+    return "\n".join(lines)
+
+
+def _today_args(query: str, today: date, tz: str) -> dict[str, Any]:
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    zone = ZoneInfo(tz)
+    start = datetime(today.year, today.month, today.day, tzinfo=zone)
+    end = start + timedelta(days=1)
+    return {"start_datetime": start.isoformat(), "end_datetime": end.isoformat(),
+            "timezone": tz, "top": 25, "orderby": "start/dateTime asc"}
+
+
+def _clock(value: Any, tz: str = "UTC") -> str:
+    """Graph's dateTime as said aloud in the owner's zone: "2 pm", "9:30 am".
+
+    Accepted as-is only when Graph says it is already in the owner's
+    zone; converted when it says UTC; anything else is a failure, so a
+    UTC time is never read out as local."""
+    from datetime import datetime as _dt
+    from zoneinfo import ZoneInfo
+
+    if not isinstance(value, Mapping):
+        raise ReadFailed("bad_date")
+    text = str(value.get("dateTime") or "")
+    zone = str(value.get("timeZone") or "")
+    try:
+        when = _dt.fromisoformat(text[:19])
+    except ValueError:
+        raise ReadFailed("bad_date") from None
+    if zone in ("UTC", "Etc/UTC", "Coordinated Universal Time"):
+        when = when.replace(tzinfo=ZoneInfo("UTC")).astimezone(ZoneInfo(tz))
+    elif zone != tz:
+        raise ReadFailed("bad_timezone")
+    hour, minute = when.hour, when.minute
+    half = "am" if hour < 12 else "pm"
+    hour = hour % 12 or 12
+    return f"{hour}:{minute:02d} {half}" if minute else f"{hour} {half}"
+
+
+def _today_answer(data: Any, query: str, today: date, quiet_after: int = 14,
+                  tz: str = "UTC") -> str:
+    rows = _find_rows(data, ("subject", "start"))
+    if rows is None:
+        if _no_rows(data) or _empty_hits(data):
+            return "Nothing is on the Outlook calendar today."
+        _log_shape("outlook", data)
+        raise ReadFailed("unknown_shape")
+    if not rows:
+        return "Nothing is on the Outlook calendar today."
+    n = len(rows)
+    more = _has_next(data)   # a further page: never a count said as complete
+    lines = [f"{'At least ' if more else ''}{n} event{'s' if n != 1 else ''} on the Outlook "
+             "calendar today."]
+    for r in rows[:MAX_SPOKEN_ITEMS * 2]:
+        when = ("all day" if r.get("isAllDay")
+                else f"{_clock(r.get('start'), tz)} to {_clock(r.get('end'), tz)}")
+        lines.append(f"- {when}, {_plain(r.get('subject')) or '(no title)'}")
+    if n > MAX_SPOKEN_ITEMS * 2:
+        lines.append(f"(and {n - MAX_SPOKEN_ITEMS * 2} more)")
+    return "\n".join(lines)
+
+
+def _has_next(data: Any, depth: int = 0) -> bool:
+    """Does the reply say there is a further page (Graph's nextLink, or a
+    next page token)?"""
+    if depth > 4:
+        return False
+    if isinstance(data, Mapping):
+        if data.get("@odata.nextLink") or data.get("next_page_token") or data.get("nextLink"):
+            return True
+        return any(_has_next(v, depth + 1) for v in data.values() if isinstance(v, (Mapping, list)))
+    if isinstance(data, list):
+        return any(_has_next(v, depth + 1) for v in data[:3])
+    return False
+
+
+def _log_shape(app: str, data: Any) -> None:
+    """For the operator: the reply's key structure only, never values."""
+    def skeleton(x: Any, depth: int = 0) -> Any:
+        if depth > 3:
+            return "…"
+        if isinstance(x, Mapping):
+            return {str(k)[:40]: skeleton(v, depth + 1) for k, v in list(x.items())[:12]}
+        if isinstance(x, list):
+            return [skeleton(x[0], depth + 1)] if x else []
+        return type(x).__name__
+    logger.warning("app reads: %s answered in a shape WorkPal doesn't read: %s", app, skeleton(data))
+
+
 READS: dict[str, AppRead] = {r.id: r for r in (
     AppRead(
         "quickbooks.owed", "quickbooks", "who owes you money (QuickBooks)",
         "QUICKBOOKS_QUERY_INVOICES", QUICKBOOKS_VERSION,
-        lambda q: {"query": f"SELECT * FROM Invoice WHERE Balance > '0' MAXRESULTS {MAX_ROWS}"},
+        lambda q, today, tz: {"query": f"SELECT * FROM Invoice WHERE Balance > '0' MAXRESULTS {MAX_ROWS}"},
         _owed_answer),
     AppRead(
         "quickbooks.overdue", "quickbooks", "overdue invoices (QuickBooks)",
         "QUICKBOOKS_QUERY_INVOICES", QUICKBOOKS_VERSION,
-        lambda q: {"status": "Overdue", "max_results": MAX_ROWS},
+        lambda q, today, tz: {"status": "Overdue", "max_results": MAX_ROWS},
         _overdue_answer),
     AppRead(
         "quickbooks.customer", "quickbooks", "a customer, by name (QuickBooks)",
         "QUICKBOOKS_QUERY_CUSTOMERS", QUICKBOOKS_VERSION,
-        _customer_args, _customer_answer, takes_query=True),
+        _customer_args, _customer_answer, query_hint="the customer's name"),
+    AppRead(
+        "hubspot.deals", "hubspot", "open deals and which have gone quiet (HubSpot)",
+        "HUBSPOT_SEARCH_DEALS", HUBSPOT_VERSION, _open_deals_args, _open_deals_answer),
+    AppRead(
+        "hubspot.contact", "hubspot", "a contact, by name or email (HubSpot)",
+        "HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA", HUBSPOT_VERSION, _contact_args, _contact_answer,
+        query_hint="a name, company or email"),
+    AppRead(
+        "outlook.mail", "outlook", "find an email (Outlook)",
+        "OUTLOOK_SEARCH_MESSAGES", OUTLOOK_VERSION, _mail_args, _mail_answer,
+        query_hint="a name, a subject or words from the email"),
+    AppRead(
+        "outlook.today", "outlook", "today's calendar (Outlook)",
+        "OUTLOOK_GET_CALENDAR_VIEW", OUTLOOK_VERSION, _today_args, _today_answer),
 )}
 
 
@@ -312,7 +709,8 @@ def connected_reads(root: Path | None, env: Mapping[str, str] | None = None) -> 
     return out
 
 
-def run(root: Path, read_id: str, query: str = "", *, today: date,
+def run(root: Path, read_id: str, query: str = "", *, today: date, tz: str = "UTC",
+        quiet_after: int = QUIET_AFTER,
         env: Mapping[str, str] | None = None, http: Any = None) -> tuple[AppRead, str]:
     """(the read, its answer in plain lines). Raises ReadFailed."""
     env = os.environ if env is None else env
@@ -321,18 +719,19 @@ def run(root: Path, read_id: str, query: str = "", *, today: date,
         raise ReadFailed("not_listed")
     if not on(env):
         raise ReadFailed("off")
-    return read, read.answer(_execute(Path(root), read, query, env=env, http=http), query, today)
+    data = _execute(Path(root), read, query, env=env, http=http, today=today, tz=tz)
+    return read, read.answer(data, query, today, quiet_after, tz)
 
 
-def _execute(root: Path, read: AppRead, query: str, *, env: Mapping[str, str],
-             http: Any = None) -> Any:
+def _execute(root: Path, read: AppRead, query: str, *, env: Mapping[str, str] | None,
+             http: Any = None, today: date | None = None, tz: str = "UTC") -> Any:
     """Run one listed read's tool for this business; its data."""
     if not on(env):
         raise ReadFailed("off")
     record = composio_apps.read_record(root, composio_apps.APPS[read.app])
     if record is None:
         raise ReadFailed("not_connected")
-    arguments = read.arguments(query)
+    arguments = read.arguments(query, today or date.today(), tz)
     try:
         client = ComposioClient.from_env(env, http=http)
         return client.execute_tool(read.tool, str(record["connected_account_id"]),
@@ -382,3 +781,41 @@ def brief_line(root: Path | None, *, today: date, env: Mapping[str, str] | None 
                 f"{_totals(late, whole)} in all. The oldest is {_item(late[0], today, whole)}.")
 
     return line(True), line(False)
+
+
+def hubspot_brief_line(root: Path | None, *, today: date, env: Mapping[str, str] | None = None,
+                       http: Any = None, quiet_after: int = QUIET_AFTER,
+                       covered: list | None = None) -> tuple[str | None, str] | None:
+    """(spoken line or None, app line) for HubSpot deals gone quiet, or
+    None when HubSpot isn't connected. Built in code, no model."""
+    if "hubspot.deals" not in {r.id for r in connected_reads(root, env)}:
+        return None
+    try:
+        data = _execute(Path(root), READS["hubspot.deals"], "", env=env, http=http, today=today)
+        deals = _deals(data, today)
+    except ReadFailed as exc:
+        logger.warning("app brief: hubspot.deals failed (%s)", exc.kind)
+        return None, "I couldn't get a clear answer from HubSpot today."
+    quiet = sorted((d for d in deals if _quiet(d, quiet_after)), key=lambda d: -d.quiet_days)
+    if covered is not None:
+        covered.append(frozenset(d.name.lower() for d in quiet))
+    if not quiet:
+        return None, "From HubSpot: no open deal has gone quiet."
+    n = len(quiet)
+    line = (f"From HubSpot: {n} open deal{'s have' if n != 1 else ' has'} gone quiet for "
+            f"more than {span(quiet_after)}. The quietest is {_deal_item(quiet[0], quiet_after)}.")
+    return line, line
+
+
+def quiet_after(config: Any) -> int:
+    """The business's stale_threshold_days (the local pipeline's rule)."""
+    raw = None
+    if isinstance(config, Mapping):
+        raw = config.get("stale_threshold_days")
+        if raw is None and isinstance(config.get("pipeline"), Mapping):
+            raw = config["pipeline"].get("stale_threshold_days")
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return QUIET_AFTER
+    return value if value > 0 else QUIET_AFTER
