@@ -956,6 +956,14 @@ def _google_email_connected(
         return False
     if not isinstance(record, Mapping):
         return False
+    if record.get("kind") == "composio":
+        # WP78: the Composio bridge holds it. Connected only while the
+        # bridge is on and the worker has its key; off is the rollback.
+        return (
+            str(env.get("MWP_COMPOSIO_GOOGLE", "")).strip() == "1"
+            and bool(str(env.get("COMPOSIO_API_KEY", "")).strip())
+            and bool(str(record.get("connected_account_id") or "").strip())
+        )
     if not (
         str(record.get("refresh_token") or "").strip()
         or str(record.get("access_token") or "").strip()

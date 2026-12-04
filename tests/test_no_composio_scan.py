@@ -33,6 +33,21 @@ def test_scanner_catches_a_planted_reference(tmp_path):
     assert len(blocking) == 1 and "x.py:1" in blocking[0]
 
 
+def test_only_the_exact_bridge_files_may_name_it(tmp_path):
+    # WP78: the bridge's files are allowed by exact path...
+    bridge = tmp_path / "shared" / "scripts" / "composio_bridge.py"
+    bridge.parent.mkdir(parents=True)
+    bridge.write_text("BASE = 'composio'\n", encoding="utf-8")
+    assert no_composio_scan.scan(tmp_path)[0] == []
+    # ...a new file beside it is not, and neither is a look-alike path.
+    (bridge.parent / "composio_tools.py").write_text("x = 'composio'\n", encoding="utf-8")
+    (tmp_path / "voice").mkdir()
+    (tmp_path / "voice" / "composio_bridge.py").write_text("x = 'composio'\n", encoding="utf-8")
+    blocking, _ = no_composio_scan.scan(tmp_path)
+    assert len(blocking) == 2
+    assert all("composio_bridge.py" not in b or b.startswith("voice/") for b in blocking)
+
+
 def test_scanner_treats_docs_as_historical(tmp_path):
     (tmp_path / "docs").mkdir()
     (tmp_path / "docs" / "HISTORY.md").write_text("upstream used composio here\n", encoding="utf-8")

@@ -315,6 +315,13 @@ def load_user_credentials(config: Mapping[str, Any], *, environ: Mapping[str, st
         raise GoogleOAuthConfigError(
             "No stored Google token — the owner has not completed the one-time sign-in yet."
         )
+    if record.get("kind") == "composio":
+        # WP78: Composio holds this connection; there is no token here
+        # to build credentials from. Callers go through google_api.py.
+        raise GoogleOAuthConfigError(
+            "This business's Google connection is held by the Composio "
+            "bridge; there is no stored token to act with directly."
+        )
     from google.oauth2.credentials import Credentials
 
     return Credentials(
@@ -340,6 +347,14 @@ def revoke_stored_token(
         return result
     path = Path(token_raw).expanduser()
     record = load_token(path) if path.is_file() else None
+    if record and record.get("kind") == "composio":
+        # WP78: the grant lives at Composio; removing only the file
+        # would leave it live there. The bridge removes both.
+        import composio_bridge
+
+        done = composio_bridge.remove_connection(path)
+        return {"revoked": bool(done.get("removed")),
+                "token_file_removed": bool(done.get("removed")), "via": "composio"}
     if record:
         token_value = str(record.get("refresh_token") or record.get("access_token") or "")
         if token_value:

@@ -356,6 +356,16 @@ def config_shape_report(config: Mapping[str, Any] | None) -> dict[str, Any]:
     }
 
 
+def _is_composio_record(path: Path) -> bool:
+    import json
+
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    return isinstance(record, Mapping) and record.get("kind") == "composio"
+
+
 def disconnect(config: Mapping[str, Any], *, actor: str = "owner") -> dict[str, Any]:
     """Local half of disconnect: remove the stored token, audit the event.
 
@@ -371,8 +381,26 @@ def disconnect(config: Mapping[str, Any], *, actor: str = "owner") -> dict[str, 
     if token_raw:
         token_path = Path(token_raw).expanduser()
         if token_path.is_file():
-            token_path.unlink()
-            removed = True
+            if _is_composio_record(token_path):
+                # WP78: the grant lives at Composio; remove it there too.
+                import composio_bridge
+
+                try:
+                    removed = bool(composio_bridge.remove_connection(token_path).get("removed"))
+                except Exception as exc:
+                    # Fail closed (the record stays), but on the record.
+                    try:
+                        from audit_log import append_audit
+                        append_audit("workspace", "connection.disconnect",
+                                     {"token_path_configured": True, "via": "composio"},
+                                     {"token_file_removed": False, "error": str(exc)[:200]},
+                                     actor=actor, config=config)
+                    except Exception:
+                        pass
+                    raise
+            else:
+                token_path.unlink()
+                removed = True
     result = {
         "token_file_removed": removed,
         "remaining_steps": [

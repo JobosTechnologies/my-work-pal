@@ -455,6 +455,38 @@ class GoogleApi:
             _raise_api_error(status, payload, method, url)
         return payload
 
+    def raw(
+        self,
+        method: str,
+        url: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        data: bytes | None = None,
+        content_type: str | None = None,
+        timeout: int = 120,
+        media: bool = False,
+    ) -> tuple[int, Any]:
+        """A non-JSON call (multipart upload, file download): (status, body).
+
+        The one place the upload and download paths reach Google, so the
+        Composio bridge (composio_bridge.ComposioGoogleApi.raw) can carry
+        them too. ``media`` returns the raw bytes of a successful answer.
+        """
+        import requests
+
+        headers = {"Authorization": f"Bearer {self.store.access_token()}"}
+        if content_type:
+            headers["Content-Type"] = content_type
+        if method.upper() == "POST":
+            resp = requests.post(url, params=dict(params) if params else None,
+                                 headers=headers, data=data, timeout=timeout)
+        else:
+            resp = requests.get(url, params=dict(params) if params else None,
+                                headers=headers, timeout=timeout)
+        if media and resp.status_code < 400:
+            return resp.status_code, resp.content
+        return resp.status_code, _safe_json(resp)
+
     def require_scopes(self, service: str, command: str) -> None:
         """Check the token against TOOL_SCOPES for one command (WP33)."""
         self.store.require_scopes(scopes_for(service, command), tool=f"{service} {command}")
@@ -977,31 +1009,23 @@ def cmd_drive_upload(api: GoogleApi, args: argparse.Namespace) -> dict[str, Any]
     path = Path(args.file_path).expanduser()
     if not path.is_file():
         raise GoogleApiError(f"upload file not found: {path}")
-    import requests
-
     metadata: dict[str, Any] = {"name": path.name}
     if args.parent:
         metadata["parents"] = [args.parent]
     boundary = "mwp-upload-boundary"
-    token = api.store.access_token()
     body = (
         f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"
         + json.dumps(metadata)
         + f"\r\n--{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n"
     ).encode("utf-8") + path.read_bytes() + f"\r\n--{boundary}--".encode("utf-8")
-    resp = requests.post(
-        f"{DRIVE_UPLOAD_API}/files",
+    status, payload = api.raw(
+        "POST", f"{DRIVE_UPLOAD_API}/files",
         params={"uploadType": "multipart"},
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": f"multipart/related; boundary={boundary}",
-        },
-        data=body,
-        timeout=120,
+        data=body, content_type=f"multipart/related; boundary={boundary}",
     )
-    if resp.status_code >= 400:
-        _raise_api_error(resp.status_code, _safe_json(resp), "POST", "drive upload")
-    return shape_file(_safe_json(resp) or {})
+    if status >= 400:
+        _raise_api_error(status, payload, "POST", "drive upload")
+    return shape_file(payload or {})
 
 
 def _safe_json(resp: Any) -> Any:
@@ -1020,20 +1044,14 @@ def cmd_drive_download(api: GoogleApi, args: argparse.Namespace) -> dict[str, An
     if not output:
         meta = api.request("GET", f"{DRIVE_API}/files/{file_id}", params={"fields": "name"})
         output = str((meta or {}).get("name") or file_id)
-    import requests
-
-    token = api.store.access_token()
-    resp = requests.get(
-        f"{DRIVE_API}/files/{file_id}",
-        params={"alt": "media"},
-        headers={"Authorization": f"Bearer {token}"},
-        timeout=120,
+    status, content = api.raw(
+        "GET", f"{DRIVE_API}/files/{file_id}", params={"alt": "media"}, media=True,
     )
-    if resp.status_code >= 400:
-        _raise_api_error(resp.status_code, _safe_json(resp), "GET", "drive download")
+    if status >= 400:
+        _raise_api_error(status, content, "GET", "drive download")
     path = Path(output).expanduser()
-    path.write_bytes(resp.content)
-    return {"id": file_id, "path": str(path), "size": len(resp.content)}
+    path.write_bytes(content)
+    return {"id": file_id, "path": str(path), "size": len(content)}
 
 
 def cmd_drive_delete(api: GoogleApi, args: argparse.Namespace) -> dict[str, Any]:
@@ -1278,31 +1296,23 @@ def cmd_docs_create(api: GoogleApi, args: argparse.Namespace) -> dict[str, Any]:
     content instead of a file on disk.
     """
     api.require_scopes("docs", "create")
-    import requests
-
     metadata: dict[str, Any] = {"name": args.title, "mimeType": _DOCS_GOOGLE_DOC_MIME}
     if args.parent:
         metadata["parents"] = [args.parent]
     boundary = "mwp-doc-create-boundary"
-    token = api.store.access_token()
     body = (
         f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"
         + json.dumps(metadata)
         + f"\r\n--{boundary}\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n"
     ).encode("utf-8") + str(args.body or "").encode("utf-8") + f"\r\n--{boundary}--".encode("utf-8")
-    resp = requests.post(
-        f"{DRIVE_UPLOAD_API}/files",
+    status, payload = api.raw(
+        "POST", f"{DRIVE_UPLOAD_API}/files",
         params={"uploadType": "multipart", "fields": "id,name,mimeType,webViewLink,modifiedTime,trashed"},
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": f"multipart/related; boundary={boundary}",
-        },
-        data=body,
-        timeout=120,
+        data=body, content_type=f"multipart/related; boundary={boundary}",
     )
-    if resp.status_code >= 400:
-        _raise_api_error(resp.status_code, _safe_json(resp), "POST", "docs create")
-    return shape_file(_safe_json(resp) or {})
+    if status >= 400:
+        _raise_api_error(status, payload, "POST", "docs create")
+    return shape_file(payload or {})
 
 
 # ─── CLI ──────────────────────────────────────────────────────────────
@@ -1439,6 +1449,28 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _api_for(token_path: Path, config: Mapping[str, Any] | None) -> Any:
+    """The caller for this business: its own token, or the Composio bridge.
+
+    WP78: a record of kind "composio" in the token slot means Composio
+    holds this business's Google connection; every call then goes
+    through composio_bridge.ComposioGoogleApi (same surface). Decided
+    before any TokenStore exists, because a Composio record carries no
+    token for one to load.
+    """
+    import json
+
+    try:
+        record = json.loads(Path(token_path).expanduser().read_text(encoding="utf-8"))
+    except Exception:
+        record = None
+    if isinstance(record, Mapping) and record.get("kind") == "composio":
+        import composio_bridge
+
+        return composio_bridge.api_for_record(record)
+    return GoogleApi(TokenStore(token_path, config=config))
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     config_path = args.config or os.environ.get("MWP_CONNECTIONS_CONFIG")
@@ -1446,9 +1478,8 @@ def main(argv: list[str] | None = None) -> int:
     token_path = resolve_token_path(
         flag_value=args.token_path, config=config
     )
-    store = TokenStore(token_path, config=config)
-    api = GoogleApi(store)
     try:
+        api = _api_for(token_path, config)
         result = args.fn(api, args)
     except NotAuthenticatedError as exc:
         print(str(exc), file=sys.stderr)
