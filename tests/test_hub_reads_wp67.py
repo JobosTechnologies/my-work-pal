@@ -386,7 +386,7 @@ def _registry(tmp_path, rows):
     path = tmp_path / "registry.json"
     path.write_text(_json.dumps({"businesses": [
         {"business_id": bid, "business_name": bid, "workspace_root": str(root),
-         "owner_phone": "+10000000000"} for bid, root in rows]}), encoding="utf-8")
+         "owner_phone": "+12125550100"} for bid, root in rows]}), encoding="utf-8")
     return str(path)
 
 
