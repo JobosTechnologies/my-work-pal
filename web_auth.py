@@ -218,6 +218,10 @@ class WebAuthConfig:
     stripe_webhook_secret: str = ""
     stripe_price_workpal: str = ""
     stripe_price_team: str = ""
+    # WP78b: the Composio bridge for Google data. On only when this
+    # service and the worker both set MWP_COMPOSIO_GOOGLE=1. The web
+    # holds no Composio key: the worker makes every Composio call.
+    composio_google: bool = False
 
     @classmethod
     def from_env(cls, env: dict | None = None) -> "WebAuthConfig":
@@ -245,6 +249,7 @@ class WebAuthConfig:
             stripe_webhook_secret=env.get("STRIPE_WEBHOOK_SECRET", ""),
             stripe_price_workpal=env.get("STRIPE_PRICE_WORKPAL", ""),
             stripe_price_team=env.get("STRIPE_PRICE_TEAM", ""),
+            composio_google=str(env.get("MWP_COMPOSIO_GOOGLE", "")).strip() == "1",
         )
 
     def worker_mappings(self) -> list[WorkerApiMapping]:
@@ -544,6 +549,11 @@ class WorkerApiClient:
     def usage(self) -> tuple[int, dict]:
         """WP48: the workspace's usage summary, from its own records."""
         return self._call("GET", "/internal/usage")
+
+    def composio(self, step: str, body: dict) -> tuple[int, dict]:
+        """WP78b: link, confirm, status or disconnect one business's
+        Composio Google connection. The business id rides in the body."""
+        return self._call("POST", f"/internal/composio/{step}", body)
 
 
 def normalize_profile(provider_name: str, raw: dict) -> dict:
@@ -2012,6 +2022,101 @@ class AuthService:
     # being made. The posted record is forwarded untouched and is
     # never logged or stored here; the worker's answer (scope names
     # only) is what comes back.
+
+    # -- WP78b: Google data through the Composio bridge --------------------
+    # The owner's own business id is the only one ever sent: it comes
+    # from the signed-in owner's record, never from the request.
+
+    GOOGLE_DATA_CALLBACK = "/connect/google-data/callback"
+
+    def _google_data_road(self, owner_id: str) -> tuple[WorkerApiClient | None, str | None]:
+        business = self._business_or_raise(owner_id)
+        business_id = str(business.get("business_id") or "").strip() or None
+        return self._deployment_worker(), business_id
+
+    def google_data_status_for(self, owner_id: str) -> tuple[int, dict]:
+        """(status, payload) for GET /api/google-data."""
+        client, business_id = self._google_data_road(owner_id)
+        if client is None or business_id is None:
+            return 200, {"available": False, "via": None, "paused": False}
+        try:
+            status, result = client.composio("status", {"business_id": business_id})
+        except WorkerApiUnreachable:
+            return 502, {"error": "workspace_not_reachable"}
+        if status == 404:  # not provisioned on the worker yet, or an older worker
+            return 200, {"available": False, "via": None, "paused": False}
+        if status != 200:
+            return 502, {"error": "workspace_api_error"}
+        via = result.get("via") if result.get("via") in ("composio", "own") else None
+        return 200, {
+            "available": bool(self.config.composio_google and result.get("available")),
+            "via": via,
+            "paused": bool(result.get("paused")),
+        }
+
+    def google_data_start_for(self, owner_id: str) -> tuple[int, dict]:
+        """(status, {"redirect": url}) for GET /connect/google-data/start."""
+        if not self.config.composio_google:
+            return 404, {"error": "not_found"}
+        client, business_id = self._google_data_road(owner_id)
+        if client is None or business_id is None:
+            return 503, {"error": "not_ready"}
+        callback = self.config.public_base_url + self.GOOGLE_DATA_CALLBACK
+        try:
+            status, result = client.composio(
+                "link", {"business_id": business_id, "callback_url": callback}
+            )
+        except WorkerApiUnreachable:
+            return 502, {"error": "workspace_not_reachable"}
+        redirect = str(result.get("redirect_url") or "") if status == 200 else ""
+        if not redirect.startswith("https://"):
+            return 502, {"error": "not_started"}
+        return 200, {"redirect": redirect}
+
+    def google_data_finish_for(self, owner_id: str, query: dict) -> str:
+        """The outcome word for GET /connect/google-data/callback:
+        "connected", "partial" (Gmail was not ticked) or "failed"."""
+        if not self.config.composio_google:
+            return "failed"
+
+        def one(name: str) -> str:
+            values = query.get(name) or [""]
+            return str(values[0] or "")
+
+        if one("status").lower() != "success":
+            return "failed"
+        client, business_id = self._google_data_road(owner_id)
+        if client is None or business_id is None:
+            return "failed"
+        try:
+            status, result = client.composio("confirm", {
+                "business_id": business_id,
+                "connected_account_id": one("connected_account_id"),
+                "state": one("state"),
+            })
+        except WorkerApiUnreachable:
+            return "failed"
+        if status != 200 or not result.get("connected"):
+            return "failed"
+        scopes = result.get("scopes")
+        if isinstance(scopes, list) and not any(
+            "gmail" in str(s) or str(s) == "https://mail.google.com/" for s in scopes
+        ):
+            return "partial"
+        return "connected"
+
+    def google_data_disconnect_for(self, owner_id: str) -> tuple[int, dict]:
+        """(status, payload) for POST /api/google-data/disconnect."""
+        client, business_id = self._google_data_road(owner_id)
+        if client is None or business_id is None:
+            return 503, {"error": "not_ready"}
+        try:
+            status, result = client.composio("disconnect", {"business_id": business_id})
+        except WorkerApiUnreachable:
+            return 502, {"error": "workspace_not_reachable"}
+        if status != 200:
+            return 502, {"error": "not_disconnected"}
+        return 200, {"removed": bool(result.get("removed"))}
 
     def import_google_token(
         self, payload: object, key: str | None

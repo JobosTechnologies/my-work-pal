@@ -399,6 +399,19 @@ def test_flag_off_the_routes_do_not_exist_but_disconnect_always_works(service, m
     assert status == 200 and out["removed"] is True
 
 
+def test_status_says_how_this_business_is_connected_even_with_the_flag_off(service, monkeypatch):
+    svc, root = service
+    assert svc.composio("status", {"business_id": BIZ}) == (
+        200, {"available": True, "via": None, "paused": False})
+    (root / "google-token.json").write_text(json.dumps(_record()), encoding="utf-8")
+    monkeypatch.delenv(cb.FLAG)
+    assert svc.composio("status", {"business_id": BIZ}) == (
+        200, {"available": False, "via": "composio", "paused": True})
+    (root / "google-token.json").write_text(json.dumps({"refresh_token": "1//r"}), encoding="utf-8")
+    assert svc.composio("status", {"business_id": BIZ})[1]["via"] == "own"
+    assert svc.composio("status", {"business_id": "nope"})[0] == 404
+
+
 # -- the other readers of the token slot ---------------------------------------------
 
 

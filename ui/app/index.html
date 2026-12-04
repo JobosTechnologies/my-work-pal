@@ -1403,6 +1403,9 @@ body[data-view="customize"] .customview { display: block; }
 .app-card:hover .app-card__connect { border-color: var(--ink-subtle); }
 .app-dialog-backdrop { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; padding: var(--space-4); background: rgba(0, 0, 0, .5); }
 .app-dialog-backdrop[hidden] { display: none; }
+.gdata-notice { margin-top: var(--space-6); padding: var(--space-4); font: var(--text-body-sm); color: var(--ink); }
+.gdata-notice[hidden] { display: none; }
+#gdata-dialog .app-dialog__actions { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-5); }
 .app-dialog { position: relative; width: 100%; max-width: 460px; max-height: calc(100vh - var(--space-8)); overflow-y: auto; padding: var(--space-6); background: var(--surface-200); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); box-shadow: 0 16px 40px rgba(0, 0, 0, .25); }
 .app-dialog__close { position: absolute; top: var(--space-3); right: var(--space-3); width: 34px; height: 34px; display: grid; place-items: center; border: 0; border-radius: var(--radius-pill); background: none; color: var(--ink-muted); cursor: pointer; }
 .app-dialog__close:hover { color: var(--ink); background: var(--surface-300); }
@@ -1787,6 +1790,47 @@ body[data-view="customize"] .customview { display: block; }
           <h2 class="mwp-card__title">Finish setup</h2>
           <div class="setup-list" id="finish-setup-list"></div>
         </section>
+
+        <!-- WP78b: Google through the Composio bridge. Ships hidden;
+             the WP78b script shows it only when /api/google-data says
+             a connect can start here and Google is not connected. -->
+        <p class="mwp-card gdata-notice" id="gdata-notice" role="status" hidden></p>
+        <section class="mwp-card setup-card" id="gdata-card" aria-label="Connect Google" hidden>
+          <h2 class="mwp-card__title">Connect Google</h2>
+          <div class="setup-row">
+            <div class="setup-row__main">
+              <span class="setup-row__name">Gmail, Calendar and Drive</span>
+              <span class="setup-row__desc">WorkPal reads them to write your brief and draft your replies. Nothing sends without your yes.</span>
+            </div>
+            <button class="mwp-btn mwp-btn--primary" type="button" data-gdata-open aria-haspopup="dialog">Connect</button>
+          </div>
+        </section>
+
+        <!-- WP78b: the required disclosure. It names Composio before
+             the owner reaches Google's screen (docs/PARITY-PLAN-2026-12.md).
+             No compliance claims. Wording: product review 2026-12-04;
+             the retention line assumes Composio zero retention, which
+             the owner chose to buy before the bridge goes live. -->
+        <div class="app-dialog-backdrop" id="gdata-dialog" hidden>
+          <div class="app-dialog" role="dialog" aria-modal="true" aria-labelledby="gdata-dialog-title" aria-describedby="gdata-dialog-body">
+            <button class="app-dialog__close" type="button" data-gdata-close aria-label="Close">
+              <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            </button>
+            <h2 class="app-dialog__name" id="gdata-dialog-title">Connect Google</h2>
+            <p class="app-dialog__use" id="gdata-dialog-body">For now, WorkPal connects to Google through Composio, a partner that holds the connection for us. Google&rsquo;s next screen will say &ldquo;Composio&rdquo;. That&rsquo;s expected. Leave every box ticked so WorkPal can help.</p>
+            <h3 class="app-dialog__list-title">Your data</h3>
+            <ul class="app-dialog__list">
+              <li>WorkPal reads your mail, calendar and files. It never sends or changes anything without your yes.</li>
+              <li>Composio passes WorkPal&rsquo;s requests to Google and keeps no copy. It never uses your data to train AI.</li>
+              <li>When Google approves WorkPal directly, you&rsquo;ll reconnect once and Composio steps out.</li>
+              <li>Disconnect any time in Settings.</li>
+            </ul>
+            <div class="app-dialog__actions">
+              <a class="mwp-btn mwp-btn--primary" href="/connect/google-data/start" data-gdata-continue>Continue to Google</a>
+              <button class="mwp-btn mwp-btn--ghost" type="button" data-gdata-close>Not now</button>
+            </div>
+          </div>
+        </div>
 
         <!-- WP47: starter jobs. Ships hidden; the WP47 script
              reveals it only for a signed-in owner. A chip opens
@@ -2238,6 +2282,16 @@ Sample Co</div>
           <h2 class="settings-h2">Usage</h2>
           <p class="settings-note">What WorkPal has done for your business, counted from its own records.</p>
           <div id="usage-body"></div>
+        </section>
+
+        <!-- WP78b: a Google connection held by the Composio bridge,
+             with its disconnect. Shown only when /api/google-data
+             says this business connects through Composio. -->
+        <section class="settings-section" aria-label="Google" id="gdata-section" hidden>
+          <h2 class="settings-h2">Google</h2>
+          <p class="settings-note" id="gdata-section-note"></p>
+          <button class="mwp-btn" type="button" id="gdata-disconnect">Disconnect Google</button>
+          <p class="settings-saved" id="gdata-saved" role="status"></p>
         </section>
 
         <!-- WP49: Everyday jobs. Ships hidden and appears only once
@@ -5707,6 +5761,7 @@ Sample Co</div>
     var dlgConnectedLabel = document.querySelector('[data-dialog-connected-label]');
     var dlgNote = document.querySelector('[data-dialog-note]');
     var lastFocus = null;
+    var GOOGLE_KEYS = { gmail: true, gcal: true, gdrive: true };
 
     function fillList(ul, items, emptyLine){
       if (!ul) return;
@@ -5742,7 +5797,11 @@ Sample Co</div>
         // says "Connect": it asks support, by email, for this app.
         var appName = nameEl ? nameEl.textContent : '';
         dlgConnect.setAttribute('data-dialog-connect-name', appName);
-        dlgConnect.textContent = 'Ask for ' + appName;
+        dlgConnect.setAttribute('data-dialog-connect-key', key || '');
+        // WP78b: Gmail, Calendar and Drive connect for real through
+        // the disclosure when the bridge is available here.
+        dlgConnect.textContent = GOOGLE_KEYS[key] && window.mwpGoogleConnectAvailable && window.mwpGoogleConnectAvailable()
+          ? 'Connect Google' : 'Ask for ' + appName;
       }
       fillList(dlgRead, details.read, 'Nothing yet.');
       fillList(dlgChange, details.change, 'Nothing \u2014 WorkPal only reads from this app.');
@@ -5767,6 +5826,11 @@ Sample Co</div>
     });
     if (dlgConnect){
       dlgConnect.addEventListener('click', function(){
+        var appKey = dlgConnect.getAttribute('data-dialog-connect-key');
+        if (GOOGLE_KEYS[appKey] && window.mwpGoogleConnect){
+          closeAppDialog();
+          if (window.mwpGoogleConnect()) return;
+        }
         var appName = dlgConnect.getAttribute('data-dialog-connect-name');
         if (dlgNote) dlgNote.textContent = appName + ' isn\u2019t connected to WorkPal yet. Your email app opens with the request to our support team.';
         location.href = 'mailto:support@jobos.us?subject=' + encodeURIComponent('Please connect ' + appName + ' - WorkPal') +
@@ -5783,6 +5847,110 @@ Sample Co</div>
     });
 
     applyApps();
+  })();
+</script>
+<script>
+  // WP78b: Google data through the Composio bridge. Everything here
+  // follows /api/google-data: the card shows only when a connect can
+  // start and Google is not connected; the Settings row only for a
+  // connection Composio holds. The dialog is the required disclosure:
+  // nothing reaches Google's screen without passing through it.
+  (function(){
+    var card = document.getElementById('gdata-card');
+    var dialog = document.getElementById('gdata-dialog');
+    var notice = document.getElementById('gdata-notice');
+    var section = document.getElementById('gdata-section');
+    var sectionNote = document.getElementById('gdata-section-note');
+    var disconnectBtn = document.getElementById('gdata-disconnect');
+    var saved = document.getElementById('gdata-saved');
+    if (!card || !dialog) return;
+    var state = null;
+    var lastFocus = null;
+    var OUTCOMES = {
+      connected: 'Google is connected. Your next brief will include your inbox.',
+      partial: 'Google is connected, but not your mail. Tap Connect and leave the Gmail box ticked.',
+      failed: 'Google didn’t finish connecting. Nothing changed. Try again, or email support@jobos.us.'
+    };
+    function openDialog(){
+      lastFocus = document.activeElement;
+      dialog.hidden = false;
+      var go = dialog.querySelector('[data-gdata-continue]');
+      if (go) go.focus();
+    }
+    function closeDialog(){
+      dialog.hidden = true;
+      if (lastFocus && lastFocus.focus) lastFocus.focus();
+    }
+    // Connected apps asks here before its own "Ask for" fallback.
+    window.mwpGoogleConnectAvailable = function(){
+      return !!(state && state.available && state.via !== 'own');
+    };
+    window.mwpGoogleConnect = function(){
+      if (!window.mwpGoogleConnectAvailable()) return false;
+      openDialog();
+      return true;
+    };
+    var closers = dialog.querySelectorAll('[data-gdata-close]');
+    for (var i = 0; i < closers.length; i++) closers[i].addEventListener('click', closeDialog);
+    dialog.addEventListener('click', function(e){ if (e.target === dialog) closeDialog(); });
+    document.addEventListener('keydown', function(e){
+      if (e.key === 'Escape' && !dialog.hidden) closeDialog();
+    });
+    var opener = card.querySelector('[data-gdata-open]');
+    if (opener) opener.addEventListener('click', openDialog);
+
+    // The return from Google: one plain line, then a clean address.
+    var back = /[?&]google=(connected|partial|failed)(?:&|$)/.exec(location.search);
+    if (back && notice){
+      notice.textContent = OUTCOMES[back[1]];
+      notice.hidden = false;
+      try { history.replaceState(null, '', location.pathname + location.hash); } catch (e) {}
+    }
+
+    function render(){
+      var partial = back && back[1] === 'partial';
+      card.hidden = !(state.available && (!state.via || (partial && state.via === 'composio')));
+      if (section){
+        section.hidden = state.via !== 'composio';
+        if (sectionNote){
+          sectionNote.textContent = state.paused
+            ? 'Your Gmail, Calendar and Drive connect through Composio, our connection partner. The connection is paused right now, so WorkPal reads nothing from Google.'
+            : 'Your Gmail, Calendar and Drive connect through Composio, our connection partner.';
+        }
+      }
+    }
+    if (disconnectBtn){
+      disconnectBtn.addEventListener('click', function(){
+        disconnectBtn.disabled = true;
+        if (saved) saved.textContent = '';
+        fetch('/api/google-data/disconnect', { method: 'POST', credentials: 'same-origin' })
+          .then(function(r){ return r.ok ? r.json() : null; })
+          .catch(function(){ return null; })
+          .then(function(res){
+            disconnectBtn.disabled = false;
+            if (res && res.removed){
+              state.via = null;
+              state.paused = false;
+              render();
+              if (saved) saved.textContent = 'Google is disconnected. WorkPal no longer reads your mail, calendar or files.';
+            } else if (saved){
+              saved.textContent = 'Google couldn’t be disconnected just now. Nothing changed. Try again, or email support@jobos.us.';
+            }
+          });
+      });
+    }
+    fetch('/api/me', { credentials: 'same-origin' }).then(function(r){
+      return r.ok ? r.json() : null;
+    }).then(function(me){
+      if (!me || !me.email) return; // signed out: the preview shows none of this
+      return fetch('/api/google-data', { credentials: 'same-origin' }).then(function(r){
+        return r.ok ? r.json() : null;
+      }).then(function(s){
+        if (!s || typeof s.available !== 'boolean') return; // would not load: no guesses
+        state = { available: s.available, via: s.via || null, paused: !!s.paused };
+        render();
+      });
+    }).catch(function(){});
   })();
 </script>
 <script>

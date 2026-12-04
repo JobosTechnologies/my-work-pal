@@ -542,6 +542,39 @@ def finish_connection(root: Path, token_path: Path, business_id: str,
     return {"connected": True, "scopes": scopes}
 
 
+def available(env: Mapping[str, str] | None = None) -> bool:
+    """Can an owner connect Google through the bridge on this service?"""
+    env = os.environ if env is None else env
+    return (
+        enabled(env)
+        and bool(str(env.get(KEY_ENV, "") or "").strip())
+        and bool(_ID.match(str(env.get(AUTH_CONFIG_ENV, "") or "").strip()))
+    )
+
+
+def connection_status(token_path: Path, env: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """WP78b: what the app shows. Never ids, never scopes' values.
+
+    ``via`` is "composio" (the bridge holds it), "own" (our own app's
+    token), or None (not connected). ``available`` says whether a
+    connect can start here now.
+    """
+    import json
+
+    via: str | None = None
+    try:
+        record = json.loads(Path(token_path).read_text(encoding="utf-8"))
+    except Exception:
+        record = None
+    if is_record(record):
+        via = "composio"
+    elif isinstance(record, Mapping) and str(
+        record.get("refresh_token") or record.get("access_token") or ""
+    ).strip():
+        via = "own"
+    return {"available": available(env), "via": via, "paused": via == "composio" and not enabled(env)}
+
+
 def remove_connection(token_path: Path, env: Mapping[str, str] | None = None,
                       http: Any = None) -> dict[str, Any]:
     """Disconnect: remove the account at Composio, then the record.

@@ -515,6 +515,15 @@ class WorkspaceProvisioner:
         return 200, {"connected": True, "business_id": str(body["business_id"]).strip(),
                      "scopes": out.get("scopes"), "workspace_root": str(root)}
 
+    def composio_status(self, body: Any) -> tuple[int, dict[str, Any]]:
+        """WP78b: is the bridge available, and how is this business connected?"""
+        import composio_bridge
+
+        root, refusal = self._composio_root(body)
+        if refusal:
+            return refusal
+        return 200, composio_bridge.connection_status(root / "google-token.json")
+
     def composio_disconnect(self, body: Any) -> tuple[int, dict[str, Any]]:
         """Remove the account at Composio, then the record (never an own token)."""
         import composio_bridge

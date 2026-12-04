@@ -42,6 +42,10 @@ BRIDGE_FILES = frozenset({
     "voice/mwp_voice/workspace_api.py",
     "voice/mwp_voice/workspace_provision.py",
     "tests/test_composio_bridge_wp78.py",
+    # WP78b: the web half (connect, callback, status, disconnect).
+    "web_auth.py",
+    "serve_web.py",
+    "tests/test_composio_connect_wp78b.py",
 })
 # Historical / documentation trees: reported, never failing.
 _DOC_PREFIXES = ("docs/", ".hermes/")
