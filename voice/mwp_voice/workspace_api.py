@@ -1156,6 +1156,46 @@ class WorkspaceApiService:
         return status, payload
 
 
+    # -- WP78: the Composio bridge (POST /internal/composio/<step>) ----------
+
+    def composio(self, step: str, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """Link, confirm or disconnect one business's Composio Google connection.
+
+        Off unless MWP_COMPOSIO_GOOGLE=1: the routes do not exist then
+        (404), except disconnect, which must always be possible.
+        """
+        import composio_bridge
+
+        if step != "disconnect" and not composio_bridge.enabled():
+            return 404, {"error": "not_found"}
+        if self._provisioner is None:
+            return 503, {"error": "provisioning_not_configured"}
+        call = {
+            "link": self._provisioner.composio_link,
+            "confirm": self._provisioner.composio_confirm,
+            "disconnect": self._provisioner.composio_disconnect,
+        }.get(step)
+        if call is None:
+            return 404, {"error": "not_found"}
+        # Not under the mutation lock: these wait on Composio (up to
+        # 45 s), and approvals must never stall behind them. The only
+        # write is the business's own record, replaced atomically.
+        if step == "confirm":
+            status, payload = call(body, lock=self._mutation_lock)
+        else:
+            status, payload = call(body)
+        if step == "confirm" and status == 200:
+            try:
+                from . import core_five
+
+                # The business that connected, never the default (pilot).
+                core_five.clear_connection_health(Path(payload["workspace_root"]))
+            except Exception:
+                logger.exception("workspace api: connection health clear failed")
+            payload = {k: v for k, v in payload.items() if k != "workspace_root"}
+        return status, payload
+
+
 # -- the HTTP adapter -------------------------------------------------------------
 
 
@@ -1250,6 +1290,13 @@ def make_handler(service: WorkspaceApiService, token: str) -> type[BaseHTTPReque
                         status, payload = 400, {"error": "bad_json"}
                     else:
                         status, payload = service.voice_session(body)
+                elif method == "POST" and path.startswith("/internal/composio/"):
+                    if body is None:
+                        status, payload = 400, {"error": "bad_json"}
+                    else:
+                        status, payload = service.composio(
+                            path[len("/internal/composio/"):], body
+                        )
                 elif method == "POST" and path == "/internal/google-token":
                     if body is None:
                         status, payload = 400, {"error": "bad_json"}

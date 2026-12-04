@@ -464,6 +464,71 @@ class WorkspaceProvisioner:
 
     # -- the Google token import -----------------------------------------
 
+    # -- WP78: the Composio bridge for Google data -----------------------
+    # Every call names a registered business: unlike the WP44 import,
+    # there is no default-workspace fallback, so a connect can never
+    # land on the pilot's workspace by omission.
+
+    def _composio_root(self, body: Any) -> tuple[Path | None, tuple[int, dict[str, Any]] | None]:
+        business_id = body.get("business_id") if isinstance(body, Mapping) else None
+        if not isinstance(business_id, str) or not business_id.strip():
+            return None, (400, {"error": "business_id_required"})
+        record = self._registry.by_id(business_id.strip())
+        if record is None:
+            return None, (404, {"error": "unknown_business"})
+        return Path(record.workspace_root), None
+
+    def composio_link(self, body: Any) -> tuple[int, dict[str, Any]]:
+        """Start a Google connection through Composio: the redirect + state."""
+        import composio_bridge
+
+        root, refusal = self._composio_root(body)
+        if refusal:
+            return refusal
+        try:
+            out = composio_bridge.start_connection(
+                root, str(body["business_id"]).strip(), str(body.get("callback_url") or ""),
+            )
+        except composio_bridge.ComposioError as exc:
+            return 409, {"error": "composio_refused", "detail": str(exc)}
+        logger.info("composio: connection started for %s", body["business_id"])
+        return 200, out
+
+    def composio_confirm(self, body: Any, lock: Any = None) -> tuple[int, dict[str, Any]]:
+        """Finish it: checked against the attempt and Composio, then saved.
+
+        ``lock`` is held only for the final own-token re-check and write."""
+        import composio_bridge
+
+        root, refusal = self._composio_root(body)
+        if refusal:
+            return refusal
+        try:
+            out = composio_bridge.finish_connection(
+                root, root / "google-token.json", str(body["business_id"]).strip(),
+                str(body.get("connected_account_id") or ""), str(body.get("state") or ""),
+                commit_lock=lock,
+            )
+        except composio_bridge.ComposioError as exc:
+            return 409, {"error": "composio_refused", "detail": str(exc)}
+        logger.info("composio: google connected for %s", body["business_id"])
+        return 200, {"connected": True, "business_id": str(body["business_id"]).strip(),
+                     "scopes": out.get("scopes"), "workspace_root": str(root)}
+
+    def composio_disconnect(self, body: Any) -> tuple[int, dict[str, Any]]:
+        """Remove the account at Composio, then the record (never an own token)."""
+        import composio_bridge
+
+        root, refusal = self._composio_root(body)
+        if refusal:
+            return refusal
+        try:
+            out = composio_bridge.remove_connection(root / "google-token.json")
+        except composio_bridge.ComposioError as exc:
+            return 409, {"error": "composio_refused", "detail": str(exc)}
+        logger.info("composio: disconnect for %s: %s", body["business_id"], out)
+        return 200, out
+
     def import_google_token(
         self, body: Mapping[str, Any]
     ) -> tuple[int, dict[str, Any]]:
@@ -478,6 +543,11 @@ class WorkspaceProvisioner:
         """
         if not isinstance(body, Mapping):
             return 400, {"error": "invalid_token"}
+        if "kind" in body:
+            # WP78: a Composio record is written only by the confirm
+            # road, which checks it against Composio for this business.
+            return 400, {"error": "invalid_token", "fields": {
+                "kind": "a token record carries no kind"}}
         refresh_token = body.get("refresh_token")
         scope = body.get("scope")
         if not isinstance(refresh_token, str) or not refresh_token.strip():
@@ -502,6 +572,7 @@ class WorkspaceProvisioner:
         }
         root.mkdir(parents=True, exist_ok=True)
         path = root / "google-token.json"
+        _retire_composio_record(path)
         _atomic_write(
             path,
             json.dumps(record_body, indent=2) + "\n",
@@ -518,6 +589,24 @@ class WorkspaceProvisioner:
             "business_id": str(business_id) if business_id else None,
             "scopes": scopes,
         }
+
+
+def _retire_composio_record(path: Path) -> None:
+    """WP78's exit: an own token replacing a Composio record removes the
+    account at Composio first, so no Google grant is left live there."""
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return
+    if not (isinstance(record, Mapping) and record.get("kind") == "composio"):
+        return
+    try:
+        import composio_bridge
+
+        composio_bridge.remove_connection(path)
+    except Exception:
+        logger.warning("provisioning: composio account not removed on reconnect; "
+                       "RoseDen removes it in Composio")
 
 
 def _atomic_write(path: Path, text: str, *, mode: int = 0o644) -> None:

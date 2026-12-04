@@ -6,6 +6,12 @@ open-source rule). This scan is the regression gate: it searches the whole
 repository for the provider's name, package, or API host and fails when any
 hit appears in executable code, configuration, skills, or tests.
 
+WP78 (owner decision 2026-12-04, docs/PARITY-PLAN-2026-12.md): Composio
+returns as a launch bridge for Google data only. The scan stays a
+regression gate: Composio may be named only in the exact files listed in
+``BRIDGE_FILES`` (the bridge, the readers of its record, and its test).
+Any other file that names it still fails; a directory is never allowed.
+
 Historical documents are reported separately and do not fail the scan:
 ``docs/``, ``CHANGELOG.md``, ``README.md``, ``BRIEF.md`` and ``.hermes/``
 record what the upstream project was; they are not executable surface.
@@ -26,6 +32,17 @@ _PATTERN = re.compile(r"composio", re.IGNORECASE)
 _SKIP_DIRS = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", "node_modules"}
 # The scanner and its test necessarily name the thing they hunt.
 _SKIP_FILES = {"no_composio_scan.py", "test_no_composio_scan.py"}
+# WP78: the Composio bridge for Google data, by exact path only.
+BRIDGE_FILES = frozenset({
+    "shared/scripts/composio_bridge.py",
+    "shared/scripts/connection_health.py",
+    "shared/scripts/google_api.py",
+    "shared/scripts/google_oauth.py",
+    "voice/mwp_voice/voice_config.py",
+    "voice/mwp_voice/workspace_api.py",
+    "voice/mwp_voice/workspace_provision.py",
+    "tests/test_composio_bridge_wp78.py",
+})
 # Historical / documentation trees: reported, never failing.
 _DOC_PREFIXES = ("docs/", ".hermes/")
 _DOC_FILES = {"CHANGELOG.md", "README.md", "BRIEF.md"}
@@ -39,7 +56,7 @@ def _iter_files(root: Path):
         rel = path.relative_to(root)
         if any(part in _SKIP_DIRS for part in rel.parts):
             continue
-        if path.name in _SKIP_FILES:
+        if path.name in _SKIP_FILES or rel.as_posix() in BRIDGE_FILES:
             continue
         if path.suffix.lower() not in _TEXT_SUFFIXES and path.name not in {"plugin.yaml"}:
             continue
