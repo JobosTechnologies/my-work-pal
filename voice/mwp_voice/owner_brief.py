@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 import re
 from datetime import date, datetime, timezone
 from email.utils import parseaddr
@@ -402,6 +403,7 @@ def build(
     sent_side: Any = None,
     meeting_lines: Sequence[str] = (),
     notes_offer: Mapping[str, Any] | None = None,
+    app_lines: tuple[Sequence[str], Sequence[str]] = ((), ()),
 ) -> dict[str, Any]:
     """The brief as ordered sentences: spoken (capped) and full (app).
 
@@ -422,6 +424,8 @@ def build(
         sentences = [greeting, UNAVAILABLE]
         return _result(local, tz, sentences, sentences)
 
+    # WP67b: app lines that are for the screen only, never the call.
+    app_only = [s for s in app_lines[1] if s not in set(app_lines[0])]
     messages = _mail_messages(briefing, operator, sent_side)
     names = _names_from_mail(messages)
     sections: list[tuple[list[str], list[str]]] = []  # (spoken, full)
@@ -524,6 +528,13 @@ def build(
         section_capped.append(len(owed) > CAP_INVOICES or len(bills) > 1)
         sections.append((money_spoken, money_full))
 
+    # WP67b: one line each from the owner's other apps (the reads the
+    # business chose for the brief), after the inbox's own replies and
+    # money, so they never push those off the call. Lines with nothing
+    # to say, or that couldn't be trusted, are shown in the app only.
+    if app_lines[0] or app_lines[1]:
+        sections.append((list(app_lines[0]), list(app_lines[1])))
+
     # Leads that have gone quiet.
     stale = list((details.get("pipeline") or {}).get("stale") or [])
     lead_lines = [
@@ -591,9 +602,11 @@ def build(
     minor = [m for m in minor_lines if m]
     tail = ([spoken_one] if spoken_one else []) + minor
     full_sentences = head + [s for _, f in sections for s in f] + ([one] if one else []) + minor
-    if not any(f for _, f in sections) and not one:
-        return _result(local, tz, spoken_head + [NOTHING] + minor, head + [NOTHING] + minor)
-    extras = {"one_thing": one, "waiting_line": waiting_line}
+    # A day whose only lines are app-only notes is still a quiet day.
+    if not any(s not in app_only for _, f in sections for s in f) and not one:
+        return _result(local, tz, spoken_head + [NOTHING] + minor,
+                       head + [NOTHING] + app_only + minor, app_only=app_only)
+    extras = {"one_thing": one, "waiting_line": waiting_line, "app_only": app_only}
     if not any(s for s, _ in sections) and not spoken_one:
         # Only queue items need the owner; the call offers them next.
         return _result(local, tz, spoken_head + minor, full_sentences, **extras)
@@ -729,8 +742,11 @@ def _result(
     *,
     one_thing: str | None = None,
     waiting_line: str | None = None,
+    app_only: Sequence[str] = (),
 ) -> dict[str, Any]:
     return {
+        # WP67b: shown in the app, never said on a call (model_text).
+        "app_only": list(app_only),
         "date": local.date().isoformat(),
         "built_at": local.isoformat(),
         "timezone": str(tz.key),
@@ -753,7 +769,8 @@ def model_text(brief: Mapping[str, Any]) -> str:
     greeting (the model has already greeted the owner), including the
     waiting-approval count and the one thing, which the scripted call
     covers separately but the model must say itself."""
-    sentences = list(brief.get("sentences") or [])
+    app_only = set(brief.get("app_only") or [])
+    sentences = [s for s in brief.get("sentences") or [] if s not in app_only]
     out = " ".join(sentences[1:] if sentences else [])
     offer = brief.get("notes_offer")
     if isinstance(offer, Mapping) and offer.get("meeting_id"):
@@ -802,12 +819,16 @@ def build_for_workspace(
 ) -> dict[str, Any]:
     """Collect once, read the local records, build. Never raises for a
     single failing source; a failed collect gives the plain fallback."""
-    from . import core_five
+    from . import core_five, hub_brief
 
     now = now or datetime.now(timezone.utc)
     tz = owner_timezone(config, env)
     today = now.astimezone(tz).date()
     root = Path(root)
+    # WP67b: the reads for the brief start now and run while the rest
+    # is collected; they get what time is left of their budget.
+    started = time.monotonic()
+    app_lines_result = hub_brief.start(config, root, now=now, tz=tz, env=env)
 
     briefing: Mapping[str, Any] | None
     sent_side = None
@@ -876,9 +897,11 @@ def build_for_workspace(
         if meeting_notes_enabled() and briefing else None,
         None,
     )
+    app_lines = app_lines_result(hub_brief.BUDGET + 1.0 - (time.monotonic() - started))
     brief = build(
         meeting_lines=meeting_lines,
         notes_offer=notes_offer,
+        app_lines=app_lines,
         briefing=briefing,
         details=details,
         now=now,

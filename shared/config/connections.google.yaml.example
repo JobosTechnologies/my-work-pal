@@ -91,6 +91,8 @@ connections:
     #   - tool: q4_sales_sheet_ab12       # exact tool name from `hub_client tools`
     #     about: the Q4 sales sheet       # what the owner calls it
     #     input: query                    # optional: the flow input for the owner's words
+    #     brief: which clients still owe money   # optional (WP67b): one line in the morning brief
+    #     brief_query: unpaid             # optional: the words the flow gets for the brief
 
   # Zoom cloud recordings (WP34) — SEAM ONLY, not a live connection.
   # Meet transcripts already arrive in Drive and Teams recordings in
