@@ -132,6 +132,25 @@ class ExecutionOutcome:
     stage: str
     message: str
     message_id: str | None = None
+    # WP64: on a "reconnect" outcome, whether support was already told.
+    support_told: bool | None = None
+
+
+def reconnect_help(support_told: bool) -> str:
+    """WP64: what the owner hears about a Google connection that needs
+    reconnecting. There is no self-serve reconnect yet: support renews
+    it, so the owner is never told to reconnect it themselves. Spoken,
+    so no email address is read out; the app shows the Email support
+    button."""
+    if support_told:
+        return (
+            "Our support team has been told and will reconnect it within "
+            "one business day. Then ask me to try again."
+        )
+    return (
+        "Tap Email support in your app and we'll reconnect it within one "
+        "business day. Then ask me to try again."
+    )
 
 
 def _needs_reconnect(error: str) -> bool:
@@ -561,6 +580,15 @@ class VoiceBridge:
                 "tool request not recorded", exc_info=True
             )
 
+    def support_told(self, label: str) -> bool:
+        """WP64: has support been alerted that this connection needs renewing?"""
+        try:
+            from . import core_five
+
+            return label in core_five.recorded_support_alerts(self._root)
+        except Exception:  # noqa: BLE001 - unknown means "not told"
+            return False
+
     def action_status(self, action_id: str) -> dict[str, str] | None:
         """WP63: an item's state, type and last error, for the live call."""
         import state_db
@@ -568,11 +596,17 @@ class VoiceBridge:
         action = state_db.get_pending_action(self._config, action_id)
         if action is None:
             return None
-        return {
+        status = {
             "state": str(action.get("state") or ""),
             "type": str(action.get("type") or action.get("action_type") or ""),
             "error": str(action.get("last_error") or ""),
         }
+        if _needs_reconnect(status["error"]):
+            from . import calendar_invite
+
+            label = "calendar" if status["type"] == calendar_invite.CALENDAR_CREATE else "email"
+            status["support_told"] = "yes" if self.support_told(label) else ""
+        return status
 
     def action_state(self, action_id: str) -> str | None:
         import state_db
@@ -1017,15 +1051,19 @@ class VoiceBridge:
                 # expired token that could not be refreshed), so it did
                 # not go through. Say that, say what to do, and put it
                 # on the health record the app reads.
-                self._note_connection_problem("calendar" if is_cal else "email")
+                label = "calendar" if is_cal else "email"
+                self._note_connection_problem(label)
+                # WP64: the owner cannot reconnect Google from the app;
+                # support renews it. Say which of the two is true now.
                 return ExecutionOutcome(
                     False,
                     "reconnect",
                     "It didn't go through: your Google connection needs "
                     "reconnecting. Nothing was "
                     + ("booked" if is_cal else "sent")
-                    + ". Reconnect Google in Connected Apps, then ask me "
-                    "to try again.",
+                    + ". "
+                    + reconnect_help(told := self.support_told(label)),
+                    support_told=told,
                 )
             if (
                 action_type == calendar_invite.CALENDAR_CREATE

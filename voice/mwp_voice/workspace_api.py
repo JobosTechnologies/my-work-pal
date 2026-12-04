@@ -1046,6 +1046,7 @@ class WorkspaceApiService:
                 "stage": outcome.stage,
                 "message": outcome.message,
                 "message_id": outcome.message_id,
+                "support_told": outcome.support_told,
             },
         }
 

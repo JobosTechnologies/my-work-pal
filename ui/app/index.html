@@ -7081,9 +7081,26 @@ Sample Co</div>
     // must never make a failure vanish (first live call, 2026-12-03).
     var outcomes = {};
     var outcomeOrder = [];
-    function keepOutcome(item, chipClass, chipText, text){
+    function keepOutcome(item, chipClass, chipText, text, support){
       if (!outcomes[item.id]) outcomeOrder.push(item.id);
-      outcomes[item.id] = { item: item, chipClass: chipClass, chipText: chipText, text: text };
+      outcomes[item.id] = { item: item, chipClass: chipClass, chipText: chipText, text: text, support: support || null };
+    }
+    // WP64: there is no self-serve Google reconnect; support renews it.
+    // The worker says whether support was already told.
+    function reconnectText(isCal, told){
+      return (isCal ? 'Not booked.' : 'Not sent.') + ' Your Google connection needs reconnecting. '
+        + (told
+          ? 'Our support team has been told and will reconnect it within one business day.'
+          : 'Email support@jobos.us and we’ll reconnect it within one business day.')
+        + ' Then ask WorkPal to try again.';
+    }
+    function supportLink(what){
+      var link = make('a', 'mwp-btn mwp-btn--primary', 'Email support');
+      link.href = 'mailto:support@jobos.us?subject=' +
+        encodeURIComponent('Reconnect my ' + what + ' - WorkPal') +
+        '&body=' + encodeURIComponent('Please reconnect my ' + what + ' for WorkPal.');
+      link.setAttribute('aria-label', 'Email support to reconnect your ' + what);
+      return link;
     }
     function outcomeCard(o){
       var card = make('article', 'mwp-panel mwp-panel--attention');
@@ -7097,6 +7114,7 @@ Sample Co</div>
       msg.setAttribute('role', 'status');
       card.appendChild(msg);
       var foot = make('div', 'mwp-panel__foot');
+      if (o.support) foot.appendChild(supportLink(o.support));
       var dismiss = make('button', 'mwp-btn mwp-btn--secondary', 'Dismiss');
       dismiss.type = 'button';
       dismiss.addEventListener('click', function(){
@@ -7407,10 +7425,14 @@ Sample Co</div>
             chip.className = reached ? 'mwp-status mwp-status--attention' : 'mwp-status mwp-status--critical';
             chip.textContent = reached ? 'Check calendar' : 'Not booked';
             setNote(chip.textContent + '. ' + res.data.execution.message);
+            // WP64: a reconnect line comes from the worker, which knows
+            // whether support was already told; there is no self-serve
+            // reconnect, so the app never invents one.
             keepOutcome(item, chip.className, chip.textContent, res.data.execution.stage === 'reconnect'
-              ? 'Not booked. Your Google connection needs reconnecting. Reconnect Google in Connected Apps, then ask WorkPal to try again.'
+              ? reconnectText(true, res.data.execution.support_told)
               : chip.textContent + '. ' + res.data.execution.message
-                + (reached ? ' Check your calendar before asking WorkPal again.' : ' Nothing was booked. Ask WorkPal to set it up again.'));
+                + (reached ? ' Check your calendar before asking WorkPal again.' : ' Nothing was booked. Ask WorkPal to set it up again.'),
+              res.data.execution.stage === 'reconnect' && !res.data.execution.support_told ? 'calendar' : null);
           } else {
             var why = res.data.execution && res.data.execution.message ? res.data.execution.message : '';
             var failed = res.data.state === 'failed';
@@ -7422,14 +7444,15 @@ Sample Co</div>
               : failed ? 'mwp-status mwp-status--critical' : 'mwp-status';
             chip.textContent = mayHaveSent ? 'Not confirmed' : failed ? 'Did not go through' : 'Approved';
             var text = stage === 'reconnect'
-              ? 'Not sent. Your Google connection needs reconnecting. Reconnect Google in Connected Apps, then ask WorkPal to try again.'
+              ? reconnectText(false, res.data.execution.support_told)
               : mayHaveSent
               ? 'We couldn’t confirm whether this went through. Check your Sent mail before asking WorkPal again.'
               : failed
               ? 'It did not go through' + (why ? ': ' + why : '.') + ' Nothing was sent. Ask WorkPal to set it up again.'
               : 'Approved, but it did not run' + (why ? ': ' + why : '.') + ' Nothing was sent yet.';
             setNote(text);
-            keepOutcome(item, chip.className, chip.textContent, text);
+            keepOutcome(item, chip.className, chip.textContent, text,
+              stage === 'reconnect' && !res.data.execution.support_told ? 'email' : null);
           }
           setTimeout(refresh, 2000);
         } else if (res.status === 409 && res.data.error === 'pin_required'){
