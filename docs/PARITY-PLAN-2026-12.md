@@ -580,7 +580,7 @@ with QuickBooks first, and the changes are folded in below.
 | HubSpot and Outlook connect and read | WP79a-2 | the week of 2026-12-14 |
 | Writes (invoice, deal update, Outlook draft), behind the owner's yes | WP79b | the week of 2026-12-14 |
 | Owner-added brief questions, in the app | WP79c-1 (built) | the week of 2026-12-14 |
-| Owner-added brief questions, on a call and in Slack | WP79c-2 | the week of 2026-12-14 |
+| Owner-added brief questions, on a call and in Slack | WP79c-2 (built) | the week of 2026-12-14 |
 | Real owners on QuickBooks (Intuit production keys on the auth config) | operator sitting | before WP79a's step 5 |
 | Outlook as the owner's main mailbox | WP73 on the Composio connection | the week of 2026-12-21 |
 | Square and Calendly | WP79d | the week of 2026-12-21 |
@@ -746,6 +746,7 @@ never chased.
 | The owner's own words inside QuickBooks' invoice email (QuickBooks' tool has no message field) | WP79d | the week of 2026-12-21 |
 | Create an invoice; record a payment in QuickBooks | WP79d | the week of 2026-12-21 |
 | A standing weekly chase of unpaid invoices | WP79e (owner-set routines) | the week of 2026-12-21 |
+| Owner questions on any schedule and more than three (today: three, in the morning brief; MyCo runs plain-language jobs on any schedule) | WP79e (owner-set routines) | the week of 2026-12-21 |
 | Editing a change on the card in the app before the yes (on a call, WorkPal cancels and proposes it again) | WP79b-3b (done) | the week of 2026-12-14 |
 | A text-message reminder to the customer | the text channel (deferred) | named with the text channel |
 | The invoice re-check before sending compares the amount too, so a partial payment after the yes stops it | WP79b-3a (done) | the week of 2026-12-14 |
@@ -1042,11 +1043,66 @@ WP79c-1 is not proven.
    proven by tests only.
 3. Remove it: the next brief no longer says it.
 
-### WP79c-2: brief questions on a call and in Slack (week of 2026-12-14)
+### WP79c-2: brief questions on a call and in Slack
 
-Tools to add, list and remove a question, on the same checks. The
-read-back comes after the trial run: "Each morning I'll tell you …, from
-HubSpot. Today: … Shall I add it?" Added only after a yes.
+**Do:**
+
+- **Add by voice.** "Add to my brief: who owes me money." WorkPal says
+  "One moment, I'll see if I can answer that.", runs the read and the
+  WP79c-1 checks, then reads back: "Each morning I'll check QuickBooks
+  and answer: 'Who owes me money?' Today: … Shall I add it?" After a
+  yes: "Done. You'll hear 'Who owes me money?' in tomorrow's brief."
+- **Exactly what was read back, after the owner's own yes.** The checked
+  question is held for ten minutes in the workspace
+  (`.brief-question-pending.json`, 0600), for the channel it was read
+  back on. `add_brief_question` takes no words, so the model can't change
+  the question. It adds only after the owner's own clear yes, spoken or
+  typed after the read-back and judged in code by the approval path's
+  classifier ("sure" asks again). The model can't add in the same turn
+  as the check. The hold is claimed by an atomic rename, so a yes on a
+  call and in Slack can't both add it; room and repeats are checked
+  again.
+- **List and remove.** "You have two: 'Who owes me money?' from
+  QuickBooks, and …". Empty: "You haven't added any brief questions
+  yet. Just say 'add to my brief' and the question." Remove by the
+  owner's words. Not their exact words: "Remove '…'?" first, and
+  nothing is removed until they confirm (judged by the model, not by
+  code; a removed question can simply be added again). Unclear: "Which one: 'A', 'B'
+  or 'C'?".
+  Removed: "Removed 'Who owes me money?'. It's out of your brief from
+  tomorrow." (The owner hears which one went.)
+- **Slack.** The same four tools. The owner's typed yes is enough here:
+  it is not an approval, it changes only WorkPal's own brief, never the
+  queue. The record says "slack".
+- Refusals and noted requests are the same as in WP79c-1. An unverified
+  caller can't use these tools.
+
+**Flag:** the same `MWP_BRIEF_QUESTIONS=1`. Off: the call and Slack
+prompts are unchanged; the four tools exist but refuse ("isn't switched
+on for your business yet").
+
+**Deploy (RoseDen):** the code is worker only (Slack runs on the
+worker too). Then the web, for the one empty-state line in the app.
+1. Worker, with the flag as it is now (RoseDen confirms its state on
+   both services).
+2. MetaMuse: one normal call and one Slack message, both unchanged.
+3. Web (text only).
+4. Leave `MWP_BRIEF_QUESTIONS` unset until a read is live.
+
+**Rollback:** unset the flag on the worker, or redeploy the previous
+worker. The web line can stay. A leftover `.brief-question-pending.json`
+expires in ten minutes and nothing reads it with the flag off.
+
+**Proof:** waits on a read live on the pilot: QuickBooks once RoseDen
+sets `MWP_COMPOSIO_AUTH_QUICKBOOKS` and the owner connects it, or a hub
+flow listed for the pilot. Until then, report WP79c-2 as not proven.
+When it's live, with the flag on:
+1. On a call, ask to add a question and hear the read-back. Say "sure":
+   it is not added. Say "yes": it shows in Settings.
+2. Remove it with words that differ from the question: hear "Remove
+   '…'?" first, then confirm.
+3. In Slack, add one and see it in Settings, recorded as "slack" in
+   `brief-questions.json`.
 
 ### WP79e: owner-set routines (week of 2026-12-21)
 

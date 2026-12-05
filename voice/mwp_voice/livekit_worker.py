@@ -735,6 +735,27 @@ class _FreeAgent:
                 return await asyncio.to_thread(self._mwp_state.hub_lookup, source, query)
 
             @function_tool()
+            async def brief_questions(self) -> str:
+                """The owner's own morning-brief questions."""
+                return await asyncio.to_thread(self._mwp_state.brief_questions)
+
+            @function_tool()
+            async def check_brief_question(self, question: str, source: str, query: str = "") -> str:
+                """Try one morning-brief question now, before adding it. source: a source id from hub_sources. query: words to look for, when that source takes them, else empty."""
+                # A read and one model turn: off the voice loop.
+                return await asyncio.to_thread(self._mwp_state.check_brief_question, question, source, query)
+
+            @function_tool()
+            async def add_brief_question(self) -> str:
+                """Add the brief question just read back, only after the owner's clear yes to it."""
+                return await asyncio.to_thread(self._mwp_state.add_brief_question)
+
+            @function_tool()
+            async def remove_brief_question(self, question: str) -> str:
+                """Remove one of the owner's brief questions, by their words."""
+                return await asyncio.to_thread(self._mwp_state.remove_brief_question, question)
+
+            @function_tool()
             async def search_meetings(self, question: str, person: str = "", since: str = "") -> str:
                 """Search the owner's past meeting notes to answer what was said or decided. person: a name if the owner asked about someone, else empty. since: YYYY-MM-DD if the owner gave a time frame, else empty. Reads only."""
                 return self._mwp_state.search_meetings(question, person, since)

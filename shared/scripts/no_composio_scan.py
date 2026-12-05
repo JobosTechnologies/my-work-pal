@@ -64,6 +64,7 @@ BRIDGE_FILES = frozenset({
     "tests/test_composio_writes_wp79b3b.py",
     # WP79c: the owner's brief questions, tested on the real app reads.
     "tests/test_brief_questions_wp79c.py",
+    "tests/test_brief_questions_voice_wp79c2.py",
 })
 # WP78b: the web service names the bridge but must never hold its key
 # or load an SDK. In these files only those references still fail.

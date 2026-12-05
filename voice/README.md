@@ -1711,8 +1711,15 @@ Phase C):
   question that can't be answered is not kept, and the request is noted.
 - The brief says them after QuickBooks' line, inside the three spoken
   lines. Store: `brief-questions.json` (0600) in the workspace.
-- Switch: `MWP_BRIEF_QUESTIONS=1` on the worker and the web. Call and
-  Slack tools are WP79c-2.
+- Switch: `MWP_BRIEF_QUESTIONS=1` on the worker and the web.
+
+**WP79c-2: brief questions on a call and in Slack.**
+
+- Tools: `brief_questions`, `check_brief_question`, `add_brief_question`,
+  `remove_brief_question`. Check runs the read now and holds the question
+  for ten minutes while it is read back; add takes no words and adds
+  exactly that, after the owner's yes.
+- The prompt line appears only with the switch on and a read available.
 
 ## Run the proof
 
