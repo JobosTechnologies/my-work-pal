@@ -1584,6 +1584,7 @@ body[data-view="customize"] .customview { display: block; }
 .ds .mwp-envelope dt { color: var(--text-muted); }
 .ds .mwp-envelope dd { margin: 0; color: var(--text); min-width: 0; overflow-wrap: break-word; }
 .ds .mwp-envelope--app { grid-template-columns: minmax(72px, max-content) 1fr; }
+.ds .mwp-envelope--app dd { white-space: pre-line; }
 .ds .mwp-draft { margin-top: var(--space-16); padding: var(--space-16); background: var(--surface-raised); border-radius: var(--radius-control); font-size: 14px; line-height: 21px; color: var(--text); white-space: pre-line; }
 .ds .mwp-attach { display: inline-flex; align-items: center; gap: 6px; margin-top: var(--space-12); font-size: 13px; color: var(--text); }
 .ds .mwp-attach .mwp-icon { color: var(--text-muted); }
@@ -5908,11 +5909,15 @@ Sample Co</div>
       // WP79b: what a connected app can change once its writes are on.
       var WRITE_DETAILS = {
         "outlook": ["Saves email drafts for your yes", "Next: sending from Outlook after your yes"],
-        "hubspot": ["Updates a deal’s stage, amount or close date, after your yes", "Next: notes and new deals"],
+        "hubspot": ["Updates a deal’s stage, amount or close date, after your yes", "Next: adding notes, tasks, new contacts and new deals, after your yes"],
         "quickbooks": ["Emails an invoice to your customer again, after your yes and your PIN"]
       };
       if (window.mwpAppWrites && window.mwpAppWrites[key] && WRITE_DETAILS[key]){
         details = { "read": details.read, "change": WRITE_DETAILS[key] };
+        // WP79b-2: new HubSpot records have their own switch.
+        if (key === 'hubspot' && window.mwpAppRecords && window.mwpAppRecords.hubspot){
+          details.change = [WRITE_DETAILS.hubspot[0], "Adds notes, tasks, contacts and deals, after your yes"];
+        }
       }
       var nameEl = card.querySelector('.app-card__name');
       var useEl = card.querySelector('.app-card__use');
@@ -6290,6 +6295,8 @@ Sample Co</div>
         var writes = !!(s.connected && !s.paused && s.writes);
         window.mwpAppWrites = window.mwpAppWrites || {};
         window.mwpAppWrites[key] = writes;
+        window.mwpAppRecords = window.mwpAppRecords || {};
+        window.mwpAppRecords[key] = writes && !!s.records;
         var guard = document.querySelector('[data-app-tile][data-app-key="' + key + '"] .app-card__guard');
         if (guard && guard.lastChild && guard.lastChild.nodeType === 3){
           guard.lastChild.nodeValue = writes ? 'Nothing changes without your yes' : 'Reads only · nothing changes without your yes';
@@ -6361,7 +6368,7 @@ Sample Co</div>
         state = {};
         Object.keys(APPS).forEach(function(key){
           var one = s.apps[key] || {};
-          state[key] = { available: one.available === true, connected: one.connected === true, paused: one.paused === true, own_app: one.own_app === true, writes: one.writes === true };
+          state[key] = { available: one.available === true, connected: one.connected === true, paused: one.paused === true, own_app: one.own_app === true, writes: one.writes === true, records: one.records === true };
         });
         render();
       });
@@ -8064,6 +8071,10 @@ Sample Co</div>
       var APP_WORDS = {
         'outlook.draft': { approve: 'Approve and save draft', yes: 'Yes, save it', done: 'Saved to drafts', notYet: 'Not saved.', where: 'your Outlook drafts', nothing: 'Nothing was saved.', pending: 'Nothing is saved' },
         'hubspot.deal_update': { approve: 'Approve and update', yes: 'Yes, update it', done: 'Updated', notYet: 'Not updated.', where: 'HubSpot', nothing: 'Nothing was changed.', pending: 'Nothing changes' },
+        'hubspot.note': { approve: 'Approve and add note', yes: 'Yes, add it', done: 'Note added', notYet: 'Not added.', where: 'the deal in HubSpot', nothing: 'Nothing was added.', pending: 'Nothing is added' },
+        'hubspot.task': { approve: 'Approve and add task', yes: 'Yes, add it', done: 'Task added', notYet: 'Not added.', where: 'the deal in HubSpot', nothing: 'Nothing was added.', pending: 'Nothing is added' },
+        'hubspot.contact_create': { approve: 'Approve and add contact', yes: 'Yes, add them', done: 'Contact added', notYet: 'Not added.', where: 'HubSpot contacts', nothing: 'Nothing was added.', pending: 'Nothing is added' },
+        'hubspot.deal_create': { approve: 'Approve and create deal', yes: 'Yes, create it', done: 'Deal created', notYet: 'Not created.', where: 'HubSpot deals', nothing: 'Nothing was created.', pending: 'Nothing is created' },
         'quickbooks.send_invoice': { approve: 'Approve and send invoice', yes: 'Yes, send it', done: 'Sent', notYet: 'Not sent.', where: 'QuickBooks', nothing: 'Nothing was sent.', pending: 'Nothing is sent' }
       };
       var isApp = item.kind === 'app' && Object.prototype.hasOwnProperty.call(APP_WORDS, item.app_action);
@@ -8126,6 +8137,14 @@ Sample Co</div>
         card.appendChild(fileEnv);
       }
       var appRows = isApp ? (item.rows || []).filter(function(r){ return r && r.length === 2; }) : [];
+      // WP79b-2: a note is shown like an email body, line breaks kept.
+      var noteBody = '';
+      if (isApp && item.app_action === 'hubspot.note'){
+        appRows = appRows.filter(function(r){
+          if (r[0] === 'Note'){ noteBody = String(r[1]); return false; }
+          return true;
+        });
+      }
       if (isApp && appRows.length){
         var appEnv = make('dl', 'mwp-envelope mwp-envelope--app');
         appRows.forEach(function(r){
@@ -8134,6 +8153,7 @@ Sample Co</div>
         });
         card.appendChild(appEnv);
       }
+      if (noteBody) card.appendChild(make('div', 'mwp-draft', noteBody));
       if (!isCal && !isFile && !isApp && (item.to || item.subject)){
         var env = make('dl', 'mwp-envelope');
         if (item.to){ env.appendChild(make('dt', null, 'To')); env.appendChild(make('dd', null, item.to)); }

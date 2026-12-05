@@ -41,6 +41,11 @@ MEDIUM_RISK_TYPES: set[str] = {
     # business and the card says how to set it back.
     "outlook.draft",
     "hubspot.deal_update",
+    # WP79b-2: new records in the owner's own HubSpot; they reach nobody.
+    "hubspot.note",
+    "hubspot.task",
+    "hubspot.contact_create",
+    "hubspot.deal_create",
     "drive.upload",
     # WP33 writes, calibrated like drive.upload / contacts.create: they
     # change only the owner's own workspace content, reach nobody
@@ -131,6 +136,10 @@ _ACTION_EXPLANATIONS: dict[str, str] = {
     "files.get": "Reading one file's metadata changes nothing.",
     "outlook.draft": "Saving a draft in the owner's Outlook sends nothing; delete the draft to undo it.",
     "hubspot.deal_update": "Changing a deal's stage, amount or close date in HubSpot overwrites those values; the card says what to set them back to. It reaches nobody outside the business.",
+    "hubspot.note": "Adding a note to a deal in the owner's HubSpot; delete the note to undo it. It reaches nobody.",
+    "hubspot.task": "Adding a task to a deal in the owner's HubSpot; delete the task to undo it. It reaches nobody.",
+    "hubspot.contact_create": "Adding a contact to the owner's HubSpot; delete the contact to undo it. It reaches nobody.",
+    "hubspot.deal_create": "Creating a deal in the owner's HubSpot; delete the deal to undo it. It reaches nobody.",
     "quickbooks.send_invoice": "QuickBooks emails the invoice to the customer. It reaches someone outside the business and can't be unsent.",
     "slack.post": "Posting to Slack puts a message in front of other people and cannot be reliably unsent; deleting it later does not unnotify anyone.",
     "slack.list": "Listing Slack channels and DMs reads membership without changing anything.",

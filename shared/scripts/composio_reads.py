@@ -291,10 +291,13 @@ def _customer_answer(data: Any, query: str, today: date, quiet_after: int = 14,
 HUBSPOT_VERSION = "20261116_01"
 QUIET_AFTER = 14     # the business's stale_threshold_days, as the local pipeline uses it
 # "Quiet" means no contact: HubSpot's last-contacted date, then its last
-# activity, and only then the last edit (workflows touch that one).
-_CONTACT_PROPS = ("notes_last_contacted", "notes_last_updated", "hs_lastmodifieddate")
+# logged activity. Never the last edit: any edit (a workflow's, WorkPal's
+# own) changes that, so a deal could look active when nobody has spoken
+# to the customer. A deal with neither is measured from the day it was
+# created, and says "no contact logged since it was created" (WP79b-2).
+_CONTACT_PROPS = ("notes_last_contacted", "notes_last_updated")
 _DEAL_PROPS = ["dealname", "amount", "dealstage", "closedate", *_CONTACT_PROPS,
-               "deal_currency_code"]
+               "createdate", "deal_currency_code"]
 _STAGES = {
     "appointmentscheduled": "appointment scheduled", "qualifiedtobuy": "qualified to buy",
     "presentationscheduled": "presentation scheduled",
@@ -309,6 +312,7 @@ class Deal:
     currency: str
     stage: str
     quiet_days: int | None
+    never_contacted: bool = False   # no contact logged: quiet_days counts from creation
 
 
 def _hubspot_rows(data: Any, must: str) -> list[Mapping[str, Any]]:
@@ -368,11 +372,14 @@ def _deals(data: Any, today: date) -> list[Deal]:
         raw = p.get("amount")
         amount = _money(raw) if raw not in (None, "") else None
         touched = next((d for d in (_hs_day(p.get(k)) for k in _CONTACT_PROPS) if d), None)
+        never = touched is None
+        if never:
+            touched = _hs_day(p.get("createdate"))
         stage = str(p.get("dealstage") or "")
         out.append(Deal(_plain(p.get("dealname")) or "a deal", amount,
                         str(p.get("deal_currency_code") or "").upper()[:3],
                         _STAGES.get(stage, ""),
-                        (today - touched).days if touched else None))
+                        (today - touched).days if touched else None, never))
     return out
 
 
@@ -396,7 +403,10 @@ def _deal_item(d: Deal, quiet_after: int = QUIET_AFTER) -> str:
         bits.append(say_money(d.amount, d.currency))
     if d.stage:
         bits.append(d.stage)
-    if _quiet(d, quiet_after):
+    if d.never_contacted:
+        bits.append("no contact logged in HubSpot"
+                    + (f" since it was created {span(d.quiet_days)} ago" if d.quiet_days else ""))
+    elif _quiet(d, quiet_after):
         bits.append(f"quiet for {span(d.quiet_days)}")
     return ", ".join(bits)
 
@@ -443,7 +453,13 @@ def _open_deals_answer(data: Any, query: str, today: date, quiet_after: int = 14
     if quiet:
         lines.append(f"{len(quiet)} of them {'have' if len(quiet) != 1 else 'has'} gone "
                      f"quiet for more than {span(quiet_after)}.")
-    shown = sorted(deals, key=lambda d: -(d.quiet_days or 0))[:MAX_SPOKEN_ITEMS]
+    never = [d for d in quiet if d.never_contacted]
+    if never:
+        lines.append(f"({len(never)} of those {'have' if len(never) != 1 else 'has'} no contact "
+                     "logged at all.)")
+    # The quietest first, then the rest.
+    shown = sorted(deals, key=lambda d: (0 if _quiet(d, quiet_after) else 1,
+                                         -(d.quiet_days or 0)))[:MAX_SPOKEN_ITEMS]
     lines += ["- " + _deal_item(d, quiet_after) for d in shown]
     if n > len(shown):
         lines.append(f"(and {n - len(shown)} more)")

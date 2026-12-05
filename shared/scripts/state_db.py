@@ -65,6 +65,8 @@ NON_IDEMPOTENT_ACTIONS = frozenset({
     # WP79b app writes: a failure after the app was called may still
     # have landed (a draft saved, a deal changed, an invoice emailed).
     "outlook.draft", "hubspot.deal_update", "quickbooks.send_invoice",
+    # WP79b-2: a create that failed may still have made the record.
+    "hubspot.note", "hubspot.task", "hubspot.contact_create", "hubspot.deal_create",
 })
 _EXTERNAL_PREFIXES = ("gmail.", "mail.", "calendar.", "drive.", "files.", "contacts.", "notion.")
 _CREATING_VERBS = ("send", "create", "draft", "upload", "add_property")

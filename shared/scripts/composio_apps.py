@@ -233,6 +233,9 @@ def status(root: Path, env: Mapping[str, str] | None = None) -> dict[str, Any]:
             "own_app": str(env.get(app.own_app_env, "")).strip() == "1",
             # WP79b: whether changes in this app are switched on.
             "writes": app.key in writes_on,
+            # WP79b-2: new HubSpot records (notes, tasks, contacts, deals).
+            "records": app.key == "hubspot" and composio_writes.type_on(
+                composio_writes.NEW_CONTACT, env),
         }
     return {"apps": apps}
 

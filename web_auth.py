@@ -2194,7 +2194,8 @@ class AuthService:
     def apps_status_for(self, owner_id: str) -> tuple[int, dict]:
         """(status, payload) for GET /api/apps/connections."""
         empty = {"apps": {k: {"available": False, "connected": False, "paused": False,
-                              "own_app": False, "writes": False}
+                              "own_app": False, "writes": False,
+                              "records": False}
                           for k in self.CONNECTABLE_APPS}}
         if not self.config.composio_apps:
             # Off here: no worker round-trip on every app load. A
@@ -2222,6 +2223,7 @@ class AuthService:
                 "paused": bool(one.get("paused")),
                 "own_app": bool(one.get("own_app")),
                 "writes": bool(one.get("writes")),
+                "records": bool(one.get("records")),
             }
         return 200, {"apps": out}
 
