@@ -219,6 +219,9 @@ def status(root: Path, env: Mapping[str, str] | None = None) -> dict[str, Any]:
     """What the app shows, per app. Never ids."""
     env = os.environ if env is None else env
     on = enabled(env)
+    import composio_writes  # WP79b; imported here, it imports this module
+
+    writes_on = composio_writes.apps_on(env)
     apps = {}
     for app in APPS.values():
         connected = read_record(root, app) is not None
@@ -228,6 +231,8 @@ def status(root: Path, env: Mapping[str, str] | None = None) -> dict[str, Any]:
             "paused": connected and not on,
             # Whose name the app's own screen shows (see App.own_app_env).
             "own_app": str(env.get(app.own_app_env, "")).strip() == "1",
+            # WP79b: whether changes in this app are switched on.
+            "writes": app.key in writes_on,
         }
     return {"apps": apps}
 

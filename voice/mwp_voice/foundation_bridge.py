@@ -93,7 +93,7 @@ class SpokenPreview:
             from .calendar_invite import marks_spoken
 
             return marks_spoken(self.calendar_marks, text)
-        if self.kind in ("sheet", "doc"):
+        if self.kind in ("sheet", "doc", "app"):
             import re as _re
 
             said = _re.sub(r"\s+", " ", text or "")
@@ -111,7 +111,7 @@ class SpokenPreview:
         local time, the place and every guest address spelled out."""
         if self.kind == "calendar":
             return self.calendar_readback
-        if self.kind in ("sheet", "doc"):
+        if self.kind in ("sheet", "doc", "app"):
             return self.file_readback
         return (
             f"To confirm: I will send an email to {self.to}, "
@@ -534,6 +534,8 @@ class VoiceBridge:
 
         from datetime import datetime, timezone as _tz
 
+        from . import app_writes
+
         from . import calendar_invite, google_files
 
         now = datetime.now(_tz.utc)
@@ -566,6 +568,15 @@ class VoiceBridge:
                     "file_marks": google_files.readback_marks(action_type, payload),
                     "card": card,
                 }
+            elif app_writes.owns(action_type, payload):
+                # WP79b: a change in a connected app, in its own words.
+                card = app_writes.card_fields(action_type, payload)
+                calendar_extra = {
+                    "kind": "app",
+                    "file_readback": app_writes.readback(action_type, payload),
+                    "file_marks": app_writes.readback_marks(action_type, payload),
+                    "card": card,
+                }
             items.append(
                 SpokenPreview(
                     action_id=str(fresh["id"]),
@@ -578,7 +589,11 @@ class VoiceBridge:
                     risk_text=(
                         f"{risk_level} — {get_risk_explanation(action_type, risk_level)}"
                     ),
-                    reversal=review_queue._reversal_hint(action_type),
+                    reversal=(
+                        app_writes.undo_line(action_type, payload)
+                        if app_writes.owns(action_type, payload)
+                        else review_queue._reversal_hint(action_type)
+                    ),
                     to=payload.get("to"),
                     subject=payload.get("subject"),
                     body=str(payload.get("body") or ""),
@@ -926,6 +941,12 @@ class VoiceBridge:
             return google_files.payload_problem(
                 str(action.get("type")), action.get("payload") or {}
             )
+        from . import app_writes
+
+        if str(action.get("type") or "") in app_writes.WRITE_TYPES:
+            return app_writes.payload_problem(
+                str(action.get("type")), action.get("payload") or {}
+            )
         return None
 
     def calendar_vendor(self) -> str:
@@ -1118,6 +1139,59 @@ class VoiceBridge:
             plan.title, plan.payload(), summary=plan.summary(),
         )
 
+    # -- WP79b: changes in the owner's connected apps ---------------------
+
+    def app_writes(self) -> tuple[str, ...]:
+        """The app writes this business may be offered now (flag and connection)."""
+        from . import app_writes
+
+        return app_writes.offered(self._root)
+
+    def _queue_app_write(self, action_type: str, payload: dict[str, Any]) -> dict[str, Any]:
+        from . import app_writes
+        import state_db
+
+        plan = app_writes.planned(action_type, payload)
+        return state_db.create_pending_action(
+            self._config, plan.action_type, "connected_app", plan.target, plan.payload,
+            summary=plan.summary,
+        )
+
+    def propose_outlook_draft(self, to: str, subject: str, body: str) -> dict[str, Any]:
+        """Queue an Outlook draft (saves nothing until the owner's yes).
+
+        Raises app_writes.WriteRefused with a sentence to say."""
+        from . import app_writes
+
+        if not app_writes.available(self._root, app_writes.OUTLOOK_DRAFT):
+            raise app_writes.WriteRefused("I can't save Outlook drafts here yet.")
+        payload = app_writes.plan_outlook_draft(self._root, to, subject, body)
+        return self._queue_app_write(app_writes.OUTLOOK_DRAFT, payload)
+
+    def propose_deal_update(self, deal: str, stage: str = "", amount: str = "",
+                            close_date: str = "") -> dict[str, Any]:
+        """Queue a change to one open HubSpot deal, found by name in code."""
+        from datetime import datetime
+
+        from . import app_writes
+
+        if not app_writes.available(self._root, app_writes.DEAL_UPDATE):
+            raise app_writes.WriteRefused("I can't change HubSpot deals here yet.")
+        payload = app_writes.plan_deal_update(
+            self._root, deal, stage=stage, amount=amount, close_date=close_date,
+            today=datetime.now(self.owner_timezone()).date(),
+        )
+        return self._queue_app_write(app_writes.DEAL_UPDATE, payload)
+
+    def propose_invoice_send(self, customer: str, number: str = "") -> dict[str, Any]:
+        """Queue QuickBooks emailing one unpaid invoice to the customer again."""
+        from . import app_writes
+
+        if not app_writes.available(self._root, app_writes.SEND_INVOICE):
+            raise app_writes.WriteRefused("I can't send QuickBooks invoices here yet.")
+        payload = app_writes.plan_invoice_send(self._root, customer, number)
+        return self._queue_app_write(app_writes.SEND_INVOICE, payload)
+
     def propose_calendar_invite(
         self,
         title: str,
@@ -1201,6 +1275,8 @@ class VoiceBridge:
                 "not_approved",
                 f"Action is {action.get('state')!r}; only an approved action can run.",
             )
+        from . import app_writes
+
         from . import calendar_invite, google_files
 
         action_type = str(action.get("type") or action.get("action_type") or "")
@@ -1231,6 +1307,32 @@ class VoiceBridge:
                     "Cancel it and ask me to set it up again.",
                 )
             call = google_files.provider_call
+        elif action_type in app_writes.WRITE_TYPES:
+            # WP79b: checked against the app again BEFORE anything is
+            # claimed: same connection, same deal values, invoice still
+            # unpaid and to the same address. Otherwise nothing runs.
+            writer = app_writes.AppWriter(self._root, self._config)
+            problem = writer.check(action)
+            if problem is not None:
+                return ExecutionOutcome(
+                    False, "invalid",
+                    f"{problem} {app_writes.nothing_line(action_type)}",
+                )
+            result = run_approved(self._config, action, writer, writer.call,
+                                  check_capability=False)
+            if result.ok:
+                return ExecutionOutcome(
+                    True, "executed", app_writes.done_line(action_type, payload),
+                    ((result.result or {}).get("data") or {}).get("id") or None,
+                )
+            if result.stage in ("call", "provider"):
+                # The app may have been reached: never "nothing changed".
+                return ExecutionOutcome(
+                    False, result.stage, app_writes.unconfirmed_line(action_type, payload))
+            return ExecutionOutcome(
+                False, result.stage,
+                f"It didn't go through. {app_writes.nothing_line(action_type)}",
+            )
         else:
             # Never claimed: the action stays approved, untouched.
             return ExecutionOutcome(

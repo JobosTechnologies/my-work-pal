@@ -664,13 +664,13 @@ and `MWP_COMPOSIO_AUTH_OUTLOOK` on the worker, and
 
 | Gap | Package | Date |
 |---|---|---|
-| Writes: deal updates, Outlook drafts, the payment reminder, behind the owner's yes | WP79b | the week of 2026-12-14 |
+| Writes: deal updates, Outlook drafts, the payment reminder, behind the owner's yes | WP79b (done) | the week of 2026-12-14 |
 | Owner-added brief questions | WP79c | the week of 2026-12-14 |
 | Outlook as the main mailbox (brief and replies, as with Gmail) | WP73 on this connection | the week of 2026-12-21 |
 | The brief reads the Outlook calendar too | WP73 | the week of 2026-12-21 |
 | Promises made in Outlook email are caught, as with Gmail | WP73 | the week of 2026-12-21 |
 | "Find an email" can say what the email says (the body), as with Gmail | WP73 | the week of 2026-12-21 |
-| A quiet-deal follow-up offered on the call | WP79b | the week of 2026-12-14 |
+| A quiet-deal follow-up offered on the call | WP79b (done) | the week of 2026-12-14 |
 
 **Proof:**
 
@@ -682,6 +682,97 @@ and `MWP_COMPOSIO_AUTH_OUTLOOK` on the worker, and
 4. The log shows no "shape WorkPal doesn't read" warning for any of the
    four tools.
 5. Disconnect both; the accounts are gone at Composio.
+
+### WP79b: changes in connected apps, after the owner's yes
+
+**Do:** three writes, and nothing else ever runs. Each is planned in code
+from the owner's words, queued, read back in full, and run only after the
+owner's yes, on the same gate as an email (`run_approved`, the
+guardrail's single-use grant, the audit row).
+
+| Write | Composio tool | Risk | Read back |
+|---|---|---|---|
+| Save an Outlook draft (`outlook.draft`) | `OUTLOOK_CREATE_DRAFT` | medium | the address, the subject, the whole text; "It won't be sent." |
+| Change one open HubSpot deal's stage, amount or close date (`hubspot.deal_update`) | `HUBSPOT_UPDATE_DEAL` | medium | each change, from → to |
+| QuickBooks emails an unpaid invoice to the customer again (`quickbooks.send_invoice`) | `QUICKBOOKS_SEND_INVOICE` | high: the PIN | the number, the amount, the due date, and the address it goes to |
+
+- **The deal and the invoice are found in code** from the name the owner
+  says, never from an id the model typed. More than one match: WorkPal
+  asks which. A deal on the owner's own stages is refused plainly.
+- **The approval covers exactly what runs.** The invoice goes to the
+  address that was read back (`send_to`), never QuickBooks' later choice.
+  The approval names the connected account.
+- **Checked again before anything is claimed:**
+  - the app's writes are still on;
+  - it is still connected on the same account;
+  - the deal still has the values that were read back;
+  - the invoice is still unpaid and still goes to the same address.
+
+  Otherwise: "Nothing was changed" (or "saved", or "sent"), and the item
+  is not claimed.
+- **A failure once Composio was called says "check".** For example: "I
+  couldn't confirm the invoice went out. Please check invoice 1042 in
+  QuickBooks before sending again". It is final and never re-run.
+- **On the call:** after quiet deals are named, WorkPal offers to draft a
+  follow-up. It looks the contact up first and asks which mailbox when
+  it doesn't know.
+- **In the app:**
+  - each change has its own card, with an undo line;
+  - each app's "what it can change" lines follow its switch;
+  - a card stops saying "Reads only" once that app's changes are on.
+
+**Flag:** `MWP_COMPOSIO_WRITES=outlook,hubspot,quickbooks` on the worker,
+one app at a time, on top of `MWP_COMPOSIO_APPS`. The customer-facing
+invoice email can stay off on its own.
+
+**Edge:** every change is read back and waits for the owner's yes. The
+invoice email also needs the PIN, and is re-checked so a paid invoice is
+never chased.
+
+**Gaps:**
+
+| Gap | Package | Date |
+|---|---|---|
+| A note on a deal; a new deal, contact or task in HubSpot | WP79b-2 | the week of 2026-12-14 |
+| Deals on the owner's own pipeline stages | WP79b-2 | the week of 2026-12-14 |
+| Sending from Outlook after the yes (as with Gmail) | WP73 | the week of 2026-12-21 |
+| A personal note with the invoice; a written reminder from the owner's mailbox offered beside it | WP79b-2 | the week of 2026-12-14 |
+| Create an invoice; record a payment in QuickBooks | WP79d | the week of 2026-12-21 |
+| A standing weekly chase of unpaid invoices | WP79c (owner-set routines) | the week of 2026-12-21 |
+| Editing a change on the card before the yes (today: reject, then ask again) | WP79b-2 | the week of 2026-12-14 |
+| A text-message reminder to the customer | the text channel (deferred) | named with the text channel |
+
+**Deploy (RoseDen):**
+
+1. Merge after PR #31. Deploy the worker with `MWP_COMPOSIO_WRITES`
+   unset: nothing is offered, and anything queued is refused before the
+   claim.
+2. Deploy the web service. The card and the dialog keep "Reads only".
+3. For the test owner only, set `MWP_COMPOSIO_WRITES=hubspot`, then
+   `outlook`, then `quickbooks`, running the proof for each.
+
+**Rollback:**
+
+1. Unset `MWP_COMPOSIO_WRITES`. Queued items are refused before the
+   claim.
+2. Anything stuck in `executing` goes to `doctor --fix`, which closes it
+   as failed.
+3. A wrong change is undone by hand in the app, using the card's undo
+   line.
+
+**Proof, on the Railway pilot. MetaMuse checks each app's own screen:**
+
+1. An Outlook draft appears in Drafts after the yes. With a no, nothing
+   appears.
+2. A test deal's stage changes, and HubSpot's history shows it.
+3. Change the stage by hand after the yes. The item is refused, and
+   nothing changes.
+4. After the yes and the PIN, a test invoice arrives in a team inbox
+   MetaMuse controls.
+5. With the flag off and an item queued, the owner hears "Nothing was
+   changed".
+6. Each audit row names the approval.
+7. The log shows no "shape WorkPal doesn't read" warning.
 
 ## Deliberately later
 
@@ -718,3 +809,4 @@ WP70, WP71, WP72, WP73, WP76, WP77: direct paths, alongside Phase A
 | WP75 | Which CRM; then the env name of its API credential |
 | WP79a | A paid Composio plan with zero retention (it covers our own OAuth apps on paid plans; Composio's managed apps only on Enterprise); Composio's callback added as a redirect on the Intuit app; the QuickBooks auth config on our Intuit app (sandbox now, production keys for real owners); `MWP_COMPOSIO_AUTH_QUICKBOOKS` on the worker |
 | WP79a-2 | Composio's callback on the Microsoft app; a HubSpot auth config; for HubSpot on Composio's own app, zero retention needs Enterprise, so decide: Enterprise, our own HubSpot app first, or the disclosure without the "keeps no copy" line |
+| WP79b | Composio's argument shapes for `HUBSPOT_UPDATE_DEAL` and `QUICKBOOKS_SEND_INVOICE` confirmed in the sandbox; a team inbox MetaMuse controls for the invoice proof; Intuit production keys before real owners' invoices go out |

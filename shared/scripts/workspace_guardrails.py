@@ -74,6 +74,11 @@ WRITE_ACTIONS: frozenset[str] = frozenset({
     "gmail.untrash",
     "gmail.label",
     "gmail.create_label",
+    # WP79b: changes in the owner's connected apps (app writes),
+    # run only inside an approved action's grant.
+    "outlook.draft",
+    "hubspot.deal_update",
+    "quickbooks.send_invoice",
 })
 
 # Explicit allowlist of read-only action IDs. confirm_action() permits these
@@ -127,6 +132,11 @@ DESTRUCTIVE_ACTIONS: frozenset[str] = frozenset({
     "files.delete",
     "contacts.delete",   # permanent People API deleteContact — no trash step
     "contacts.update",   # overwrites supplied fields; no prior-value record to undo from
+    # WP79b: a deal change overwrites values (the card keeps the old
+    # ones, but nothing restores them on its own), and QuickBooks
+    # emailing an invoice reaches the customer, like mail.send.
+    "hubspot.deal_update",
+    "quickbooks.send_invoice",
 })
 
 # Actions that create new objects but don't destroy existing ones, OR whose
@@ -136,6 +146,7 @@ DESTRUCTIVE_ACTIONS: frozenset[str] = frozenset({
 # non-interactive contexts — they never require CHIEF_OF_STAFF_ALLOW_DESTRUCTIVE.
 SAFE_WRITE_ACTIONS: frozenset[str] = frozenset({
     "gmail.draft",      # draft is not sent
+    "outlook.draft",    # WP79b: an Outlook draft is not sent either
     "mail.draft",
     "calendar.create",  # creates new event, doesn't modify existing
     "drive.upload",     # uploads new file
