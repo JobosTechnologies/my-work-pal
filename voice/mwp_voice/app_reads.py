@@ -101,11 +101,17 @@ def lookup_text(hub: Any, root: Any, source: str, query: str = "", *,
 # -- WP79b: changes in connected apps, only after the owner's yes ---------------------------
 
 _WRITE_TOOLS = {
-    "outlook": "propose_outlook_draft saves an email draft in Outlook (it is never sent)",
-    "hubspot": ("propose_deal_update changes one open HubSpot deal's stage, amount or close "
-                "date, by the deal's name"),
-    "quickbooks": ("propose_invoice_send has QuickBooks email one unpaid invoice to the customer "
-                   "again (it reaches the customer, so it is critical)"),
+    "outlook.draft": "propose_outlook_draft saves an email draft in Outlook (it is never sent)",
+    "hubspot.deal_update": ("propose_deal_update changes one open HubSpot deal's stage, amount or "
+                            "close date, by the deal's name"),
+    "hubspot.note": "propose_deal_note adds a note to one open HubSpot deal",
+    "hubspot.task": ("propose_deal_task adds a follow-up task to one open HubSpot deal (ask when "
+                     "it is due if the owner didn't say)"),
+    "hubspot.contact_create": "propose_new_contact adds a new contact to HubSpot",
+    "hubspot.deal_create": ("propose_new_deal creates a new HubSpot deal, on one of the owner's "
+                            "own stages"),
+    "quickbooks.send_invoice": ("propose_invoice_send has QuickBooks email one unpaid invoice to "
+                                "the customer again (it reaches the customer, so it is critical)"),
 }
 
 
@@ -115,19 +121,19 @@ def writes_line(env: Mapping[str, str] | None = None) -> str:
     _reads()
     import composio_writes
 
-    on = [app for app in ("outlook", "hubspot", "quickbooks")
-          if app in composio_writes.apps_on(env)]
+    on = [t for t in composio_writes.WRITE_TYPES if composio_writes.type_on(t, env)]
     if not on:
         return ""
-    tools = "; ".join(_WRITE_TOOLS[a] for a in on)
+    tools = "; ".join(_WRITE_TOOLS[t] for t in on)
     line = (f"- Changes in the owner's connected apps: {tools}. These only queue the change. "
             "Read back exactly what the tool gives you, ask for a clear yes, then execute. "
             "If a tool says nothing was queued, say what it says; never guess a deal, an "
-            "invoice or an address.")
-    if "hubspot" in on:
+            "invoice or an address. To change something still waiting, cancel it and propose "
+            "it again, then read the new one back in full.")
+    if any(t.startswith("hubspot.") for t in on):
         line += (" After naming deals that have gone quiet, offer to draft a follow-up: look the "
                  "contact up first and never guess an address. Use the mailbox the owner's mail "
                  "with them came through (propose_email for Google mail"
-                 + (", propose_outlook_draft for Outlook" if "outlook" in on else "")
+                 + (", propose_outlook_draft for Outlook" if "outlook.draft" in on else "")
                  + "); if you don't know which, ask.")
     return line + "\n"

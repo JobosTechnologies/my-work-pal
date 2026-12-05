@@ -54,20 +54,43 @@ FLAG = "MWP_COMPOSIO_WRITES"
 OUTLOOK_DRAFT = "outlook.draft"
 DEAL_UPDATE = "hubspot.deal_update"
 SEND_INVOICE = "quickbooks.send_invoice"
-WRITE_TYPES = (OUTLOOK_DRAFT, DEAL_UPDATE, SEND_INVOICE)
-APP_OF = {OUTLOOK_DRAFT: "outlook", DEAL_UPDATE: "hubspot", SEND_INVOICE: "quickbooks"}
+# WP79b-2: new records in HubSpot. Their own switch name, so they can stay
+# off while deal changes are on (``MWP_COMPOSIO_WRITES=hubspot,hubspot_records``).
+NOTE = "hubspot.note"
+TASK = "hubspot.task"
+NEW_CONTACT = "hubspot.contact_create"
+NEW_DEAL = "hubspot.deal_create"
+RECORD_TYPES = (NOTE, TASK, NEW_CONTACT, NEW_DEAL)
+RECORDS_SWITCH = "hubspot_records"
+WRITE_TYPES = (OUTLOOK_DRAFT, DEAL_UPDATE, SEND_INVOICE) + RECORD_TYPES
+APP_OF = {OUTLOOK_DRAFT: "outlook", DEAL_UPDATE: "hubspot", SEND_INVOICE: "quickbooks",
+          **{t: "hubspot" for t in RECORD_TYPES}}
 
 # The one Composio tool each write runs, at the version it was written against.
 TOOLS = {
     OUTLOOK_DRAFT: ("OUTLOOK_CREATE_DRAFT", reads.OUTLOOK_VERSION),
     DEAL_UPDATE: ("HUBSPOT_UPDATE_DEAL", reads.HUBSPOT_VERSION),
     SEND_INVOICE: ("QUICKBOOKS_SEND_INVOICE", reads.QUICKBOOKS_VERSION),
+    NOTE: ("HUBSPOT_CREATE_NOTE", reads.HUBSPOT_VERSION),
+    TASK: ("HUBSPOT_CREATE_TASK", reads.HUBSPOT_VERSION),
+    NEW_CONTACT: ("HUBSPOT_CREATE_CONTACT", reads.HUBSPOT_VERSION),
+    NEW_DEAL: ("HUBSPOT_CREATE_DEAL", reads.HUBSPOT_VERSION),
 }
+# A note or task is linked to its deal by a second call, under the same
+# approval: Composio documents this tool's arguments, not the create
+# tools' ``associations`` item shape.
+LINK_TOOL = ("HUBSPOT_CREATE_DEFAULT_ASSOCIATION", reads.HUBSPOT_VERSION)
+_LINK_FROM = {NOTE: "notes", TASK: "tasks"}
 
 # The exact payloads queued here; anything else is not ours to run.
 _KEYS = {
     OUTLOOK_DRAFT: {"account", "to", "subject", "body"},
-    DEAL_UPDATE: {"account", "deal_id", "deal_name", "changes", "currency"},
+    DEAL_UPDATE: {"account", "deal_id", "deal_name", "changes", "currency", "stage_names"},
+    NOTE: {"account", "deal_id", "deal_name", "body"},
+    TASK: {"account", "deal_id", "deal_name", "subject", "due"},
+    NEW_CONTACT: {"account", "email", "firstname", "lastname", "company", "phone"},
+    NEW_DEAL: {"account", "dealname", "amount", "closedate", "pipeline", "dealstage",
+               "stage_name"},
     SEND_INVOICE: {"account", "invoice_id", "number", "customer", "balance", "currency",
                    "due", "send_to"},
 }
@@ -79,7 +102,7 @@ _EMAIL = re.compile(r"^[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,
 _ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 # HubSpot's default sales pipeline: internal id → the name the owner sees.
-# A deal on any other stage is in the owner's own pipeline (a named gap).
+# Any other stage is read from the owner's own pipelines (WP79b-2).
 STAGES = {
     "appointmentscheduled": "Appointment scheduled",
     "qualifiedtobuy": "Qualified to buy",
@@ -106,14 +129,26 @@ def apps_on(env: Mapping[str, str] | None = None) -> frozenset[str]:
     env = os.environ if env is None else env
     if not composio_apps.enabled(env):
         return frozenset()
-    names = {n.strip().lower() for n in str(env.get(FLAG, "") or "").split(",")}
-    return frozenset(n for n in names if n in composio_apps.APPS)
+    return frozenset(n for n in _switch_names(env) if n in composio_apps.APPS)
+
+
+def _switch_names(env: Mapping[str, str]) -> set[str]:
+    return {n.strip().lower() for n in str(env.get(FLAG, "") or "").split(",")}
+
+
+def type_on(action_type: str, env: Mapping[str, str] | None = None) -> bool:
+    """Is this one write switched on? New HubSpot records need their own name too."""
+    env = os.environ if env is None else env
+    app = APP_OF.get(action_type)
+    if app is None or app not in apps_on(env):
+        return False
+    return action_type not in RECORD_TYPES or RECORDS_SWITCH in _switch_names(env)
 
 
 def available(root: Path | None, action_type: str, env: Mapping[str, str] | None = None) -> bool:
     """Can this write be offered for this business right now?"""
     app = APP_OF.get(action_type)
-    if root is None or app is None or app not in apps_on(env):
+    if root is None or app is None or not type_on(action_type, env):
         return False
     return composio_apps.connected_account(Path(root), composio_apps.APPS[app]) is not None
 
@@ -132,6 +167,10 @@ def _one_line(text: Any, limit: int) -> str:
 
 def _long_day(d: date) -> str:
     return f"{d.strftime('%B')} {d.day}"
+
+
+def _week_day(d: date) -> str:
+    return f"{d.strftime('%A')}, {d.strftime('%B')} {d.day}"
 
 
 def _norm(text: Any) -> str:
@@ -206,7 +245,48 @@ def plan_outlook_draft(root: Path, to: Any, subject: Any, body: Any) -> dict[str
 # -- HubSpot: a deal's stage, amount or close date --------------------------------------------
 
 _DEAL_FIELDS = ["dealname", "amount", "dealstage", "closedate", "deal_currency_code",
-                "hs_is_closed"]
+                "hs_is_closed", "pipeline"]
+_PIPELINES_TOOL = "HUBSPOT_RETRIEVE_ALL_PIPELINES_FOR_SPECIFIED_OBJECT_TYPE"
+
+
+def pipelines(root: Path, env: Mapping[str, str] | None = None, http: Any = None,
+              account: str | None = None) -> dict[str, tuple[str, list[tuple[str, str]]]]:
+    """The owner's deal pipelines: id → (name, [(stage id, stage name)] in order).
+
+    HubSpot's own shape (results[] of {id, label, stages[]}); anything else
+    is a refusal, logging key names only."""
+    data = _read(root, "hubspot", _PIPELINES_TOOL, reads.HUBSPOT_VERSION,
+                 {"objectType": "deals"}, env, http, account)
+    try:
+        rows = reads._find_rows(data, ("id", "label", "stages"))
+    except reads.ReadFailed:
+        rows = None
+    if not rows:
+        reads._log_shape("hubspot", data)
+        raise WriteRefused("I couldn't read your HubSpot stages just now.")
+    out: dict[str, tuple[str, list[tuple[str, str]]]] = {}
+    for r in rows:
+        stages = r.get("stages")
+        if not isinstance(stages, list) or not all(
+                isinstance(s, Mapping) and s.get("id") and s.get("label") for s in stages):
+            raise WriteRefused("I couldn't read your HubSpot stages just now.")
+        ordered = sorted(stages, key=lambda s: (s.get("displayOrder") is None,
+                                                s.get("displayOrder") or 0))
+        out[str(r["id"])] = (_one_line(reads._plain(r.get("label")), MAX_NAME),
+                             [(str(s["id"]), _one_line(reads._plain(s["label"]), MAX_NAME))
+                              for s in ordered])
+    return out
+
+
+def _stage_in(stages: list[tuple[str, str]], words: Any) -> tuple[str, str]:
+    """The stage the owner named, by its name, among one pipeline's stages."""
+    key = _norm(words)
+    key = {"won": "closedwon", "lost": "closedlost"}.get(key, key)
+    for sid, label in stages:
+        if key in (_norm(label), _norm(sid)):
+            return sid, label
+    raise WriteRefused(f"“{_one_line(words, 40)}” isn't one of the stages there. They are: "
+                       + ", ".join(label for _, label in stages) + ".")
 
 
 def _deal_rows(data: Any) -> list[tuple[str, Mapping[str, Any]]]:
@@ -266,11 +346,12 @@ def _close_date(words: Any, today: date) -> str:
     return day.isoformat()
 
 
-def _say_value(field: str, raw: Any, currency: str = "") -> str:
+def _say_value(field: str, raw: Any, currency: str = "",
+               names: Mapping[str, str] | None = None) -> str:
     if raw in (None, ""):
         return "blank"
     if field == "dealstage":
-        return STAGES.get(str(raw), str(raw))
+        return (names or {}).get(str(raw)) or STAGES.get(str(raw), str(raw))
     if field == "amount":
         try:
             return reads.say_money(Decimal(str(raw)), currency or "USD")
@@ -309,14 +390,27 @@ def plan_deal_update(root: Path, deal: Any, *, stage: Any = "", amount: Any = ""
                      close_date: Any = "", today: date, env: Mapping[str, str] | None = None,
                      http: Any = None) -> dict[str, Any]:
     record = _record(root, "hubspot")
-    wanted = {"dealstage": _stage_id(stage), "amount": _amount(amount),
-              "closedate": _close_date(close_date, today)}
+    wanted = {"amount": _amount(amount), "closedate": _close_date(close_date, today)}
     wanted = {k: v for k, v in wanted.items() if v}
-    if not wanted:
+    if not wanted and not str(stage or "").strip():
         raise WriteRefused("what should change: the stage, the amount or the close date?")
     deal_id, props = find_deal(root, deal, env=env, http=http)
-    if str(props.get("dealstage") or "") not in STAGES:
-        raise WriteRefused("that deal uses your own stages; I can't move it yet.")
+    current = str(props.get("dealstage") or "")
+    pipeline = str(props.get("pipeline") or "default")
+    names: dict[str, str] = {}
+    if str(stage or "").strip():
+        if pipeline == "default" and current in STAGES:
+            wanted["dealstage"] = _stage_id(stage)
+        else:
+            # The owner's own stages: named by their own words, in this deal's pipeline only.
+            own = pipelines(root, env, http).get(pipeline)
+            if own is None:
+                raise WriteRefused("I couldn't find that deal's pipeline in HubSpot.")
+            wanted["dealstage"] = _stage_in(own[1], stage)[0]
+            names = {sid: label for sid, label in own[1]
+                     if sid in (current, wanted["dealstage"])}
+        # The stage is said first, as the owner would.
+        wanted = {"dealstage": wanted.pop("dealstage"), **wanted}
     changes = {}
     for field, after in wanted.items():
         before = str(props.get(field) or "")
@@ -336,7 +430,143 @@ def plan_deal_update(root: Path, deal: Any, *, stage: Any = "", amount: Any = ""
         raise WriteRefused("that deal already has those values in HubSpot. Nothing to change.")
     return {"account": str(record["connected_account_id"]), "deal_id": deal_id,
             "deal_name": _one_line(reads._plain(props.get("dealname")), MAX_NAME) or "the deal",
-            "changes": changes, "currency": str(props.get("deal_currency_code") or "")}
+            "changes": changes, "currency": str(props.get("deal_currency_code") or ""),
+            "stage_names": names}
+
+
+# -- HubSpot: new records (WP79b-2) -----------------------------------------------------------
+
+_PHONE = re.compile(r"^\+?[0-9][0-9 ().-]{5,22}$")
+
+
+def _deal_name_of(props: Mapping[str, Any]) -> str:
+    return _one_line(reads._plain(props.get("dealname")), MAX_NAME) or "the deal"
+
+
+def plan_note(root: Path, deal: Any, body: Any, *, env: Mapping[str, str] | None = None,
+              http: Any = None) -> dict[str, Any]:
+    record = _record(root, "hubspot")
+    text = str(body or "").strip()
+    if not text:
+        raise WriteRefused("what should the note say?")
+    if len(text) > MAX_BODY:
+        raise WriteRefused("that is too long to read back on a call. Keep the note short.")
+    deal_id, props = find_deal(root, deal, env=env, http=http)
+    return {"account": str(record["connected_account_id"]), "deal_id": deal_id,
+            "deal_name": _deal_name_of(props), "body": text}
+
+
+def plan_task(root: Path, deal: Any, subject: Any, due: Any, *, today: date,
+              env: Mapping[str, str] | None = None, http: Any = None) -> dict[str, Any]:
+    record = _record(root, "hubspot")
+    clean = _one_line(subject, MAX_SUBJECT)
+    if not clean:
+        raise WriteRefused("what is the task?")
+    if not str(due or "").strip():
+        raise WriteRefused("when is it due?")   # never a silent default
+    try:
+        day = date.fromisoformat(str(due).strip()[:10])
+    except ValueError:
+        raise WriteRefused("I need the due date as a date.") from None
+    if day < today or day.year > today.year + 2:
+        raise WriteRefused("that due date looks wrong. Say it again.")
+    deal_id, props = find_deal(root, deal, env=env, http=http)
+    return {"account": str(record["connected_account_id"]), "deal_id": deal_id,
+            "deal_name": _deal_name_of(props), "subject": clean, "due": day.isoformat()}
+
+
+def _contact_name(p: Mapping[str, Any]) -> str:
+    return " ".join(x for x in (p.get("firstname"), p.get("lastname")) if x) or p["email"]
+
+
+def _contact_exists(root: Path, email: str, env: Mapping[str, str] | None, http: Any,
+                    account: str | None = None) -> bool:
+    """Is there a HubSpot contact with this email? Any doubt raises."""
+    args = reads._contact_args(email, date.today(), "UTC")
+    data = _read(root, "hubspot", "HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA", reads.HUBSPOT_VERSION,
+                 args, env, http, account)
+    try:
+        rows = reads._hubspot_rows(data, "email") if data else []
+    except reads.ReadFailed:
+        raise WriteRefused("lookup") from None
+    return any(str(p.get("email") or "").strip().lower() == email.lower() for p in rows)
+
+
+def plan_contact(root: Path, name: Any, email: Any, company: Any = "", phone: Any = "", *,
+                 env: Mapping[str, str] | None = None, http: Any = None) -> dict[str, Any]:
+    record = _record(root, "hubspot")
+    full = _one_line(reads.clean_name(str(name or "")), MAX_NAME)
+    address = str(email or "").strip()
+    if not full:
+        raise WriteRefused("what is the person's name?")
+    if not _EMAIL.match(address):
+        raise WriteRefused("I need their exact email address.")
+    number = str(phone or "").strip()
+    if number and not _PHONE.match(number):
+        raise WriteRefused("I didn't catch the phone number.")
+    first, _, last = full.partition(" ")
+    try:
+        exists = _contact_exists(root, address, env, http)
+    except WriteRefused:
+        raise WriteRefused(f"I couldn't check HubSpot for {full}, so I didn't add anyone. Try "
+                           "again in a few minutes.") from None
+    if exists:
+        raise WriteRefused(f"{full} is already in HubSpot, so I didn't add them again.")
+    return {"account": str(record["connected_account_id"]), "email": address,
+            "firstname": first, "lastname": last.strip(),
+            "company": _one_line(company, MAX_NAME), "phone": number}
+
+
+def _open_deal_named(root: Path, name: str, env: Mapping[str, str] | None, http: Any,
+                     account: str | None = None) -> bool:
+    args = {"filterGroups": [{"filters": [
+                {"propertyName": "hs_is_closed", "operator": "EQ", "value": "false"}]}],
+            "properties": list(_DEAL_FIELDS), "limit": reads.MAX_ROWS}
+    data = _read(root, "hubspot", "HUBSPOT_SEARCH_DEALS", reads.HUBSPOT_VERSION, args, env, http,
+                 account)
+    rows = _deal_rows(data)
+    total = reads._total_count(data)
+    if any(_norm(p.get("dealname")) == _norm(name) for _, p in rows):
+        return True
+    if total is not None and total > len(rows):
+        raise WriteRefused("I couldn't check every open deal for that name.")
+    return False
+
+
+def plan_new_deal(root: Path, name: Any, *, amount: Any = "", close_date: Any = "",
+                  stage: Any = "", today: date, env: Mapping[str, str] | None = None,
+                  http: Any = None) -> dict[str, Any]:
+    record = _record(root, "hubspot")
+    clean = _one_line(reads.clean_words(str(name or "")), MAX_NAME)
+    if len(_norm(clean)) < 2:
+        raise WriteRefused("what should the deal be called?")
+    money = _amount(amount)
+    closing = _close_date(close_date, today)
+    own = pipelines(root, env, http)
+    if str(stage or "").strip():
+        found = []
+        for pid, (_, stages) in own.items():
+            try:
+                found.append((pid, *_stage_in(stages, stage)))
+            except WriteRefused:
+                continue
+        if not found:
+            every = sorted({label for _, st in own.values() for _, label in st})
+            raise WriteRefused(f"“{_one_line(stage, 40)}” isn't one of your HubSpot stages. They "
+                               "are: " + ", ".join(every) + ".")
+        if len({f[0] for f in found}) > 1:
+            raise WriteRefused("that stage is in more than one of your pipelines. Which pipeline?")
+        pipeline, sid, label = found[0]
+    else:
+        pipeline = "default" if "default" in own else next(iter(own))
+        if not own[pipeline][1]:
+            raise WriteRefused("that pipeline has no stages.")
+        sid, label = own[pipeline][1][0]
+    if _open_deal_named(root, clean, env, http):
+        raise WriteRefused(f"an open deal called {clean} is already in HubSpot.")
+    return {"account": str(record["connected_account_id"]), "dealname": clean,
+            "amount": money, "closedate": closing, "pipeline": pipeline, "dealstage": sid,
+            "stage_name": label}
 
 
 # -- QuickBooks: email an unpaid invoice again ------------------------------------------------
@@ -438,6 +668,14 @@ def owns(action_type: str, payload: Any) -> bool:
 
 
 def summary(action_type: str, payload: Mapping[str, Any]) -> str:
+    if action_type == NOTE:
+        return f"Add a note to the {payload['deal_name']} deal in HubSpot"
+    if action_type == TASK:
+        return f"Add a task to the {payload['deal_name']} deal in HubSpot"
+    if action_type == NEW_CONTACT:
+        return f"Add {_contact_name(payload)} to HubSpot"
+    if action_type == NEW_DEAL:
+        return f"Create the {payload['dealname']} deal in HubSpot"
     if action_type == OUTLOOK_DRAFT:
         return f"Save an Outlook draft to {payload['to']}"
     if action_type == DEAL_UPDATE:
@@ -445,9 +683,14 @@ def summary(action_type: str, payload: Mapping[str, Any]) -> str:
     return f"Email invoice {payload['number'] or ''} to {payload['customer']} again".replace("  ", " ")
 
 
+def _names(payload: Mapping[str, Any]) -> Mapping[str, str]:
+    return payload.get("stage_names") or {}
+
+
 def _changes_text(payload: Mapping[str, Any]) -> str:
-    currency = str(payload.get("currency") or "")
-    parts = [f"{_FIELD_WORDS[f]} from {_say_value(f, b, currency)} to {_say_value(f, a, currency)}"
+    currency, names = str(payload.get("currency") or ""), _names(payload)
+    parts = [f"{_FIELD_WORDS[f]} from {_say_value(f, b, currency, names)} to "
+             f"{_say_value(f, a, currency, names)}"
              for f, (b, a) in payload["changes"].items()]
     return ", ".join(parts)
 
@@ -463,8 +706,33 @@ def _spoken(text: Any) -> str:
     return re.sub(r"\s+", " ", str(text or "")).strip()
 
 
+def _new_deal_bits(payload: Mapping[str, Any]) -> list[str]:
+    bits = [payload["dealname"]]
+    if payload["amount"]:
+        bits.append(_say_value("amount", payload["amount"]))
+    if payload["closedate"]:
+        bits.append(f"closing {_long_day(date.fromisoformat(payload['closedate']))}")
+    return bits
+
+
+def _contact_bits(payload: Mapping[str, Any]) -> list[str]:
+    return [x for x in (payload["email"], payload["company"], payload["phone"]) if x]
+
+
 def readback(action_type: str, payload: Mapping[str, Any]) -> str:
     """The hard read-back, said before any yes."""
+    if action_type == NOTE:
+        return (f"To confirm: I'll add a note to the {payload['deal_name']} deal in HubSpot, "
+                f"saying: {_spoken(payload['body'])}")
+    if action_type == TASK:
+        return (f"To confirm: I'll add a task to the {payload['deal_name']} deal in HubSpot: "
+                f"{payload['subject']}, due {_week_day(date.fromisoformat(payload['due']))}.")
+    if action_type == NEW_CONTACT:
+        return (f"To confirm: I'll add {_contact_name(payload)} to HubSpot: "
+                f"{', '.join(_contact_bits(payload))}.")
+    if action_type == NEW_DEAL:
+        return (f"To confirm: I'll create a deal in HubSpot: {', '.join(_new_deal_bits(payload))}, "
+                f"at {payload['stage_name']}.")
     if action_type == OUTLOOK_DRAFT:
         return (f"To confirm: I'll save a draft in your Outlook to {payload['to']}, subject "
                 f"'{payload['subject']}', saying: {_spoken(payload['body'])} It won't be sent.")
@@ -482,20 +750,33 @@ def readback_marks(action_type: str, payload: Mapping[str, Any]) -> tuple[str, .
         body = _spoken(payload["body"])
         return (payload["to"], payload["subject"], body[:40].strip(), body[-40:].strip())
     if action_type == DEAL_UPDATE:
-        currency = str(payload.get("currency") or "")
+        currency, names = str(payload.get("currency") or ""), _names(payload)
         return (payload["deal_name"],) + tuple(
-            _say_value(f, a, currency) for f, (_, a) in payload["changes"].items())
+            _say_value(f, a, currency, names) for f, (_, a) in payload["changes"].items())
+    if action_type == NOTE:
+        body = _spoken(payload["body"])
+        return (payload["deal_name"], body[:40].strip(), body[-40:].strip())
+    if action_type == TASK:
+        return (payload["deal_name"], payload["subject"],
+                _long_day(date.fromisoformat(payload["due"])))
+    if action_type == NEW_CONTACT:
+        return (_contact_name(payload), payload["email"])
+    if action_type == NEW_DEAL:
+        return tuple(_new_deal_bits(payload)) + (payload["stage_name"],)
     amount = reads.say_money(Decimal(payload["balance"]), payload["currency"])
     return tuple(x for x in (payload["number"], payload["send_to"], amount) if x)
 
 
 def undo_line(action_type: str, payload: Mapping[str, Any]) -> str:
+    if action_type in RECORD_TYPES:
+        what = {NOTE: "note", TASK: "task", NEW_CONTACT: "contact", NEW_DEAL: "deal"}[action_type]
+        return f"delete the {what} in HubSpot by hand."
     if action_type == OUTLOOK_DRAFT:
         return "delete the draft in Outlook."
     if action_type == DEAL_UPDATE:
-        currency = str(payload.get("currency") or "")
+        currency, names = str(payload.get("currency") or ""), _names(payload)
         return ("set " + ", ".join(
-            f"the {_FIELD_WORDS[f]} back to {_say_value(f, b, currency)}"
+            f"the {_FIELD_WORDS[f]} back to {_say_value(f, b, currency, names)}"
             for f, (b, _) in payload["changes"].items()) + " in HubSpot.")
     return "can't be unsent once it goes."
 
@@ -505,11 +786,27 @@ def card_fields(action_type: str, payload: Mapping[str, Any]) -> dict[str, Any]:
     if action_type == OUTLOOK_DRAFT:
         rows = [["Outlook draft to", payload["to"]], ["Subject", payload["subject"]]]
     elif action_type == DEAL_UPDATE:
-        currency = str(payload.get("currency") or "")
+        currency, names = str(payload.get("currency") or ""), _names(payload)
         rows = [["HubSpot deal", payload["deal_name"]]] + [
             [_FIELD_WORDS[f].capitalize(),
-             f"from {_say_value(f, b, currency)} to {_say_value(f, a, currency)}"]
+             f"from {_say_value(f, b, currency, names)} to {_say_value(f, a, currency, names)}"]
             for f, (b, a) in payload["changes"].items()]
+    elif action_type == NOTE:
+        rows = [["HubSpot deal", payload["deal_name"]], ["Note", payload["body"]]]
+    elif action_type == TASK:
+        rows = [["HubSpot deal", payload["deal_name"]], ["Task", payload["subject"]],
+                ["Due", _week_day(date.fromisoformat(payload["due"]))]]
+    elif action_type == NEW_CONTACT:
+        rows = [r for r in (["New contact", _contact_name(payload)], ["Email", payload["email"]],
+                            ["Company", payload["company"]], ["Phone", payload["phone"]]) if r[1]]
+    elif action_type == NEW_DEAL:
+        bits = _new_deal_bits(payload)
+        rows = [["New deal", payload["dealname"]]]
+        if payload["amount"]:
+            rows.append(["Amount", bits[1]])
+        if payload["closedate"]:
+            rows.append(["Closing", _long_day(date.fromisoformat(payload["closedate"]))])
+        rows.append(["Stage", payload["stage_name"]])
     else:
         rows = [["QuickBooks invoice", payload["number"] or "no number"],
                 ["Customer", payload["customer"]], ["Amount", _invoice_line(payload)],
@@ -519,19 +816,44 @@ def card_fields(action_type: str, payload: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def done_line(action_type: str, payload: Mapping[str, Any]) -> str:
+    if action_type == NOTE:
+        return f"Done. The note is on the {payload['deal_name']} deal."
+    if action_type == TASK:
+        return (f"Done. The task is on the {payload['deal_name']} deal, due "
+                f"{_week_day(date.fromisoformat(payload['due']))}.")
+    if action_type == NEW_CONTACT:
+        return f"Done. {_contact_name(payload)} is in HubSpot."
+    if action_type == NEW_DEAL:
+        return f"Done. {payload['dealname']} is in HubSpot at {payload['stage_name']}."
     if action_type == OUTLOOK_DRAFT:
         return ("Saved in your Outlook drafts. It hasn't been sent. Send it from Outlook when "
                 "you're ready.")
     if action_type == DEAL_UPDATE:
         stage = payload["changes"].get("dealstage")
         if stage and len(payload["changes"]) == 1:
-            return f"Done. {payload['deal_name']} is now {STAGES.get(stage[1], stage[1])} in HubSpot."
+            return (f"Done. {payload['deal_name']} is now "
+                    f"{_say_value('dealstage', stage[1], names=_names(payload))} in HubSpot.")
         return f"Done. The {payload['deal_name']} deal is updated in HubSpot."
     number = f"invoice {payload['number']}" if payload["number"] else "the invoice"
     return f"Sent. QuickBooks emailed {number} to {payload['send_to']}."
 
 
-def unconfirmed_line(action_type: str, payload: Mapping[str, Any]) -> str:
+def unconfirmed_line(action_type: str, payload: Mapping[str, Any], created: bool = False) -> str:
+    """What the owner hears once the app may have been reached. ``created``:
+    the note or task was made, but its link to the deal is unconfirmed."""
+    if action_type in (NOTE, TASK):
+        what = "note" if action_type == NOTE else "task"
+        if created:
+            return (f"The {what} is in HubSpot, but I couldn't confirm it's on the "
+                    f"{payload['deal_name']} deal. Please check there before asking again.")
+        return (f"I couldn't confirm the {what} was added. Please check the "
+                f"{payload['deal_name']} deal in HubSpot before asking again.")
+    if action_type == NEW_CONTACT:
+        return (f"I couldn't confirm {_contact_name(payload)} was added. Please search HubSpot "
+                "before asking again, so there aren't two.")
+    if action_type == NEW_DEAL:
+        return ("I couldn't confirm the deal was created. Please check HubSpot before asking "
+                "again, so there aren't two.")
     if action_type == OUTLOOK_DRAFT:
         return ("I couldn't confirm the draft was saved. Please check your Outlook drafts before "
                 "asking again.")
@@ -545,7 +867,9 @@ def unconfirmed_line(action_type: str, payload: Mapping[str, Any]) -> str:
 
 def nothing_line(action_type: str) -> str:
     return {OUTLOOK_DRAFT: "Nothing was saved.", DEAL_UPDATE: "Nothing was changed.",
-            SEND_INVOICE: "Nothing was sent."}[action_type]
+            SEND_INVOICE: "Nothing was sent.", NOTE: "Nothing was added.",
+            TASK: "Nothing was added.", NEW_CONTACT: "Nothing was added.",
+            NEW_DEAL: "Nothing was created."}.get(action_type, "Nothing was changed.")
 
 
 def payload_problem(action_type: str, payload: Any) -> str | None:
@@ -566,8 +890,29 @@ def payload_problem(action_type: str, payload: Any) -> str | None:
                 or not changes or not set(changes) <= set(_FIELD_WORDS)
                 or not all(isinstance(v, list) and len(v) == 2 for v in changes.values())):
             return "it names no change"
-        if "dealstage" in changes and changes["dealstage"][1] not in STAGES:
+        names = payload.get("stage_names")
+        if not isinstance(names, Mapping):
+            return "it names no change"
+        if "dealstage" in changes and changes["dealstage"][1] not in STAGES and \
+                changes["dealstage"][1] not in names:
             return "its stage isn't one WorkPal can set"
+        return None
+    if action_type in (NOTE, TASK):
+        if not _ID.match(str(payload["deal_id"])):
+            return "it names no deal"
+        if action_type == NOTE and not (0 < len(str(payload["body"]).strip()) <= MAX_BODY):
+            return "its text can't be read back"
+        if action_type == TASK:
+            try:
+                date.fromisoformat(str(payload["due"]))
+            except ValueError:
+                return "it has no due date"
+        return None
+    if action_type == NEW_CONTACT:
+        return None if _EMAIL.match(str(payload["email"])) else "it has no exact address"
+    if action_type == NEW_DEAL:
+        if not str(payload["dealname"]).strip() or not payload["dealstage"]:
+            return "it names no deal or stage"
         return None
     if not _ID.match(str(payload["invoice_id"])) or not _EMAIL.match(str(payload["send_to"])):
         return "it names no invoice or no address"
@@ -605,14 +950,45 @@ class AppWriter:
             return f"{app.label} isn't connected any more."
         if str(record["connected_account_id"]) != str(payload["account"]):
             return f"{app.label} was reconnected since you approved this. Ask me again."
+        account = str(payload["account"])
         try:
             if action_type == DEAL_UPDATE:
                 return self._deal_moved(payload)
             if action_type == SEND_INVOICE:
                 return self._invoice_moved(payload)
+            if action_type in (NOTE, TASK):
+                if self._open_deal(payload) is None:
+                    return (f"The {payload['deal_name']} deal isn't open in HubSpot any more. "
+                            "Ask me again.")
+            if action_type == NEW_CONTACT:
+                try:
+                    exists = _contact_exists(self._root, payload["email"], self._env,
+                                             self._http, account)
+                except WriteRefused:
+                    return "I couldn't check HubSpot for that contact just now."
+                if exists:
+                    return f"{_contact_name(payload)} is in HubSpot now."
+            if action_type == NEW_DEAL:
+                if _open_deal_named(self._root, payload["dealname"], self._env, self._http,
+                                    account):
+                    return f"An open deal called {payload['dealname']} is in HubSpot now."
         except WriteRefused as exc:
             return str(exc)
+        except (InvalidOperation, ValueError, KeyError):
+            return "I couldn't check this against the app just now."
         return None
+
+    def _open_deal(self, payload: Mapping[str, Any]) -> Mapping[str, Any] | None:
+        args = {"filterGroups": [{"filters": [
+                    {"propertyName": "hs_object_id", "operator": "EQ",
+                     "value": str(payload["deal_id"])}]}],
+                "properties": list(_DEAL_FIELDS), "limit": 1}
+        data = _read(self._root, "hubspot", "HUBSPOT_SEARCH_DEALS", reads.HUBSPOT_VERSION, args,
+                     self._env, self._http, str(payload["account"]))
+        rows = [p for i, p in _deal_rows(data) if i == str(payload["deal_id"])]
+        if len(rows) != 1 or str(rows[0].get("hs_is_closed") or "").lower() == "true":
+            return None
+        return rows[0]
 
     def _deal_moved(self, payload: Mapping[str, Any]) -> str | None:
         args = {"filterGroups": [{"filters": [
@@ -625,8 +1001,7 @@ class AppWriter:
         if len(rows) != 1:
             return f"I couldn't find the {payload['deal_name']} deal in HubSpot any more."
         props = rows[0][1]
-        if (str(props.get("hs_is_closed") or "").lower() == "true"
-                or str(props.get("dealstage") or "") not in STAGES):
+        if str(props.get("hs_is_closed") or "").lower() == "true":
             return (f"The {payload['deal_name']} deal changed in HubSpot since you approved "
                     "this. Ask me again.")
         for field, (before, _) in payload["changes"].items():
@@ -677,8 +1052,23 @@ class AppWriter:
         elif action_type == DEAL_UPDATE:
             arguments = {"dealId": str(payload["deal_id"]),
                          "properties": {f: a for f, (_, a) in payload["changes"].items()}}
-        else:
+        elif action_type == SEND_INVOICE:
             arguments = {"invoice_id": str(payload["invoice_id"]), "send_to": payload["send_to"]}
+        elif action_type == NOTE:
+            from datetime import datetime, timezone
+
+            arguments = {"hs_note_body": payload["body"],
+                         "hs_timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        elif action_type == TASK:
+            arguments = {"hs_task_subject": payload["subject"],
+                         "hs_timestamp": f"{payload['due']}T12:00:00Z",
+                         "hs_task_type": "TODO", "hs_task_status": "NOT_STARTED"}
+        elif action_type == NEW_CONTACT:
+            arguments = {k: payload[k] for k in ("email", "firstname", "lastname", "company",
+                                                 "phone") if payload[k]}
+        else:
+            arguments = {k: payload[k] for k in ("dealname", "pipeline", "dealstage", "amount",
+                                                 "closedate") if payload[k]}
         try:
             client, record = _client(self._root, APP_OF[action_type], self._env, self._http,
                                      str(payload["account"]))
@@ -693,7 +1083,23 @@ class AppWriter:
                 # Composio refused before running the tool: nothing happened.
                 raise NotAttempted(kind) from None
             raise
-        return {"success": True, "data": {"id": _result_id(data)}}
+        made = _result_id(data)
+        if action_type not in _LINK_FROM:
+            return {"success": True, "data": {"id": made}}
+        # The note or task exists now. Whatever happens next is a real
+        # attempt: never "nothing happened", never run again.
+        if not made:
+            return {"success": False, "error": "created, but no id came back", "created": True}
+        try:
+            client.execute_tool(LINK_TOOL[0], str(record["connected_account_id"]),
+                                str(record.get("user_id") or ""),
+                                {"fromObjectType": _LINK_FROM[action_type], "fromObjectId": made,
+                                 "toObjectType": "deals", "toObjectId": str(payload["deal_id"])},
+                                LINK_TOOL[1])
+        except Exception as exc:  # noqa: BLE001 - recorded, with the record's id
+            return {"success": False, "error": f"link failed ({type(exc).__name__})",
+                    "created": True, "id": made}
+        return {"success": True, "data": {"id": made, "linked_to": str(payload["deal_id"])}}
 
 
 def _result_id(data: Any) -> str:
@@ -723,5 +1129,7 @@ class Planned:
 
 
 def planned(action_type: str, payload: dict[str, Any]) -> Planned:
-    target = {OUTLOOK_DRAFT: "to", DEAL_UPDATE: "deal_id", SEND_INVOICE: "invoice_id"}[action_type]
+    target = {OUTLOOK_DRAFT: "to", DEAL_UPDATE: "deal_id", SEND_INVOICE: "invoice_id",
+              NOTE: "deal_id", TASK: "deal_id", NEW_CONTACT: "email",
+              NEW_DEAL: "dealname"}[action_type]
     return Planned(action_type, str(payload[target]), payload)

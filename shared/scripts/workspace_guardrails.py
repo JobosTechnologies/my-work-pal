@@ -79,6 +79,11 @@ WRITE_ACTIONS: frozenset[str] = frozenset({
     "outlook.draft",
     "hubspot.deal_update",
     "quickbooks.send_invoice",
+    # WP79b-2: new records in HubSpot (create only, destroy nothing).
+    "hubspot.note",
+    "hubspot.task",
+    "hubspot.contact_create",
+    "hubspot.deal_create",
 })
 
 # Explicit allowlist of read-only action IDs. confirm_action() permits these
@@ -147,6 +152,12 @@ DESTRUCTIVE_ACTIONS: frozenset[str] = frozenset({
 SAFE_WRITE_ACTIONS: frozenset[str] = frozenset({
     "gmail.draft",      # draft is not sent
     "outlook.draft",    # WP79b: an Outlook draft is not sent either
+    # WP79b-2: create-only records in the owner's HubSpot; nothing is
+    # overwritten and nobody is reached. Undo: delete the record.
+    "hubspot.note",
+    "hubspot.task",
+    "hubspot.contact_create",
+    "hubspot.deal_create",
     "mail.draft",
     "calendar.create",  # creates new event, doesn't modify existing
     "drive.upload",     # uploads new file

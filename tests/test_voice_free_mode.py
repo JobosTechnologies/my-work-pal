@@ -390,6 +390,11 @@ def test_free_agent_exposes_the_bridge_tools(tmp_path, monkeypatch):
         "propose_outlook_draft",
         "propose_deal_update",
         "propose_invoice_send",
+        # WP79b-2: new HubSpot records (queued only).
+        "propose_deal_note",
+        "propose_deal_task",
+        "propose_new_contact",
+        "propose_new_deal",
     }
     assert not any("approve" in name or "confirm" in name for name in names)
     bridge.close()

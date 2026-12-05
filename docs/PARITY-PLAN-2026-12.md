@@ -638,7 +638,11 @@ check. WP79a-2 closes it, below.
       contacted first). A deal is quiet when nobody has contacted it for
       more than the business's own stale threshold
       (`stale_threshold_days`, 14 by default). Last contact is read
-      first; a workflow's edit never makes a deal look active;
+      first, then the last logged activity; the last edit is never
+      used, so a workflow's edit never makes a deal look active. A deal
+      with neither is counted from the day it was created and is said as
+      "no contact logged in HubSpot since it was created …" (WP79b-2;
+      before that, it fell back to the last edit);
     - a contact by name, company or email.
   - Outlook:
     - find an email (`OUTLOOK_SEARCH_MESSAGES`). Subject, sender and
@@ -698,7 +702,8 @@ guardrail's single-use grant, the audit row).
 
 - **The deal and the invoice are found in code** from the name the owner
   says, never from an id the model typed. More than one match: WorkPal
-  asks which. A deal on the owner's own stages is refused plainly.
+  asks which. A deal on the owner's own stages moves by their own stage
+  names (WP79b-2).
 - **The approval covers exactly what runs.** The invoice goes to the
   address that was read back (`send_to`), never QuickBooks' later choice.
   The approval names the connected account.
@@ -733,13 +738,14 @@ never chased.
 
 | Gap | Package | Date |
 |---|---|---|
-| A note on a deal; a new deal, contact or task in HubSpot | WP79b-2 | the week of 2026-12-14 |
-| Deals on the owner's own pipeline stages | WP79b-2 | the week of 2026-12-14 |
+| A note on a deal; a new deal, contact or task in HubSpot | WP79b-2 (done) | the week of 2026-12-14 |
+| Deals on the owner's own pipeline stages | WP79b-2 (done) | the week of 2026-12-14 |
 | Sending from Outlook after the yes (as with Gmail) | WP73 | the week of 2026-12-21 |
-| A personal note with the invoice; a written reminder from the owner's mailbox offered beside it | WP79b-2 | the week of 2026-12-14 |
+| A written note from the owner's mailbox offered beside the invoice email | WP79b-2 (done) | the week of 2026-12-14 |
+| The owner's own words inside QuickBooks' invoice email (QuickBooks' tool has no message field) | WP79d | the week of 2026-12-21 |
 | Create an invoice; record a payment in QuickBooks | WP79d | the week of 2026-12-21 |
 | A standing weekly chase of unpaid invoices | WP79c (owner-set routines) | the week of 2026-12-21 |
-| Editing a change on the card before the yes (today: reject, then ask again) | WP79b-2 | the week of 2026-12-14 |
+| Editing a change on the card in the app before the yes (today: reject, then ask again; on a call, WorkPal cancels and proposes it again) | WP79b-3 | the week of 2026-12-14 |
 | A text-message reminder to the customer | the text channel (deferred) | named with the text channel |
 
 **Deploy (RoseDen):**
@@ -773,6 +779,85 @@ never chased.
    changed".
 6. Each audit row names the approval.
 7. The log shows no "shape WorkPal doesn't read" warning.
+
+### WP79b-2: more in HubSpot, the owner's own stages, the quiet rule
+
+**Do:** four more HubSpot writes, on the same gate as WP79b. Each reaches
+nobody outside the business.
+
+| Write | Composio tools | Risk | Read back |
+|---|---|---|---|
+| A note on one open deal (`hubspot.note`) | `HUBSPOT_CREATE_NOTE`, then `HUBSPOT_CREATE_DEFAULT_ASSOCIATION` notes → deals | medium | the deal and the whole note |
+| A follow-up task on one open deal (`hubspot.task`) | `HUBSPOT_CREATE_TASK`, then the same link, tasks → deals | medium | the deal, the task, the due date |
+| A new contact (`hubspot.contact_create`) | `HUBSPOT_CREATE_CONTACT` | medium | the name, the email, the company and phone if given |
+| A new deal (`hubspot.deal_create`) | `HUBSPOT_CREATE_DEAL` | medium | the name, the stage, the amount and close date if given |
+
+- **Two calls, one approval.** A note or task is made, then linked to the
+  deal. Once the first call ran, any failure is final and honest: "The
+  note is in HubSpot, but I couldn't confirm it's on the Acme refit deal.
+  Please check there before asking again." The audit row keeps the new
+  record's id.
+- **No duplicates.** A new contact is looked up by email first; a match
+  is refused ("Dana Ruiz is already in HubSpot, so I didn't add them
+  again"), and a lookup that can't run adds nobody. A new deal with the
+  name of an open deal is refused. Both are checked again before the
+  claim.
+- **A task needs a due date.** WorkPal asks; it never picks one.
+- **The owner's own stages.** Stages come from
+  `HUBSPOT_RETRIEVE_ALL_PIPELINES_FOR_SPECIFIED_OBJECT_TYPE`. A deal on
+  its own pipeline moves by that pipeline's stage names only. A new deal
+  starts on the first stage of the default pipeline unless the owner
+  names one. A reply in any other shape fails closed.
+- **The invoice email.** QuickBooks' tool has no message field, so after
+  the invoice is approved, WorkPal offers once to add a short note from
+  the owner's mailbox, read back and approved on its own.
+- **Changing something still waiting, on a call:** WorkPal cancels it
+  and proposes it again, read back in full. In the app: WP79b-3.
+- **The quiet rule (correction from the WP79a-2 review):** last contact,
+  then the last logged activity; never the last edit. A deal with
+  neither is counted from its creation and said as "no contact logged".
+- **In the app:** a card per write, with the undo line "delete the note
+  in HubSpot by hand." and so on.
+
+**Flag:** `MWP_COMPOSIO_WRITES=hubspot,hubspot_records`. `hubspot` alone
+keeps WP79b's deal changes only.
+
+**Needs (RoseDen):** the HubSpot auth config must have the write scopes
+for contacts and deals (`crm.objects.contacts.write`,
+`crm.objects.deals.write`) and whatever HubSpot lists for creating notes
+and tasks; RoseDen confirms that list on the auth config rather than us
+guessing it. If scopes are added later, owners reconnect HubSpot once.
+
+**Deploy (RoseDen):**
+
+1. Merge after PR #32. Deploy the worker and the web service with
+   `hubspot_records` not in `MWP_COMPOSIO_WRITES`: nothing new is
+   offered.
+2. Confirm the write scopes above on the HubSpot auth config.
+3. For the test owner only, add `hubspot_records` and run the proof.
+
+**Rollback:** remove `hubspot_records` from `MWP_COMPOSIO_WRITES`.
+Anything queued is refused before the claim. A record made by mistake is
+deleted by hand in HubSpot, using the card's undo line.
+
+**Proof, on the Railway pilot. MetaMuse checks HubSpot's own screen:**
+
+1. A note and a task appear on the test deal's timeline after the yes.
+2. With a no, nothing is added.
+3. A new contact and a new deal appear; asking for the same contact
+   again is refused.
+4. A deal on a custom pipeline moves to a stage named in the owner's
+   words.
+5. A forced link failure (MetaMuse removes the test deal between the
+   yes and the run, or a sandbox stub) gives the honest "check" line.
+6. The audit row shows the approval and the new record's id.
+7. After an invoice email is approved, the offered note is a draft
+   waiting for its own yes, and is not sent.
+8. A deal with no contact logged shows as "no contact logged" in the
+   quiet deals answer.
+9. MetaMuse tries the inline `associations` field of
+   `HUBSPOT_CREATE_NOTE` in the sandbox. If it works, a later change can
+   make a note one call.
 
 ## Deliberately later
 
@@ -809,4 +894,5 @@ WP70, WP71, WP72, WP73, WP76, WP77: direct paths, alongside Phase A
 | WP75 | Which CRM; then the env name of its API credential |
 | WP79a | A paid Composio plan with zero retention (it covers our own OAuth apps on paid plans; Composio's managed apps only on Enterprise); Composio's callback added as a redirect on the Intuit app; the QuickBooks auth config on our Intuit app (sandbox now, production keys for real owners); `MWP_COMPOSIO_AUTH_QUICKBOOKS` on the worker |
 | WP79a-2 | Composio's callback on the Microsoft app; a HubSpot auth config; for HubSpot on Composio's own app, zero retention needs Enterprise, so decide: Enterprise, our own HubSpot app first, or the disclosure without the "keeps no copy" line |
+| WP79b-2 | Write scopes on the HubSpot auth config (contacts, deals, notes, tasks); owners reconnect if they are added later; argument shapes for the create tools and the default association confirmed in the sandbox |
 | WP79b | Composio's argument shapes for `HUBSPOT_UPDATE_DEAL` and `QUICKBOOKS_SEND_INVOICE` confirmed in the sandbox; a team inbox MetaMuse controls for the invoice proof; Intuit production keys before real owners' invoices go out |

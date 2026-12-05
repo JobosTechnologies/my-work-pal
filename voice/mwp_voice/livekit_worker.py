@@ -644,6 +644,26 @@ class _FreeAgent:
                 return await asyncio.to_thread(self._mwp_state.propose_invoice_send, customer, invoice_number)
 
             @function_tool()
+            async def propose_deal_note(self, deal: str, note: str) -> str:
+                """Propose adding a note to one open HubSpot deal, by the deal's name. This queues it for approval; it adds nothing."""
+                return await asyncio.to_thread(self._mwp_state.propose_deal_note, deal, note)
+
+            @function_tool()
+            async def propose_deal_task(self, deal: str, task: str, due_date: str = "") -> str:
+                """Propose a follow-up task on one open HubSpot deal. due_date is YYYY-MM-DD; if the owner gave none, ask first. This queues it for approval; it adds nothing."""
+                return await asyncio.to_thread(self._mwp_state.propose_deal_task, deal, task, due_date)
+
+            @function_tool()
+            async def propose_new_contact(self, name: str, email: str, company: str = "", phone: str = "") -> str:
+                """Propose adding a new contact to HubSpot (refused if that email is already there). This queues it for approval; it adds nothing."""
+                return await asyncio.to_thread(self._mwp_state.propose_new_contact, name, email, company, phone)
+
+            @function_tool()
+            async def propose_new_deal(self, name: str, amount: str = "", close_date: str = "", stage: str = "") -> str:
+                """Propose creating a new HubSpot deal. amount a number, close_date YYYY-MM-DD, stage one of the owner's HubSpot stage names (empty for the first stage). This queues it for approval; it creates nothing."""
+                return await asyncio.to_thread(self._mwp_state.propose_new_deal, name, amount, close_date, stage)
+
+            @function_tool()
             async def find_contact(self, name: str) -> str:
                 """Look up a person's email address by name, from people the owner has emailed with. Reads only."""
                 return self._mwp_state.find_contact(name)

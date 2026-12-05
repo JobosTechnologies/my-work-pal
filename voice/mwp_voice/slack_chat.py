@@ -102,6 +102,26 @@ SLACK_TOOLS: dict[str, dict[str, Any]] = {
         "approval, by the customer's name (and invoice number if more than one). Nothing is sent.",
         customer=dict(_STR), invoice_number=dict(_STR, optional=True),
     ),
+    "propose_deal_note": _spec(
+        "Queue a note on one open HubSpot deal, by its name, for the owner's approval.",
+        deal=dict(_STR), note=dict(_STR),
+    ),
+    "propose_deal_task": _spec(
+        "Queue a follow-up task on one open HubSpot deal for the owner's approval. due_date is "
+        "YYYY-MM-DD; ask for it if the owner gave none.",
+        deal=dict(_STR), task=dict(_STR), due_date=dict(_STR, optional=True),
+    ),
+    "propose_new_contact": _spec(
+        "Queue a new HubSpot contact for the owner's approval.",
+        name=dict(_STR), email=dict(_STR), company=dict(_STR, optional=True),
+        phone=dict(_STR, optional=True),
+    ),
+    "propose_new_deal": _spec(
+        "Queue a new HubSpot deal for the owner's approval. amount a number, close_date "
+        "YYYY-MM-DD, stage one of their HubSpot stage names or empty.",
+        name=dict(_STR), amount=dict(_STR, optional=True), close_date=dict(_STR, optional=True),
+        stage=dict(_STR, optional=True),
+    ),
     "note_tool_request": _spec(
         "Note that the owner wants an app WorkPal is not connected to yet "
         "(for example QuickBooks, HubSpot or Outlook).",
@@ -131,7 +151,8 @@ SLACK_TOOLS: dict[str, dict[str, Any]] = {
 }
 
 _PROPOSALS = {"propose_email", "propose_calendar_invite", "propose_sheet_row", "propose_doc",
-              "propose_outlook_draft", "propose_deal_update", "propose_invoice_send"}
+              "propose_outlook_draft", "propose_deal_update", "propose_invoice_send",
+              "propose_deal_note", "propose_deal_task", "propose_new_contact", "propose_new_deal"}
 _ACTION_ID = re.compile(r"Action id (\S+) is waiting")
 
 

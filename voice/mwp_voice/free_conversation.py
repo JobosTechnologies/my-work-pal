@@ -906,7 +906,29 @@ class FreeCallState:
         return self._app_write(self._bridge.propose_deal_update, deal, stage, amount, close_date)
 
     def propose_invoice_send(self, customer: str, invoice_number: str = "") -> str:
-        return self._app_write(self._bridge.propose_invoice_send, customer, invoice_number)
+        reply = self._app_write(self._bridge.propose_invoice_send, customer, invoice_number)
+        if reply.startswith("Proposed"):
+            # WP79b-2: QuickBooks' email is its fixed template; the owner's
+            # own words go beside it, offered once, never queued unasked.
+            reply += ("\nAfter the owner has approved it, ask once: \"Want me to add a short "
+                      "note from you by email?\" If yes, propose that email to the same "
+                      "address with the invoice's facts, read it back and end with: This one "
+                      "reaches your customer. A no is final.")
+        return reply
+
+    def propose_deal_note(self, deal: str, note: str) -> str:
+        return self._app_write(self._bridge.propose_deal_note, deal, note)
+
+    def propose_deal_task(self, deal: str, task: str, due_date: str = "") -> str:
+        return self._app_write(self._bridge.propose_deal_task, deal, task, due_date)
+
+    def propose_new_contact(self, name: str, email: str, company: str = "",
+                            phone: str = "") -> str:
+        return self._app_write(self._bridge.propose_new_contact, name, email, company, phone)
+
+    def propose_new_deal(self, name: str, amount: str = "", close_date: str = "",
+                         stage: str = "") -> str:
+        return self._app_write(self._bridge.propose_new_deal, name, amount, close_date, stage)
 
     def read_back(self, action_id: str) -> str:
         if (refusal := self._refused()) is not None:

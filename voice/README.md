@@ -1636,7 +1636,10 @@ connected app can still be disconnected.
 
 - They connect on the same road.
 - HubSpot reads open deals (the ones nobody has contacted for more than
-  the business's `stale_threshold_days`, 14 by default, are flagged) and finds a contact. Outlook finds an email (subject, sender
+  the business's `stale_threshold_days`, 14 by default, are flagged) and finds a contact.
+  "Contacted" is the last contact, then the last logged activity, never
+  the last edit. A deal with neither is counted from its creation and
+  said as "no contact logged" (WP79b-2). Outlook finds an email (subject, sender
   and date; never the body) and reads today's calendar.
 - The brief adds HubSpot's quiet deals.
 - The notice says "It will show WorkPal's name" only when
@@ -1669,6 +1672,19 @@ Phase C):
 - A failure once Composio was called says "check" and never runs again.
 - Switch: `MWP_COMPOSIO_WRITES=outlook,hubspot,quickbooks` on the
   worker, one app at a time.
+
+**WP79b-2: more in HubSpot.**
+
+- Four more writes, each medium risk and inside the business: a note or a
+  follow-up task on one open deal, a new contact, a new deal.
+- A note or task is two calls (make it, then link it to the deal) under
+  one approval. Once the first ran, a failure says "check" and is final.
+- A contact already in HubSpot (by email) or an open deal with the same
+  name is refused, before queueing and again before the claim.
+- Deal stages come from the owner's own pipelines.
+- After an invoice email is approved, WorkPal offers once to add a short
+  note from the owner's mailbox, approved on its own.
+- Switch: add `hubspot_records` to `MWP_COMPOSIO_WRITES` (with `hubspot`).
 
 ## Run the proof
 

@@ -1183,6 +1183,48 @@ class VoiceBridge:
         )
         return self._queue_app_write(app_writes.DEAL_UPDATE, payload)
 
+    def _hubspot_record(self, action_type: str, plan: Any, *args: Any, **kwargs: Any
+                        ) -> dict[str, Any]:
+        from . import app_writes
+
+        if not app_writes.available(self._root, action_type):
+            raise app_writes.WriteRefused("I can't add records to HubSpot here yet.")
+        return self._queue_app_write(action_type, plan(self._root, *args, **kwargs))
+
+    def propose_deal_note(self, deal: str, note: str) -> dict[str, Any]:
+        """WP79b-2: queue a note on one open HubSpot deal, found by name in code."""
+        from . import app_writes
+
+        return self._hubspot_record(app_writes.NOTE, app_writes.plan_note, deal, note)
+
+    def propose_deal_task(self, deal: str, task: str, due_date: str) -> dict[str, Any]:
+        """WP79b-2: queue a follow-up task on one open HubSpot deal."""
+        from datetime import datetime
+
+        from . import app_writes
+
+        return self._hubspot_record(app_writes.TASK, app_writes.plan_task, deal, task, due_date,
+                                    today=datetime.now(self.owner_timezone()).date())
+
+    def propose_new_contact(self, name: str, email: str, company: str = "",
+                            phone: str = "") -> dict[str, Any]:
+        """WP79b-2: queue a new HubSpot contact (refused if that email is there)."""
+        from . import app_writes
+
+        return self._hubspot_record(app_writes.NEW_CONTACT, app_writes.plan_contact, name, email,
+                                    company, phone)
+
+    def propose_new_deal(self, name: str, amount: str = "", close_date: str = "",
+                         stage: str = "") -> dict[str, Any]:
+        """WP79b-2: queue a new HubSpot deal, on a stage from the owner's own pipelines."""
+        from datetime import datetime
+
+        from . import app_writes
+
+        return self._hubspot_record(app_writes.NEW_DEAL, app_writes.plan_new_deal, name,
+                                    amount=amount, close_date=close_date, stage=stage,
+                                    today=datetime.now(self.owner_timezone()).date())
+
     def propose_invoice_send(self, customer: str, number: str = "") -> dict[str, Any]:
         """Queue QuickBooks emailing one unpaid invoice to the customer again."""
         from . import app_writes
@@ -1327,8 +1369,10 @@ class VoiceBridge:
                 )
             if result.stage in ("call", "provider"):
                 # The app may have been reached: never "nothing changed".
+                made = isinstance(result.result, dict) and bool(result.result.get("created"))
                 return ExecutionOutcome(
-                    False, result.stage, app_writes.unconfirmed_line(action_type, payload))
+                    False, result.stage,
+                    app_writes.unconfirmed_line(action_type, payload, created=made))
             return ExecutionOutcome(
                 False, result.stage,
                 f"It didn't go through. {app_writes.nothing_line(action_type)}",
