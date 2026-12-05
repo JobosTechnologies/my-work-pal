@@ -1183,6 +1183,55 @@ class VoiceBridge:
         )
         return self._queue_app_write(app_writes.DEAL_UPDATE, payload)
 
+    def revise_app_write(self, action_id: str, fields: Any) -> dict[str, Any]:
+        """WP79b-3b: change a waiting app item before the yes, from the app.
+
+        Plans the new item in code first (same reads and checks as a new
+        proposal; nothing stored). Then cancels the old one only if it is
+        still waiting, checked and set in one step, so an item approved
+        meanwhile (on a call) is never cancelled. Then queues the new one,
+        which needs its own read-back and yes. Nothing ever runs here.
+
+        Returns {"status": "revised", "id"} or {"status": "not_found" |
+        "not_waiting" | "lost", ...}. Raises app_writes.WriteRefused with a
+        sentence to show when the change can't be planned (old item kept)."""
+        from datetime import datetime
+
+        import state_db
+
+        from . import app_writes
+
+        action = state_db.get_pending_action(self._config, action_id)
+        if action is None:
+            return {"status": "not_found"}
+        action_type = str(action.get("type") or "")
+        payload = action.get("payload") or {}
+        if (action_type not in app_writes.REVISABLE or str(action.get("provider") or "")
+                != "connected_app" or app_writes.payload_problem(action_type, payload)):
+            raise app_writes.WriteRefused("this one can't be changed here. Reject it and ask "
+                                          "again.")
+        if action.get("state") != "requested":
+            return {"status": "not_waiting", "state": action.get("state")}
+        if not app_writes.available(self._root, action_type):
+            raise app_writes.WriteRefused("changes in that app are switched off right now")
+        zone = self.owner_timezone()
+        new_payload = app_writes.revise(self._root, action_type, payload, fields,
+                                        today=datetime.now(zone).date(), tz=zone)
+        if state_db.cancel_waiting_action(self._config, action_id,
+                                          reason="changed in the app; replaced by a new item"
+                                          ) is None:
+            return {"status": "not_waiting", "state": self.action_state(action_id)}
+        try:
+            new = self._queue_app_write(action_type, new_payload)
+        except Exception:  # noqa: BLE001 - the old one is gone; say so plainly
+            logging.getLogger("mwp_voice.foundation_bridge").exception(
+                "revise: queueing the changed item failed")
+            new = None
+        if not new:
+            return {"status": "lost"}
+        state_db.audit_revision(self._config, new, action_id)
+        return {"status": "revised", "id": str(new["id"])}
+
     def _hubspot_record(self, action_type: str, plan: Any, *args: Any, **kwargs: Any
                         ) -> dict[str, Any]:
         from . import app_writes

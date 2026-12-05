@@ -745,7 +745,7 @@ never chased.
 | The owner's own words inside QuickBooks' invoice email (QuickBooks' tool has no message field) | WP79d | the week of 2026-12-21 |
 | Create an invoice; record a payment in QuickBooks | WP79d | the week of 2026-12-21 |
 | A standing weekly chase of unpaid invoices | WP79c (owner-set routines) | the week of 2026-12-21 |
-| Editing a change on the card in the app before the yes (today: reject, then ask again; on a call, WorkPal cancels and proposes it again) | WP79b-3b | the week of 2026-12-14 |
+| Editing a change on the card in the app before the yes (on a call, WorkPal cancels and proposes it again) | WP79b-3b (done) | the week of 2026-12-14 |
 | A text-message reminder to the customer | the text channel (deferred) | named with the text channel |
 | The invoice re-check before sending compares the amount too, so a partial payment after the yes stops it | WP79b-3a (done) | the week of 2026-12-14 |
 | The quiet-deal follow-up says "draft" only for Outlook; for Gmail, an email that goes out after the yes | WP79b-3a (done) | the week of 2026-12-14 |
@@ -920,11 +920,65 @@ Nothing changes while the switches are off.
 4. On a real call, hear "only goes out after your yes" for Gmail and
    "Outlook drafts" for Outlook.
 
-### WP79b-3b: edit a waiting change in the app (week of 2026-12-14)
+### WP79b-3b: edit a waiting change in the app, before the yes
 
-Planned and reviewed; built after 3a. Needs a cancel that only works on
-a waiting item, checked and set in one step, so an edit can never cancel
-something already approved on the phone. Worker first, then web.
+**Do:** an **Edit** button on each waiting connected-app card (between
+Approve and Reject). The form, "Change it before you say yes", opens
+with the item's values:
+
+| Card | Fields |
+|---|---|
+| Outlook draft | To, Subject, Message |
+| HubSpot deal change | Stage, Amount ($), Close date |
+| Note | Note |
+| Task | Task, Due date |
+| New contact | Name, Email, Company, Phone |
+| New deal | Deal name, Stage, Amount ($), Close date |
+
+A note, task or deal change shows "On deal: Acme refit" and "Wrong deal?
+Tap Reject and ask again." The deal itself can't be changed. The invoice
+email has no Edit: QuickBooks decides its wording, and the card says so.
+
+**Save changes** (`POST /api/queue/<id>/revise` → worker
+`/internal/queue/<id>/revise`):
+
+1. The new item is planned in code with the same reads and checks as a
+   new proposal (duplicates, stages, due date at noon in the owner's
+   timezone). A note, task or deal change stays on the same deal, by id.
+   Nothing is stored yet. If it can't be planned: "Couldn't make that
+   change: <reason>. Your original is still here, unchanged."
+2. The old item is cancelled only while it is still waiting, checked and
+   set in one step (`state_db.cancel_waiting_action`). If it was approved
+   meanwhile (on a call): "This was already approved, so it can't be
+   changed. Nothing new was added." An approved item is never cancelled.
+3. The new item is queued and needs its own read-back and yes (and the
+   PIN where it applies). The card says "Changed. Check it, then
+   approve." The audit links both: the old row's cancel reason says it
+   was replaced, and the new row has a `revised` entry naming the old id.
+
+Nothing runs on an edit. The revise route refuses when that app's
+changes are switched off.
+
+**Flag:** none new.
+
+**Deploy (RoseDen):** worker first, then web. A web deployed first would
+call a route the old worker doesn't have (404, nothing changes).
+
+**Rollback:** redeploy the previous web first (Edit disappears), then the
+previous worker. Changed items already in the queue are normal
+proposals and stay valid.
+
+**Proof (test owner, once the auth configs exist):**
+
+1. Edit a waiting Outlook draft's subject in the app. The new card reads
+   back the new subject, the old card is gone (audit: cancelled,
+   replaced; new row revised from it), and the yes saves the edited
+   draft only.
+2. Edit a deal change to a stage that doesn't exist: refused, and the old
+   card is unchanged.
+3. Approve on the phone while saving an edit in the app: exactly one item
+   survives, and the approved one is never cancelled.
+4. After an edit, a call reads only the new card.
 
 ## Deliberately later
 

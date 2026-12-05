@@ -360,7 +360,9 @@ def _same_name_pick(root: Path, found: list[tuple[str, Mapping[str, Any]]], pick
     else ask, telling them apart. The order is HubSpot's id order; the
     read-back names the chosen one's amount and stage as the backstop."""
     found = sorted(found, key=lambda r: (len(r[0]), r[0]))
-    stages = reads.stage_names(root, env, http)
+    # Fresh, like every write: the label that names the deal never carries a
+    # fallback stage name (WP79b-3a review note).
+    stages = {sid: label for _, own in pipelines(root, env, http).values() for sid, label in own}
     chosen = None
     if pick_number and 1 <= pick_number <= min(len(found), len(_ORDINALS)):
         chosen = found[pick_number - 1]   # only one the owner heard described
@@ -431,15 +433,36 @@ def find_deal(root: Path, name: Any, *, env: Mapping[str, str] | None = None,
     return found[0]
 
 
+def deal_by_id(root: Path, deal_id: str, env: Mapping[str, str] | None = None,
+               http: Any = None) -> tuple[str, Mapping[str, Any]]:
+    """One open deal by its id (a revision stays on the deal read back)."""
+    if not _ID.match(str(deal_id or "")):
+        raise WriteRefused("that deal isn't open in HubSpot any more.")
+    args = {"filterGroups": [{"filters": [
+                {"propertyName": "hs_object_id", "operator": "EQ", "value": str(deal_id)}]}],
+            "properties": list(_DEAL_FIELDS), "limit": 1}
+    data = _read(root, "hubspot", "HUBSPOT_SEARCH_DEALS", reads.HUBSPOT_VERSION, args, env, http)
+    rows = [r for r in _deal_rows(data) if r[0] == str(deal_id)]
+    if len(rows) != 1 or str(rows[0][1].get("hs_is_closed") or "").lower() == "true":
+        raise WriteRefused("that deal isn't open in HubSpot any more.")
+    return rows[0]
+
+
+def _the_deal(root: Path, deal: Any, deal_id: str | None, env: Mapping[str, str] | None,
+              http: Any) -> tuple[str, Mapping[str, Any]]:
+    return deal_by_id(root, deal_id, env, http) if deal_id else find_deal(root, deal, env=env,
+                                                                         http=http)
+
+
 def plan_deal_update(root: Path, deal: Any, *, stage: Any = "", amount: Any = "",
                      close_date: Any = "", today: date, env: Mapping[str, str] | None = None,
-                     http: Any = None) -> dict[str, Any]:
+                     http: Any = None, deal_id: str | None = None) -> dict[str, Any]:
     record = _record(root, "hubspot")
     wanted = {"amount": _amount(amount), "closedate": _close_date(close_date, today)}
     wanted = {k: v for k, v in wanted.items() if v}
     if not wanted and not str(stage or "").strip():
         raise WriteRefused("what should change: the stage, the amount or the close date?")
-    deal_id, props = find_deal(root, deal, env=env, http=http)
+    deal_id, props = _the_deal(root, deal, deal_id, env, http)
     current = str(props.get("dealstage") or "")
     pipeline = str(props.get("pipeline") or "default")
     names: dict[str, str] = {}
@@ -487,14 +510,14 @@ def _deal_name_of(props: Mapping[str, Any]) -> str:
 
 
 def plan_note(root: Path, deal: Any, body: Any, *, env: Mapping[str, str] | None = None,
-              http: Any = None) -> dict[str, Any]:
+              http: Any = None, deal_id: str | None = None) -> dict[str, Any]:
     record = _record(root, "hubspot")
     text = str(body or "").strip()
     if not text:
         raise WriteRefused("what should the note say?")
     if len(text) > MAX_BODY:
         raise WriteRefused("that is too long to read back on a call. Keep the note short.")
-    deal_id, props = find_deal(root, deal, env=env, http=http)
+    deal_id, props = _the_deal(root, deal, deal_id, env, http)
     return {"account": str(record["connected_account_id"]), "deal_id": deal_id,
             "deal_name": _deal_name_of(props), "body": text}
 
@@ -514,7 +537,8 @@ def _noon_utc(day: date, tz: Any) -> str:
 
 
 def plan_task(root: Path, deal: Any, subject: Any, due: Any, *, today: date, tz: Any,
-              env: Mapping[str, str] | None = None, http: Any = None) -> dict[str, Any]:
+              env: Mapping[str, str] | None = None, http: Any = None,
+              deal_id: str | None = None) -> dict[str, Any]:
     record = _record(root, "hubspot")
     clean = _one_line(subject, MAX_SUBJECT)
     if not clean:
@@ -527,7 +551,7 @@ def plan_task(root: Path, deal: Any, subject: Any, due: Any, *, today: date, tz:
         raise WriteRefused("I need the due date as a date.") from None
     if day < today or day.year > today.year + 2:
         raise WriteRefused("that due date looks wrong. Say it again.")
-    deal_id, props = find_deal(root, deal, env=env, http=http)
+    deal_id, props = _the_deal(root, deal, deal_id, env, http)
     return {"account": str(record["connected_account_id"]), "deal_id": deal_id,
             "deal_name": _deal_name_of(props), "subject": clean, "due": day.isoformat(),
             "due_at": _noon_utc(day, tz)}
@@ -876,8 +900,100 @@ def card_fields(action_type: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         rows = [["QuickBooks invoice", payload["number"] or "no number"],
                 ["Customer", payload["customer"]], ["Amount", _invoice_line(payload)],
                 ["Emailed to", payload["send_to"]]]
-    return {"kind": "app", "app_action": action_type, "rows": rows,
+    card = {"kind": "app", "app_action": action_type, "rows": rows,
             "undo": undo_line(action_type, payload)}
+    if action_type in REVISABLE:
+        card["edit"] = edit_values(action_type, payload)
+        if action_type in _ON_DEAL:
+            card["on_deal"] = payload["deal_name"]
+    return card
+
+
+# -- WP79b-3b: changing a waiting item in the app, before the yes ----------------------------
+
+REVISABLE = (OUTLOOK_DRAFT, DEAL_UPDATE, NOTE, TASK, NEW_CONTACT, NEW_DEAL)
+EDIT_FIELDS = {
+    OUTLOOK_DRAFT: ("to", "subject", "body"),
+    DEAL_UPDATE: ("stage", "amount", "close_date"),
+    NOTE: ("body",),
+    TASK: ("subject", "due"),
+    NEW_CONTACT: ("name", "email", "company", "phone"),
+    NEW_DEAL: ("name", "stage", "amount", "close_date"),
+}
+_ON_DEAL = (DEAL_UPDATE, NOTE, TASK)
+MAX_FIELD = MAX_BODY + 100
+
+
+def edit_values(action_type: str, payload: Mapping[str, Any]) -> dict[str, str]:
+    """What the edit form opens with: the item's values as the owner would type them."""
+    if action_type == OUTLOOK_DRAFT:
+        return {"to": payload["to"], "subject": payload["subject"], "body": payload["body"]}
+    if action_type == DEAL_UPDATE:
+        changes, names = payload["changes"], _names(payload)
+        out = {"stage": "", "amount": "", "close_date": ""}
+        if "dealstage" in changes:
+            after = str(changes["dealstage"][1])
+            out["stage"] = names.get(after) or STAGES.get(after, after)
+        if "amount" in changes:
+            out["amount"] = str(changes["amount"][1])
+        if "closedate" in changes:
+            out["close_date"] = str(changes["closedate"][1])[:10]
+        return out
+    if action_type == NOTE:
+        return {"body": payload["body"]}
+    if action_type == TASK:
+        return {"subject": payload["subject"], "due": payload["due"]}
+    if action_type == NEW_CONTACT:
+        return {"name": _contact_name(payload) if payload["firstname"] else "",
+                "email": payload["email"], "company": payload["company"],
+                "phone": payload["phone"]}
+    if action_type == NEW_DEAL:
+        return {"name": payload["dealname"], "stage": payload["stage_name"],
+                "amount": payload["amount"], "close_date": payload["closedate"]}
+    return {}
+
+
+def revise(root: Path, action_type: str, payload: Mapping[str, Any],
+           fields: Mapping[str, Any], *, today: date, tz: Any,
+           env: Mapping[str, str] | None = None, http: Any = None) -> dict[str, Any]:
+    """A new plan for a waiting item with the owner's edits, made in code with
+    the same reads and checks as a new proposal. Nothing is stored or run.
+    A note, task or deal change stays on the same deal (by id)."""
+    if action_type not in REVISABLE:
+        raise WriteRefused("this one can't be changed here. Reject it and ask again.")
+    if not isinstance(fields, Mapping):
+        raise WriteRefused("I didn't get the changes.")
+    allowed = EDIT_FIELDS[action_type]
+    if set(fields) - set(allowed) or not all(
+            isinstance(v, str) and len(v) <= MAX_FIELD for v in fields.values()):
+        raise WriteRefused("I didn't get the changes.")
+    now = edit_values(action_type, payload)
+    f = {k: str(fields.get(k, now.get(k, ""))) for k in allowed}
+    if all(f[k].strip() == str(now.get(k, "")).strip() for k in allowed):
+        raise WriteRefused("nothing was changed")
+    deal = str(payload.get("deal_id") or "") if action_type in _ON_DEAL else None
+    if action_type == OUTLOOK_DRAFT:
+        new = plan_outlook_draft(root, f["to"], f["subject"], f["body"])
+    elif action_type == DEAL_UPDATE:
+        new = plan_deal_update(root, None, stage=f["stage"], amount=f["amount"],
+                               close_date=f["close_date"], today=today, env=env, http=http,
+                               deal_id=deal)
+    elif action_type == NOTE:
+        new = plan_note(root, None, f["body"], env=env, http=http, deal_id=deal)
+    elif action_type == TASK:
+        new = plan_task(root, None, f["subject"], f["due"], today=today, tz=tz, env=env,
+                        http=http, deal_id=deal)
+    elif action_type == NEW_CONTACT:
+        new = plan_contact(root, f["name"], f["email"], f["company"], f["phone"], env=env,
+                           http=http)
+    else:
+        new = plan_new_deal(root, f["name"], amount=f["amount"], close_date=f["close_date"],
+                            stage=f["stage"], today=today, env=env, http=http)
+    if deal is not None:
+        if new["deal_id"] != deal:
+            raise WriteRefused("that would be a different deal. Reject it and ask again.")
+        new["deal_name"] = payload["deal_name"]   # the name the owner was shown
+    return new
 
 
 def done_line(action_type: str, payload: Mapping[str, Any]) -> str:

@@ -1695,6 +1695,14 @@ Phase C):
   for the quiet-deals answer (built-in names if that read fails).
 - On a call, "draft" is said only for Outlook.
 
+**WP79b-3b: edit in the app before the yes.**
+
+- Waiting connected-app cards (not the invoice email) have an Edit form.
+- Saving plans the change in code with the same checks, cancels the old
+  item only while it is still waiting (never an approved one), and
+  queues the new one for its own read-back and yes. Nothing runs.
+- Worker `POST /internal/queue/<id>/revise`; web `POST /api/queue/<id>/revise`.
+
 ## Run the proof
 
 From the repo root, with the foundation venv:
