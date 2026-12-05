@@ -750,6 +750,7 @@ never chased.
 | The invoice re-check before sending compares the amount too, so a partial payment after the yes stops it (today: unpaid and same address only; QuickBooks emails the current balance) | WP79b-3 | the week of 2026-12-14 |
 | The quiet-deal follow-up says "draft" only for Outlook; for Gmail it says it proposes an email (today it says draft for both; Gmail is a send behind the yes and PIN) | WP79b-3 | the week of 2026-12-14 |
 | Same-name deals told apart by amount, stage and close date in "which one?" (today: names only) | WP79b-3 | the week of 2026-12-14 |
+| Built-in deal stages the owner renamed in HubSpot are read back under the owner's names (today: HubSpot's original names) | WP79b-3 | the week of 2026-12-14 |
 
 **Deploy (RoseDen):**
 
