@@ -70,6 +70,13 @@ Endpoints (all require ``Authorization: Bearer <token>``):
     door): a signed-in session is one factor, and a send that leaves
     the business needs the second.
 
+* ``POST /internal/queue/<id>/revise`` (WP79b-3b) — ``{"fields": {...}}``:
+  change a waiting connected-app item before the yes. The new item is
+  planned in code (same reads and checks), the old one is cancelled only
+  while still waiting, and the new one is queued for its own read-back
+  and yes. 200 ``{new_id}``; 409 ``not_changed`` (with the owner's
+  sentence; the old item is untouched), ``not_waiting`` (approved or
+  settled meanwhile; nothing changed) or ``not_requeued``. Nothing runs.
 * ``POST /internal/queue/<id>/reject`` — settle a waiting item as
   rejected: the bridge's cancel, the foundation's own dismissal
   path, recorded with the reason "rejected by owner in the app".
@@ -217,7 +224,7 @@ logger = logging.getLogger("mwp_voice.workspace_api")
 _MAX_BODY_BYTES = 64 * 1024
 _APPROVER = "owner via app"
 _REJECT_REASON = "rejected by owner in the app"
-_ACTION_ROUTE = re.compile(r"^/internal/queue/([^/]+)/(approve|reject)$")
+_ACTION_ROUTE = re.compile(r"^/internal/queue/([^/]+)/(approve|reject|revise)$")
 
 # The stored-PIN shape (WP45): the only value POST /internal/pin
 # accepts. pin_gate.hash_pin produces it and pin_gate.verify_pin_hash
@@ -1252,6 +1259,38 @@ class WorkspaceApiService:
             }
         return {"error": "pin_incorrect", "attempts_left": check.attempts_left}
 
+    def revise(
+        self, action_id: str, body: Mapping[str, Any] | None
+    ) -> tuple[int, dict[str, Any]]:
+        """WP79b-3b: change a waiting app item before the yes.
+
+        The bridge plans the new item, cancels the old one only while it is
+        still waiting, and queues the new one for its own read-back and yes.
+        Nothing runs here."""
+        from . import app_writes
+
+        fields = (body or {}).get("fields") if isinstance(body, Mapping) else None
+        with self._mutation_lock:
+            try:
+                out = self._bridge.revise_app_write(action_id, fields)
+            except app_writes.WriteRefused as exc:
+                reason = str(exc).strip().rstrip(".")
+                return 409, {
+                    "error": "not_changed",
+                    "id": action_id,
+                    "message": f"Couldn't make that change: {reason}. Your original is "
+                               "still here, unchanged.",
+                }
+        status = out.get("status")
+        if status == "not_found":
+            return 404, {"error": "not_found", "id": action_id}
+        if status == "not_waiting":
+            return 409, {"error": "not_waiting", "id": action_id,
+                         "state": out.get("state")}
+        if status == "lost":
+            return 409, {"error": "not_requeued", "id": action_id}
+        return 200, {"id": action_id, "state": "cancelled", "new_id": out["id"]}
+
     def reject(self, action_id: str) -> tuple[int, dict[str, Any]]:
         with self._mutation_lock:
             state = self._bridge.action_state(action_id)
@@ -1539,6 +1578,10 @@ def make_handler(service: WorkspaceApiService, token: str) -> type[BaseHTTPReque
                         status, payload = 400, {"error": "bad_json"}
                     elif match.group(2) == "approve":
                         status, payload = service.approve(
+                            unquote(match.group(1)), body
+                        )
+                    elif match.group(2) == "revise":
+                        status, payload = service.revise(
                             unquote(match.group(1)), body
                         )
                     else:

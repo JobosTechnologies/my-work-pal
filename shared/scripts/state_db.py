@@ -1113,8 +1113,13 @@ class StateDB:
             return False
 
     def transition_action(self, action_id: str, new_state: str, **fields: Any) -> dict | None:
+        expected = fields.pop("expected_state", None)
         current = self.get_action(action_id)
         if current is None:
+            return None
+        if expected is not None and current["state"] != expected:
+            # Only from this one state. The update below is compare-and-set on
+            # the state read here, so a change in between also refuses.
             return None
         requested_state = new_state
         allowed = _PREVIOUS_STATES.get(requested_state)
@@ -2168,6 +2173,25 @@ def cancel_pending_action(
         config,
         lambda db: db.transition_action(action_id, "cancelled", reason=reason),
     )
+
+
+def cancel_waiting_action(
+    config: Any,
+    action_id: str,
+    reason: str | None = None,
+) -> dict[str, Any] | None:
+    """Cancel an action only while it is still waiting for a decision
+    ("requested"). Never an approved one: checked and set in one step."""
+    return _call_db(
+        config,
+        lambda db: db.transition_action(action_id, "cancelled", reason=reason,
+                                        expected_state="requested"),
+    )
+
+
+def audit_revision(config: Any, new_action: Mapping[str, Any], old_id: str) -> None:
+    """Record that a queued action was revised from an earlier one (WP79b-3b)."""
+    _audit_action(config, new_action, "revised", {"revised_from": str(old_id)})
 
 
 def dismiss_pending_action(

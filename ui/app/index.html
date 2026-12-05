@@ -1585,6 +1585,14 @@ body[data-view="customize"] .customview { display: block; }
 .ds .mwp-envelope dd { margin: 0; color: var(--text); min-width: 0; overflow-wrap: break-word; }
 .ds .mwp-envelope--app { grid-template-columns: minmax(72px, max-content) 1fr; }
 .ds .mwp-envelope--app dd { white-space: pre-line; }
+.ds .mwp-edit { display: grid; gap: var(--space-8); margin-top: var(--space-16); padding: var(--space-16); background: var(--surface-raised); border: 1px solid var(--control-border); border-radius: var(--radius-control); }
+.ds .mwp-edit[hidden] { display: none; }
+.ds .mwp-edit__title { font-size: 15px; font-weight: 600; margin: 0; }
+.ds .mwp-edit__label { font-size: 13px; color: var(--text-muted); margin-top: var(--space-8); }
+.ds .mwp-edit__input { font: inherit; font-size: 16px; width: 100%; box-sizing: border-box; min-height: 44px; padding: var(--space-12); background: var(--surface); border: 1px solid var(--control-border); border-radius: var(--radius-control); color: var(--text); }
+.ds .mwp-edit__input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.ds textarea.mwp-edit__input { resize: vertical; min-height: 6em; }
+.ds .mwp-edit__foot { display: flex; flex-wrap: wrap; gap: var(--space-8); margin-top: var(--space-16); }
 .ds .mwp-draft { margin-top: var(--space-16); padding: var(--space-16); background: var(--surface-raised); border-radius: var(--radius-control); font-size: 14px; line-height: 21px; color: var(--text); white-space: pre-line; }
 .ds .mwp-attach { display: inline-flex; align-items: center; gap: 6px; margin-top: var(--space-12); font-size: 13px; color: var(--text); }
 .ds .mwp-attach .mwp-icon { color: var(--text-muted); }
@@ -8051,6 +8059,16 @@ Sample Co</div>
       return 'Last scan: ' + when + (outcome ? ' \u2014 ' + outcome : '') + '.';
     }
 
+    // WP79b-3b: the fields the owner can change on a waiting app item.
+    var EDIT_FORM = {
+      'outlook.draft': [{ key: 'to', label: 'To', type: 'email' }, { key: 'subject', label: 'Subject' }, { key: 'body', label: 'Message', long: true }],
+      'hubspot.deal_update': [{ key: 'stage', label: 'Stage' }, { key: 'amount', label: 'Amount ($)', type: 'text' }, { key: 'close_date', label: 'Close date', type: 'date' }],
+      'hubspot.note': [{ key: 'body', label: 'Note', long: true }],
+      'hubspot.task': [{ key: 'subject', label: 'Task' }, { key: 'due', label: 'Due date', type: 'date' }],
+      'hubspot.contact_create': [{ key: 'name', label: 'Name' }, { key: 'email', label: 'Email', type: 'email' }, { key: 'company', label: 'Company' }, { key: 'phone', label: 'Phone', type: 'tel' }],
+      'hubspot.deal_create': [{ key: 'name', label: 'Deal name' }, { key: 'stage', label: 'Stage' }, { key: 'amount', label: 'Amount ($)', type: 'text' }, { key: 'close_date', label: 'Close date', type: 'date' }]
+    };
+
     function buildCard(item){
       var card = make('article', 'mwp-panel mwp-panel--attention');
       card.setAttribute('aria-label', 'Approval: ' + item.summary);
@@ -8222,6 +8240,52 @@ Sample Co</div>
       var rejectBtn = make('button', calProblem ? 'mwp-btn mwp-btn--primary' : 'mwp-btn mwp-btn--secondary', 'Reject');
       rejectBtn.type = 'button';
       actions.appendChild(approveBtn);
+      // WP79b-3b: change a waiting app item before the yes. The worker plans
+      // the change, swaps the item, and the new one is read back on its own.
+      var canEdit = isApp && item.edit && typeof item.edit === 'object' &&
+        (!item.state || item.state === 'requested') && EDIT_FORM[item.app_action];
+      var editBtn = null, editBox = null;
+      if (canEdit){
+        editBtn = make('button', 'mwp-btn mwp-btn--ghost', 'Edit');
+        editBtn.type = 'button';
+        actions.appendChild(editBtn);
+        editBox = make('form', 'mwp-edit');
+        editBox.hidden = true;
+        editBox.noValidate = true;
+        var editTitle = make('h4', 'mwp-edit__title', 'Change it before you say yes');
+        editTitle.id = 'edit-title-' + item.id;
+        editBox.setAttribute('aria-labelledby', editTitle.id);
+        editBox.appendChild(editTitle);
+        if (item.on_deal){
+          editBox.appendChild(make('p', 'mwp-meta', 'On deal: ' + item.on_deal + '. Wrong deal? Tap Reject and ask again.'));
+        }
+        var editInputs = {};
+        EDIT_FORM[item.app_action].forEach(function(f){
+          var id = 'edit-' + item.id + '-' + f.key;
+          var label = make('label', 'mwp-edit__label', f.label);
+          label.htmlFor = id;
+          var input = make(f.long ? 'textarea' : 'input', 'mwp-edit__input');
+          input.id = id;
+          if (!f.long) input.type = f.type || 'text';
+          if (f.long) input.rows = 5;
+          if (f.key === 'amount') input.setAttribute('inputmode', 'decimal');
+          if (f.type === 'tel') input.setAttribute('autocomplete', 'off');
+          if (f.type === 'email'){ input.setAttribute('autocapitalize', 'off'); input.spellcheck = false; }
+          input.value = String(item.edit[f.key] == null ? '' : item.edit[f.key]);
+          editInputs[f.key] = input;
+          editBox.appendChild(label);
+          editBox.appendChild(input);
+        });
+        var editFoot = make('div', 'mwp-edit__foot');
+        var editSave = make('button', 'mwp-btn mwp-btn--primary', 'Save changes');
+        editSave.type = 'submit';
+        var editCancel = make('button', 'mwp-btn mwp-btn--secondary', 'Cancel');
+        editCancel.type = 'button';
+        editFoot.appendChild(editSave);
+        editFoot.appendChild(editCancel);
+        editBox.appendChild(editFoot);
+        card.appendChild(editBox);
+      }
       actions.appendChild(rejectBtn);
       // WP51: shown only when a critical item is refused for want of a PIN.
       var setPinBtn = make('button', 'mwp-btn mwp-btn--secondary', 'Set PIN');
@@ -8515,6 +8579,80 @@ Sample Co</div>
           setNote('Your WorkPal workspace is not reachable right now. Nothing was settled.');
         });
       });
+      if (canEdit){
+        note.id = 'note-' + item.id;
+        var firstInput = editBox.querySelector('input,textarea');
+        var editOpen = function(open){
+          editBox.hidden = !open;
+          actions.style.display = open ? 'none' : '';
+          if (open){ pinBox.hidden = true; setNote(''); firstInput.focus(); }
+          else { editBtn.focus(); }
+        };
+        editBtn.addEventListener('click', function(){ editOpen(true); });
+        editCancel.addEventListener('click', function(){ editOpen(false); });
+        editBox.addEventListener('keydown', function(ev){
+          if (ev.key === 'Escape' && !editSave.disabled){ ev.preventDefault(); editOpen(false); }
+        });
+        editBox.addEventListener('submit', function(ev){
+          ev.preventDefault();
+          var fields = {};
+          Object.keys(editInputs).forEach(function(k){ fields[k] = editInputs[k].value; });
+          editSave.disabled = true;
+          editCancel.disabled = true;
+          editSave.setAttribute('aria-busy', 'true');
+          editSave.textContent = 'Checking\u2026';
+          var done = function(){
+            editSave.disabled = false;
+            editCancel.disabled = false;
+            editSave.removeAttribute('aria-busy');
+            editSave.textContent = 'Save changes';
+          };
+          post('/api/queue/' + encodeURIComponent(item.id) + '/revise', { fields: fields }).then(function(res){
+            done();
+            if (res.status === 200 && res.data.new_id){
+              window.mwpChanged = window.mwpChanged || {};
+              window.mwpChanged[res.data.new_id] = true;
+              window.mwpFocusCard = res.data.new_id;
+              refresh();
+            } else if (res.status === 409 && res.data.error === 'not_changed'){
+              setNote(res.data.message || 'Couldn\u2019t make that change. Your original is still here, unchanged.');
+              Object.keys(editInputs).forEach(function(k){ editInputs[k].setAttribute('aria-describedby', note.id); });
+              firstInput.focus();
+            } else if (res.status === 409 && res.data.error === 'not_waiting'){
+              editOpen(false);
+              setNote(res.data.state === 'approved'
+                ? 'This was already approved, so it can\u2019t be changed. Nothing new was added.'
+                : 'This one is no longer waiting, so it can\u2019t be changed. Nothing new was added.');
+              setTimeout(refresh, 1600);
+            } else if (res.status === 409 && res.data.error === 'not_requeued'){
+              editOpen(false);
+              setNote('Your original was removed, but the change couldn\u2019t be added. Nothing will run. Ask WorkPal again.');
+              setTimeout(refresh, 2400);
+            } else if (res.status === 401){
+              setNote('Your session has ended. Sign in again to use the real queue.');
+            } else {
+              // A late answer may still have gone through: never say "nothing changed" here.
+              setNote('WorkPal couldn’t confirm the change just now. Check your queue before trying again.');
+              setTimeout(refresh, 2400);
+            }
+          }).catch(function(){
+            done();
+            setNote('WorkPal couldn’t confirm the change just now. Check your queue before trying again.');
+            setTimeout(refresh, 2400);
+          });
+        });
+      }
+      if (window.mwpChanged && window.mwpChanged[item.id]){
+        setNote('Changed. Check it, then approve.');
+      }
+      if (window.mwpFocusCard === item.id){
+        window.mwpFocusCard = null;
+        var heading = card.querySelector('.mwp-heading');
+        if (heading){
+          heading.tabIndex = -1;
+          setTimeout(function(){ heading.focus(); }, 0);
+        }
+      }
       return card;
     }
 

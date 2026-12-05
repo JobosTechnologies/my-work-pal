@@ -93,7 +93,7 @@ _AUTH_CALLBACKS = {
     "/auth/google/callback": "google",
     "/auth/microsoft/callback": "microsoft",
 }
-_QUEUE_ACTION = re.compile(r"^/api/queue/([^/]+)/(approve|reject)$")
+_QUEUE_ACTION = re.compile(r"^/api/queue/([^/]+)/(approve|reject|revise)$")
 
 # WP41: the setup wizard lives in the landing page's hash routes;
 # step 1 is its door. The app document is the one page the
@@ -465,6 +465,13 @@ class Handler(SimpleHTTPRequestHandler):
                     self._send_json(error[0], error[1])
                     return
                 status, result = self._auth.approve_for(owner_id, action_id, payload)
+            elif action == "revise":
+                # WP79b-3b: change a waiting app item before the yes.
+                payload, error = self._read_json_body("the change")
+                if error is not None:
+                    self._send_json(error[0], error[1])
+                    return
+                status, result = self._auth.revise_for(owner_id, action_id, payload)
             else:
                 status, result = self._auth.reject_for(owner_id, action_id)
         except AuthError as exc:

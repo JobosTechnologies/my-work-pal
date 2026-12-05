@@ -518,6 +518,19 @@ class WorkerApiClient:
         quoted = urllib.parse.quote(action_id, safe="")
         return self._call("POST", f"/internal/queue/{quoted}/reject", {})
 
+    def revise(self, action_id: str, fields: dict) -> tuple[int, dict]:
+        """WP79b-3b: change a waiting app item before the yes."""
+        quoted = urllib.parse.quote(action_id, safe="")
+        # The worker reads the app again to plan the change (several calls),
+        # so this gets the approval's minute, not five seconds: a timeout here
+        # would tell the owner "nothing changed" while the worker finished.
+        return self._call(
+            "POST",
+            f"/internal/queue/{quoted}/revise",
+            {"fields": fields},
+            timeout=max(self._timeout, WORKER_APPROVE_TIMEOUT_SECONDS),
+        )
+
     def get_settings(self) -> tuple[int, dict]:
         return self._call("GET", "/internal/settings")
 
@@ -1692,6 +1705,21 @@ class AuthService:
         """(status, payload) for POST /api/queue/<id>/reject."""
         return self._queue_action(
             owner_id, lambda client: client.reject(action_id)
+        )
+
+    def revise_for(
+        self, owner_id: str, action_id: str, payload: object
+    ) -> tuple[int, dict]:
+        """(status, payload) for POST /api/queue/<id>/revise (WP79b-3b).
+
+        Only string fields go through; the worker plans and checks them."""
+        fields = payload.get("fields") if isinstance(payload, dict) else None
+        if not isinstance(fields, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in fields.items()
+        ):
+            return 400, {"error": "bad_fields"}
+        return self._queue_action(
+            owner_id, lambda client: client.revise(action_id, fields)
         )
 
     def _queue_action(self, owner_id: str, call) -> tuple[int, dict]:
