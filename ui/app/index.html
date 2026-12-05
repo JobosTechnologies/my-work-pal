@@ -1585,13 +1585,14 @@ body[data-view="customize"] .customview { display: block; }
 .ds .mwp-envelope dd { margin: 0; color: var(--text); min-width: 0; overflow-wrap: break-word; }
 .ds .mwp-envelope--app { grid-template-columns: minmax(72px, max-content) 1fr; }
 .ds .mwp-envelope--app dd { white-space: pre-line; }
-.ds .mwp-edit { display: grid; gap: var(--space-2); margin-top: var(--space-4); }
+.ds .mwp-edit { display: grid; gap: var(--space-8); margin-top: var(--space-16); padding: var(--space-16); background: var(--surface-raised); border: 1px solid var(--control-border); border-radius: var(--radius-control); }
 .ds .mwp-edit[hidden] { display: none; }
-.ds .mwp-edit__title { font-weight: 600; margin: 0; }
-.ds .mwp-edit__label { font-size: 13px; color: var(--text-muted); margin-top: var(--space-2); }
-.ds .mwp-edit__input { font: inherit; width: 100%; box-sizing: border-box; padding: var(--space-2) var(--space-3, 12px); border: 1px solid var(--hatch-widget-border, #ccc); border-radius: 8px; background: var(--hatch-widget-surface, transparent); color: inherit; }
+.ds .mwp-edit__title { font-size: 15px; font-weight: 600; margin: 0; }
+.ds .mwp-edit__label { font-size: 13px; color: var(--text-muted); margin-top: var(--space-8); }
+.ds .mwp-edit__input { font: inherit; font-size: 16px; width: 100%; box-sizing: border-box; min-height: 44px; padding: var(--space-12); background: var(--surface); border: 1px solid var(--control-border); border-radius: var(--radius-control); color: var(--text); }
+.ds .mwp-edit__input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .ds textarea.mwp-edit__input { resize: vertical; min-height: 6em; }
-.ds .mwp-edit__foot { display: flex; gap: var(--space-2); margin-top: var(--space-2); }
+.ds .mwp-edit__foot { display: flex; flex-wrap: wrap; gap: var(--space-8); margin-top: var(--space-16); }
 .ds .mwp-draft { margin-top: var(--space-16); padding: var(--space-16); background: var(--surface-raised); border-radius: var(--radius-control); font-size: 14px; line-height: 21px; color: var(--text); white-space: pre-line; }
 .ds .mwp-attach { display: inline-flex; align-items: center; gap: 6px; margin-top: var(--space-12); font-size: 13px; color: var(--text); }
 .ds .mwp-attach .mwp-icon { color: var(--text-muted); }
@@ -8251,10 +8252,12 @@ Sample Co</div>
         editBox = make('form', 'mwp-edit');
         editBox.hidden = true;
         editBox.noValidate = true;
-        editBox.appendChild(make('p', 'mwp-edit__title', 'Change it before you say yes'));
+        var editTitle = make('h4', 'mwp-edit__title', 'Change it before you say yes');
+        editTitle.id = 'edit-title-' + item.id;
+        editBox.setAttribute('aria-labelledby', editTitle.id);
+        editBox.appendChild(editTitle);
         if (item.on_deal){
-          editBox.appendChild(make('p', 'mwp-meta', 'On deal: ' + item.on_deal));
-          editBox.appendChild(make('p', 'mwp-meta', 'Wrong deal? Tap Reject and ask again.'));
+          editBox.appendChild(make('p', 'mwp-meta', 'On deal: ' + item.on_deal + '. Wrong deal? Tap Reject and ask again.'));
         }
         var editInputs = {};
         EDIT_FORM[item.app_action].forEach(function(f){
@@ -8265,6 +8268,9 @@ Sample Co</div>
           input.id = id;
           if (!f.long) input.type = f.type || 'text';
           if (f.long) input.rows = 5;
+          if (f.key === 'amount') input.setAttribute('inputmode', 'decimal');
+          if (f.type === 'tel') input.setAttribute('autocomplete', 'off');
+          if (f.type === 'email'){ input.setAttribute('autocapitalize', 'off'); input.spellcheck = false; }
           input.value = String(item.edit[f.key] == null ? '' : item.edit[f.key]);
           editInputs[f.key] = input;
           editBox.appendChild(label);
@@ -8574,29 +8580,44 @@ Sample Co</div>
         });
       });
       if (canEdit){
+        note.id = 'note-' + item.id;
+        var firstInput = editBox.querySelector('input,textarea');
         var editOpen = function(open){
           editBox.hidden = !open;
           actions.style.display = open ? 'none' : '';
-          if (open){ setNote(''); editBox.querySelector('input,textarea').focus(); }
+          if (open){ pinBox.hidden = true; setNote(''); firstInput.focus(); }
           else { editBtn.focus(); }
         };
         editBtn.addEventListener('click', function(){ editOpen(true); });
         editCancel.addEventListener('click', function(){ editOpen(false); });
+        editBox.addEventListener('keydown', function(ev){
+          if (ev.key === 'Escape' && !editSave.disabled){ ev.preventDefault(); editOpen(false); }
+        });
         editBox.addEventListener('submit', function(ev){
           ev.preventDefault();
           var fields = {};
           Object.keys(editInputs).forEach(function(k){ fields[k] = editInputs[k].value; });
           editSave.disabled = true;
+          editCancel.disabled = true;
+          editSave.setAttribute('aria-busy', 'true');
           editSave.textContent = 'Checking\u2026';
-          var done = function(){ editSave.disabled = false; editSave.textContent = 'Save changes'; };
+          var done = function(){
+            editSave.disabled = false;
+            editCancel.disabled = false;
+            editSave.removeAttribute('aria-busy');
+            editSave.textContent = 'Save changes';
+          };
           post('/api/queue/' + encodeURIComponent(item.id) + '/revise', { fields: fields }).then(function(res){
             done();
             if (res.status === 200 && res.data.new_id){
               window.mwpChanged = window.mwpChanged || {};
               window.mwpChanged[res.data.new_id] = true;
+              window.mwpFocusCard = res.data.new_id;
               refresh();
             } else if (res.status === 409 && res.data.error === 'not_changed'){
               setNote(res.data.message || 'Couldn\u2019t make that change. Your original is still here, unchanged.');
+              Object.keys(editInputs).forEach(function(k){ editInputs[k].setAttribute('aria-describedby', note.id); });
+              firstInput.focus();
             } else if (res.status === 409 && res.data.error === 'not_waiting'){
               editOpen(false);
               setNote('This was already approved, so it can\u2019t be changed. Nothing new was added.');
@@ -8608,16 +8629,24 @@ Sample Co</div>
             } else if (res.status === 401){
               setNote('Your session has ended. Sign in again to use the real queue.');
             } else {
-              setNote('Your WorkPal workspace is not reachable right now. Nothing was changed.');
+              setNote('Your WorkPal workspace is not reachable right now. Nothing was changed. Your original is still here.');
             }
           }).catch(function(){
             done();
-            setNote('Your WorkPal workspace is not reachable right now. Nothing was changed.');
+            setNote('Your WorkPal workspace is not reachable right now. Nothing was changed. Your original is still here.');
           });
         });
       }
       if (window.mwpChanged && window.mwpChanged[item.id]){
         setNote('Changed. Check it, then approve.');
+      }
+      if (window.mwpFocusCard === item.id){
+        window.mwpFocusCard = null;
+        var heading = card.querySelector('.mwp-heading');
+        if (heading){
+          heading.tabIndex = -1;
+          setTimeout(function(){ heading.focus(); }, 0);
+        }
       }
       return card;
     }
