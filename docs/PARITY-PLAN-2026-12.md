@@ -747,6 +747,9 @@ never chased.
 | A standing weekly chase of unpaid invoices | WP79c (owner-set routines) | the week of 2026-12-21 |
 | Editing a change on the card in the app before the yes (today: reject, then ask again; on a call, WorkPal cancels and proposes it again) | WP79b-3 | the week of 2026-12-14 |
 | A text-message reminder to the customer | the text channel (deferred) | named with the text channel |
+| The invoice re-check before sending compares the amount too, so a partial payment after the yes stops it (today: unpaid and same address only; QuickBooks emails the current balance) | WP79b-3 | the week of 2026-12-14 |
+| The quiet-deal follow-up says "draft" only for Outlook; for Gmail it says it proposes an email (today it says draft for both; Gmail is a send behind the yes and PIN) | WP79b-3 | the week of 2026-12-14 |
+| Same-name deals told apart by amount, stage and close date in "which one?" (today: names only) | WP79b-3 | the week of 2026-12-14 |
 
 **Deploy (RoseDen):**
 
@@ -832,7 +835,9 @@ guessing it. If scopes are added later, owners reconnect HubSpot once.
 
 **Before `hubspot_records` turns on for anyone:**
 
-1. The write scopes above, confirmed on the auth config.
+1. The HubSpot auth config exists and `MWP_COMPOSIO_AUTH_HUBSPOT` is set
+   on the worker. Today only `COMPOSIO_API_KEY` is set in production; no
+   `MWP_COMPOSIO_AUTH_*` is. The write scopes above are on it.
 2. The argument shapes of `HUBSPOT_CREATE_NOTE`, `HUBSPOT_CREATE_TASK`,
    `HUBSPOT_CREATE_CONTACT`, `HUBSPOT_CREATE_DEAL` and
    `HUBSPOT_CREATE_DEFAULT_ASSOCIATION` confirmed in the sandbox.
@@ -904,5 +909,5 @@ WP70, WP71, WP72, WP73, WP76, WP77: direct paths, alongside Phase A
 | WP75 | Which CRM; then the env name of its API credential |
 | WP79a | A paid Composio plan with zero retention (it covers our own OAuth apps on paid plans; Composio's managed apps only on Enterprise); Composio's callback added as a redirect on the Intuit app; the QuickBooks auth config on our Intuit app (sandbox now, production keys for real owners); `MWP_COMPOSIO_AUTH_QUICKBOOKS` on the worker |
 | WP79a-2 | Composio's callback on the Microsoft app; a HubSpot auth config; for HubSpot on Composio's own app, zero retention needs Enterprise, so decide: Enterprise, our own HubSpot app first, or the disclosure without the "keeps no copy" line |
-| WP79b-2 | Write scopes on the HubSpot auth config (contacts, deals, notes, tasks); owners reconnect if they are added later; argument shapes for the create tools and the default association confirmed in the sandbox |
+| WP79b-2 | The HubSpot auth config created and `MWP_COMPOSIO_AUTH_HUBSPOT` set (not set in production today); write scopes on the HubSpot auth config (contacts, deals, notes, tasks); owners reconnect if they are added later; argument shapes for the create tools and the default association confirmed in the sandbox |
 | WP79b | Composio's argument shapes for `HUBSPOT_UPDATE_DEAL` and `QUICKBOOKS_SEND_INVOICE` confirmed in the sandbox; a team inbox MetaMuse controls for the invoice proof; Intuit production keys before real owners' invoices go out |
