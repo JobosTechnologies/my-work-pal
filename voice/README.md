@@ -1703,6 +1703,17 @@ Phase C):
   queues the new one for its own read-back and yes. Nothing runs.
 - Worker `POST /internal/queue/<id>/revise`; web `POST /api/queue/<id>/revise`.
 
+**WP79c-1: the owner's own brief questions (app).**
+
+- Settings → "Morning brief questions": up to three, each answered from
+  a read WorkPal has for the business (a connected app, or a hub flow).
+- Add runs the read now and checks the sentence (WP67b's checks); a
+  question that can't be answered is not kept, and the request is noted.
+- The brief says them after QuickBooks' line, inside the three spoken
+  lines. Store: `brief-questions.json` (0600) in the workspace.
+- Switch: `MWP_BRIEF_QUESTIONS=1` on the worker and the web. Call and
+  Slack tools are WP79c-2.
+
 ## Run the proof
 
 From the repo root, with the foundation venv:

@@ -7,6 +7,8 @@ Two kinds, both honest about what WorkPal can do today:
   connected yet / I've noted that you asked for it. We'll let you know
   when it's ready." No Connect button:
   nothing connects from the app yet, so none is offered.
+  WP79c: ``brief`` marks a morning-brief question the owner's apps
+  can't answer yet; the card names the app, never the question.
 * ``reconnect`` — an approved item could not use Google. The card names
   who renews the access (support) and by when.
 
@@ -31,6 +33,8 @@ FILENAME = "call_notices.json"
 MAX_NOTICES = 10
 MAX_AGE = timedelta(hours=2)
 MAX_TOOL_CHARS = 40
+# WP79c: a brief question no connected app came close to answering.
+ALL_APPS = "connected apps"
 
 # The owner's Google mail and calendar ARE connected; a request naming
 # them is never "not connected" (a broken token is a reconnect instead).
@@ -102,6 +106,7 @@ def add_notice(
     tool: str = "",
     what: str = "",
     support_told: bool = False,
+    brief: bool = False,
     now: datetime | None = None,
 ) -> dict[str, Any] | None:
     """Record one card; the same tool or connection is refreshed, not doubled."""
@@ -112,7 +117,10 @@ def add_notice(
         if not tool:
             return None
         notice["tool"] = tool
-        same = lambda n: n.get("kind") == "tool" and str(n.get("tool", "")).lower() == tool.lower()  # noqa: E731
+        if brief:
+            notice["brief"] = True
+        same = lambda n: (n.get("kind") == "tool" and bool(n.get("brief")) == brief  # noqa: E731
+                          and str(n.get("tool", "")).lower() == tool.lower())
     elif kind == "reconnect":
         if what not in ("email", "calendar"):
             return None
@@ -148,7 +156,11 @@ def recent_notices(root: str | Path, now: datetime | None = None) -> list[dict[s
         if when is None or now - when > MAX_AGE or not n.get("id"):
             continue
         if n.get("kind") == "tool" and clean_tool(n.get("tool")):
-            out.append({"id": str(n["id"]), "kind": "tool", "tool": clean_tool(n["tool"])})
+            card = {"id": str(n["id"]), "kind": "tool", "tool": clean_tool(n["tool"])}
+            if n.get("brief"):
+                card["brief"] = True
+                card["all_apps"] = card["tool"] == ALL_APPS
+            out.append(card)
         elif n.get("kind") == "reconnect" and n.get("what") in ("email", "calendar"):
             out.append({
                 "id": str(n["id"]), "kind": "reconnect", "what": n["what"],

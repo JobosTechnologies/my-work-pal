@@ -28,6 +28,8 @@ handful of routes before the file server sees them:
     POST /api/jobs                                   start a starter job (WP47)
     GET  /api/jobs                                   the workspace's starter jobs (WP47)
     GET  /api/usage                                  the workspace's usage summary (WP48)
+    GET  /api/brief-questions                        the owner's brief questions (WP79c)
+    POST /api/brief-questions                        add or remove one (WP79c)
     POST /api/voice/session                          an in-app call room (WP61)
     GET  /api/everyday-jobs                          the everyday-jobs switches (WP49)
     PUT  /api/everyday-jobs                          save the everyday-jobs switches (WP49)
@@ -418,6 +420,34 @@ class Handler(SimpleHTTPRequestHandler):
             return
         try:
             status, body = self._auth.meeting_choice_for(owner_id, payload)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, body)
+
+    def _api_brief_questions_get(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        try:
+            status, body = self._auth.brief_questions_for(owner_id)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, body)
+
+    def _api_brief_questions_post(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        payload, error = self._read_json_body("the question")
+        if error is not None:
+            self._send_json(error[0], error[1])
+            return
+        try:
+            status, body = self._auth.change_brief_questions_for(owner_id, payload)
         except AuthError as exc:
             self._send_json(400, {"error": str(exc)})
             return
@@ -887,6 +917,9 @@ class Handler(SimpleHTTPRequestHandler):
         if parts.path == "/api/usage":
             self._api_usage()
             return
+        if parts.path == "/api/brief-questions":
+            self._api_brief_questions_get()
+            return
         if parts.path == "/api/everyday-jobs":
             self._api_everyday_jobs_get()
             return
@@ -944,6 +977,9 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if parts.path == "/api/meetings/ask":
             self._api_meeting_ask()
+            return
+        if parts.path == "/api/brief-questions":
+            self._api_brief_questions_post()
             return
         if parts.path == "/api/admin/import-google-token":
             self._api_admin_import_google_token()

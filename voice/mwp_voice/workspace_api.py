@@ -118,6 +118,12 @@ Endpoints (all require ``Authorization: Bearer <token>``):
 * ``GET /internal/jobs`` (WP47) — the most recent starter jobs
   with kind, status, created/started/finished times and, once
   settled, the result summary (and detail) the app shows.
+* ``GET /internal/brief-questions`` (WP79c) — the owner's own
+  morning-brief questions and the reads they can be answered from.
+  ``POST`` with ``{"action": "add", "question", "source", "query"}``
+  checks the question now (the read runs, the answer is checked) and
+  keeps it, or says why not; ``{"action": "remove", "id"}`` drops one.
+  Off (404) unless MWP_BRIEF_QUESTIONS=1 (brief_questions.py).
 * ``GET /internal/usage`` (WP48) — the usage summary
   (``mwp_voice/usage.py``): counts of the work the workspace's
   own records show, for the current calendar month, the last
@@ -927,6 +933,78 @@ class WorkspaceApiService:
         """The workspace's most recent starter jobs, newest first."""
         return 200, {"jobs": JobsStore(self._bridge.root).list()}
 
+    # -- the owner's brief questions (WP79c) -------------------------------
+
+    def _brief_setup(self) -> tuple[Any, Path, Any]:
+        from . import hub_reads
+
+        zone = getattr(self._bridge, "owner_timezone", None)
+        try:
+            tz = zone() if callable(zone) else None
+        except Exception:  # noqa: BLE001 - an unreadable zone is UTC
+            tz = None
+        return hub_reads.workspace_config(self._bridge), Path(self._bridge.root), tz
+
+    def brief_questions(self) -> tuple[int, dict[str, Any]]:
+        from . import brief_questions as bq
+
+        env = self._voice_env()
+        if not bq.on(env):
+            return 404, {"error": "not_found"}
+        config, root, _tz = self._brief_setup()
+        try:
+            found = bq.sources(config, root, env)
+        except Exception as exc:  # noqa: BLE001 - no reads is "connect an app"
+            logger.warning("brief questions: sources failed (%s)", type(exc).__name__)
+            found = []
+        return 200, {
+            "enabled": True,
+            "max": bq.MAX_QUESTIONS,
+            "questions": [{"id": q["id"], "question": q["question"], "name": q["name"],
+                           "source": q["source"]} for q in bq.load(root)],
+            "sources": [{"id": s.id, "name": s.name, "about": s.about,
+                         "needs_query": s.needs_query, "hint": s.query_hint}
+                        for s in found if s.id not in bq.FIXED],
+        }
+
+    def change_brief_questions(self, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        from datetime import datetime
+
+        from . import brief_questions as bq
+
+        env = self._voice_env()
+        if not bq.on(env):
+            return 404, {"error": "not_found"}
+        config, root, tz = self._brief_setup()
+        action = body.get("action")
+        if action == "remove":
+            gone = bq.remove(root, str(body.get("id") or ""))
+            if gone is None:
+                return 404, {"error": "not_found"}
+            return 200, {"removed": gone["id"], "message": "Removed."}
+        if action != "add":
+            return 400, {"error": "bad_action"}
+        from datetime import timezone
+
+        tz = tz or timezone.utc
+        today = datetime.now(tz).date()
+        tz_name = getattr(tz, "key", None) or "UTC"
+        note = getattr(self._bridge, "note_tool_request", None)
+
+        def noted(app: str, question: str) -> None:
+            if callable(note):
+                note(app, question, brief=True)
+
+        try:
+            checked = bq.check(config, root, body.get("question"), body.get("source"),
+                               body.get("query") or "", today=today, tz=tz_name, env=env,
+                               note_request=noted)
+            q = bq.add(root, checked, via="app", today=today)
+        except bq.QuestionRefused as exc:
+            return 409, {"error": "refused", "message": str(exc)}
+        return 200, {"added": {"id": q["id"], "question": q["question"], "name": q["name"]},
+                     "message": bq.added_line(checked)}
+
     # -- usage (WP48) ------------------------------------------------------
 
     def usage(self) -> tuple[int, dict[str, Any]]:
@@ -1514,6 +1592,13 @@ def make_handler(service: WorkspaceApiService, token: str) -> type[BaseHTTPReque
                     status, payload = service.list_jobs()
                 elif method == "GET" and path == "/internal/usage":
                     status, payload = service.usage()
+                elif method == "GET" and path == "/internal/brief-questions":
+                    status, payload = service.brief_questions()
+                elif method == "POST" and path == "/internal/brief-questions":
+                    if body is None:
+                        status, payload = 400, {"error": "bad_json"}
+                    else:
+                        status, payload = service.change_brief_questions(body)
                 elif method == "POST" and path == "/internal/jobs":
                     if body is None:
                         status, payload = 400, {"error": "bad_json"}

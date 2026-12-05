@@ -133,9 +133,10 @@ class _Bridge:
         self.config, self.root = config, root
 
 
-def _read_cache(root: Path, day: str, now: float) -> dict[str, Any] | None:
+def _read_cache(root: Path, day: str, now: float,
+                name: str = CACHE_FILE) -> dict[str, Any] | None:
     try:
-        data = json.loads((root / CACHE_FILE).read_text(encoding="utf-8"))
+        data = json.loads((root / name).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if not isinstance(data, Mapping) or data.get("day") != day:
@@ -148,8 +149,9 @@ def _read_cache(root: Path, day: str, now: float) -> dict[str, Any] | None:
     return {"spoken": [str(x) for x in spoken], "full": [str(x) for x in full]}
 
 
-def _write_cache(root: Path, day: str, now: float, spoken: list[str], full: list[str]) -> None:
-    path = root / CACHE_FILE
+def _write_cache(root: Path, day: str, now: float, spoken: list[str], full: list[str],
+                 name: str = CACHE_FILE) -> None:
+    path = root / name
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -310,6 +312,23 @@ class AppLines(tuple):
         return self
 
 
+def _owner_lines(config: Any, root: str | Path, *, now: datetime, tz: Any,
+                 env: Mapping[str, str] | None = None) -> tuple[list[str], list[str]]:
+    from . import brief_questions
+
+    return brief_questions.lines(config, root, now=now, tz=tz, env=env)
+
+
+def _says_covered(line: str, covered: Any) -> bool:
+    """Does the line name an invoice or customer QuickBooks' line covered?"""
+    if covered is None:
+        return False
+    low = line.lower()
+    return (any(re.search(rf"(?<!\d){re.escape(str(n))}(?!\d)", line)
+                for n in getattr(covered, "numbers", ()))
+            or any(str(c).lower() in low for c in getattr(covered, "customers", ()) if c))
+
+
 def start(config: Any, root: str | Path, *, now: datetime, tz: Any,
           env: Mapping[str, str] | None = None) -> Callable[[float], tuple[list[str], list[str]]]:
     """Start the brief reads in the background; call the result with the
@@ -332,6 +351,10 @@ def start(config: Any, root: str | Path, *, now: datetime, tz: Any,
     threads = [
         threading.Thread(target=run, name="hub-brief-apps", daemon=True,
                          args=("apps", lambda: app_lines(root, now=now, tz=tz, env=env))),
+        # WP79c: the owner's own questions (off unless MWP_BRIEF_QUESTIONS).
+        threading.Thread(target=run, name="hub-brief-owner", daemon=True,
+                         args=("owner", lambda: _owner_lines(config, root, now=now, tz=tz,
+                                                             env=env))),
         threading.Thread(target=run, name="hub-brief-hubspot", daemon=True,
                          args=("hubspot", lambda: hubspot_lines(config, root, now=now, tz=tz,
                                                                  env=env))),
@@ -352,13 +375,20 @@ def start(config: Any, root: str | Path, *, now: datetime, tz: Any,
             thread.join(max(0.0, deadline - time.monotonic()))
         spoken: list[str] = []
         full: list[str] = []
-        for name in ("apps", "hubspot", "hub"):
+        # QuickBooks first (its "covered" keeps the money section from saying a
+        # debt twice), then the owner's own questions, then HubSpot, then the
+        # operator's hub questions.
+        covered = getattr(boxes.get("apps"), "covered", None)
+        for name in ("apps", "owner", "hubspot", "hub"):
             said, shown = boxes.get(name) or ([], [])
+            if name == "owner":
+                # WP79c: a debt QuickBooks' line already said is not said again.
+                said = [line for line in said if not _says_covered(line, covered)]
             spoken += said
             full += shown
         # Over the cap, a line stays in the app but leaves the call.
         return AppLines(spoken[:MAX_BRIEF], full,
-                        covered=getattr(boxes.get("apps"), "covered", None),
+                        covered=covered,
                         quiet_deals=getattr(boxes.get("hubspot"), "quiet_deals", None))
 
     return result

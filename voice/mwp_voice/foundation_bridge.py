@@ -607,7 +607,7 @@ class VoiceBridge:
 
         return state_db.get_pending_summary(self._config)
 
-    def note_tool_request(self, tool: str, task: str) -> str:
+    def note_tool_request(self, tool: str, task: str, *, brief: bool = False) -> str:
         """WP63: the owner asked for a tool WorkPal is not connected to.
 
         Recorded on the audit trail, so the request is kept, never a
@@ -618,9 +618,10 @@ class VoiceBridge:
         """
         from . import connect_cards
 
-        if connect_cards.is_google(tool):
+        if not brief and connect_cards.is_google(tool):
             return "google"
-        connect_cards.add_notice(self._root, "tool", tool=tool)
+        # WP79c: ``brief`` — a morning-brief question no app could answer.
+        connect_cards.add_notice(self._root, "tool", tool=tool, brief=brief)
         try:
             from workspace_audit import audit_workspace_action
 
@@ -631,7 +632,8 @@ class VoiceBridge:
                 "voice",
                 target=str(tool)[:80],
                 status="noted",
-                extra={"tool": str(tool)[:80], "task": str(task)[:300]},
+                extra={"tool": str(tool)[:80], "task": str(task)[:300],
+                       **({"brief": True} if brief else {})},
             )
         except Exception:  # noqa: BLE001 - noting never blocks the call
             logging.getLogger("mwp_voice.foundation_bridge").warning(

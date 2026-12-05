@@ -1410,7 +1410,13 @@ body[data-view="customize"] .customview { display: block; }
 .gdata-notice__close:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .gdata-notice__close svg { width: 18px; height: 18px; }
 .settings-saved--error { color: var(--danger); }
-#gdata-dialog .mwp-btn, #gdata-section .mwp-btn, #capp-dialog .mwp-btn, #capp-section .mwp-btn { min-height: 44px; }
+.bq-row__text { flex: 1 1 16rem; min-width: 0; font: 500 15px/22px var(--font-sans); color: var(--ink); overflow-wrap: anywhere; }
+.bq-row__from { color: var(--ink-muted); font-weight: 400; }
+.bq-row__skip { display: block; font: var(--text-body-sm); color: var(--ink-muted); }
+#bq-rows .mwp-btn { flex: none; }
+#bq-saved { font: var(--text-body-sm); }
+@media (max-width: 760px) { #bq-form .settings-control { flex: 1 1 100%; min-height: 44px; font-size: 16px; } }
+#gdata-dialog .mwp-btn, #gdata-section .mwp-btn, #capp-dialog .mwp-btn, #capp-section .mwp-btn, #bq-section .mwp-btn { min-height: 44px; }
 #gdata-dialog .app-dialog__close, #capp-dialog .app-dialog__close { width: 44px; height: 44px; }
 #gdata-dialog-title:focus, #capp-dialog-title:focus { outline: none; }
 @media (max-width: 430px) { #gdata-dialog .app-dialog__actions .mwp-btn, #capp-dialog .app-dialog__actions .mwp-btn { flex: 1 1 100%; justify-content: center; } }
@@ -2427,6 +2433,28 @@ Sample Co</div>
           <p class="settings-note">These connect through Composio, our connection partner.</p>
           <div id="capp-rows"></div>
           <p class="settings-saved" id="capp-saved" role="status" tabindex="-1"></p>
+        </section>
+
+        <!-- WP79c: the owner's own morning-brief questions. Shown only
+             when /api/brief-questions answers (MWP_BRIEF_QUESTIONS=1 on
+             web and worker) and at least one read is available. Adding
+             one runs the read now on the worker; nothing is kept unless
+             it can be answered. -->
+        <section class="settings-section" aria-label="Morning brief questions" id="bq-section" hidden>
+          <h2 class="settings-h2">Morning brief questions</h2>
+          <p class="settings-note">Up to three things WorkPal checks for you each morning, in your own words.</p>
+          <div id="bq-rows"></div>
+          <p class="settings-note" id="bq-empty" hidden>No questions yet. Add one here.</p>
+          <form id="bq-form" class="bq-form" novalidate>
+            <div class="settings-row"><label class="settings-row__label" for="bq-question">Your question</label><input class="settings-control" id="bq-question" type="text" maxlength="120" placeholder="e.g. Who owes me money?" autocomplete="off"></div>
+            <div class="settings-row"><label class="settings-row__label" for="bq-source">Answer it from</label><select class="settings-control" id="bq-source"><option value="">Choose an app</option></select></div>
+            <div class="settings-row" id="bq-query-row" hidden><label class="settings-row__label" for="bq-query">Look for</label><input class="settings-control" id="bq-query" type="text" maxlength="80" autocomplete="off" aria-describedby="bq-query-hint"></div>
+            <p class="settings-note" id="bq-query-hint" hidden></p>
+            <div class="account-actions"><button class="mwp-btn mwp-btn--secondary" type="submit" id="bq-add">Add question</button></div>
+          </form>
+          <p class="settings-note" id="bq-full" hidden>You have three. Remove one to add another.</p>
+          <p class="settings-note" id="bq-noapps" hidden>Connect an app to add your own questions.</p>
+          <p class="settings-saved" id="bq-saved" role="status" tabindex="-1"></p>
         </section>
 
         <!-- WP49: Everyday jobs. Ships hidden and appears only once
@@ -6384,6 +6412,195 @@ Sample Co</div>
   })();
 </script>
 <script>
+  // WP79c: the owner's own morning-brief questions. Everything follows
+  // /api/brief-questions: no answer (switch off, not wired) or no read
+  // to answer from keeps the section hidden. The worker checks each
+  // question by running the read now; its sentence is shown as given.
+  // All text goes in through textContent, never as markup.
+  (function(){
+    var section = document.getElementById('bq-section');
+    if (!section) return;
+    var rows = document.getElementById('bq-rows');
+    var empty = document.getElementById('bq-empty');
+    var form = document.getElementById('bq-form');
+    var full = document.getElementById('bq-full');
+    var noApps = document.getElementById('bq-noapps');
+    var saved = document.getElementById('bq-saved');
+    var question = document.getElementById('bq-question');
+    var source = document.getElementById('bq-source');
+    var queryRow = document.getElementById('bq-query-row');
+    var query = document.getElementById('bq-query');
+    var queryHint = document.getElementById('bq-query-hint');
+    var add = document.getElementById('bq-add');
+    var checking = false;
+    var state = { max: 3, questions: [], sources: [] };
+
+    function say(text, error){
+      saved.classList.toggle('settings-saved--error', !!error);
+      saved.textContent = text || '';
+    }
+    function chosen(){
+      for (var i = 0; i < state.sources.length; i++){
+        if (state.sources[i].id === source.value) return state.sources[i];
+      }
+      return null;
+    }
+    function showQuery(){
+      var s = chosen();
+      queryRow.hidden = !(s && s.needs_query);
+      queryHint.hidden = queryRow.hidden || !(s && s.hint);
+      queryHint.textContent = (s && s.hint) ? 'For example, ' + String(s.hint) + '.' : '';
+    }
+    function invalid(field){
+      field.setAttribute('aria-invalid', 'true');
+      field.focus();
+    }
+    [question, source, query].forEach(function(field){
+      function clear(){ field.removeAttribute('aria-invalid'); }
+      field.addEventListener('input', clear);
+      field.addEventListener('change', clear);
+    });
+    function busy(on){
+      checking = on;
+      question.readOnly = on; query.readOnly = on; source.disabled = on;
+      add.disabled = on;
+      add.textContent = on ? 'Checking…' : 'Add question';
+      rows.querySelectorAll('button').forEach(function(b){ b.disabled = on; });
+      if (on) form.setAttribute('aria-busy', 'true'); else form.removeAttribute('aria-busy');
+    }
+    function render(){
+      rows.innerHTML = '';
+      state.questions.forEach(function(q){
+        var row = document.createElement('div');
+        row.className = 'settings-row';
+        var text = document.createElement('span');
+        text.className = 'bq-row__text';
+        text.appendChild(document.createTextNode(String(q.question)));
+        var from = document.createElement('span');
+        from.className = 'bq-row__from';
+        from.textContent = ' · from ' + String(q.name || '');
+        text.appendChild(from);
+        var live = state.sources.some(function(s){ return s.id === q.source; });
+        if (!live){
+          var skip = document.createElement('span');
+          skip.className = 'bq-row__skip';
+          skip.textContent = String(q.name || 'That app') + ' isn’t connected, so this is skipped.';
+          text.appendChild(skip);
+        }
+        var btn = document.createElement('button');
+        btn.className = 'mwp-btn';
+        btn.type = 'button';
+        btn.textContent = 'Remove';
+        btn.disabled = checking;
+        btn.setAttribute('aria-label', 'Remove question: ' + String(q.question));
+        btn.addEventListener('click', function(){ remove(q, btn); });
+        row.appendChild(text);
+        row.appendChild(btn);
+        rows.appendChild(row);
+      });
+      var keep = source.value;
+      while (source.options.length > 1) source.remove(1);
+      state.sources.forEach(function(s){
+        var opt = document.createElement('option');
+        opt.value = String(s.id);
+        opt.textContent = String(s.about || s.name);
+        source.appendChild(opt);
+      });
+      source.value = keep;
+      if (source.value !== keep) source.value = '';
+      showQuery();
+      var atMax = state.questions.length >= state.max;
+      empty.hidden = state.questions.length > 0;
+      var none = state.sources.length === 0;
+      full.hidden = !atMax;
+      noApps.hidden = atMax || !none;
+      noApps.textContent = state.questions.length ? 'Connect an app to add more questions.'
+                                                  : 'Connect an app to add your own questions.';
+      form.hidden = atMax || none;
+      add.disabled = atMax || none;
+      section.hidden = state.sources.length === 0 && state.questions.length === 0;
+    }
+    function post(body){
+      return fetch('/api/brief-questions', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      }).then(function(r){
+        return r.json().then(function(j){ return { status: r.status, body: j }; },
+                             function(){ return { status: r.status, body: {} }; });
+      }, function(){ return { status: 0, body: {} }; });
+    }
+    function load(){
+      return fetch('/api/brief-questions', { credentials: 'same-origin' }).then(function(r){
+        if (r.status === 404) return null; // the switch is off: nothing to show
+        return r.ok ? r.json() : null;
+      }).then(function(s){
+        if (!s || !Array.isArray(s.questions) || !Array.isArray(s.sources)) return;
+        state = { max: Number(s.max) || 3, questions: s.questions, sources: s.sources };
+        render();
+      }).catch(function(){});
+    }
+    function remove(q, btn){
+      btn.disabled = true;
+      btn.textContent = 'Removing…';
+      say('');
+      post({ action: 'remove', id: q.id }).then(function(res){
+        if (res.status === 200 || res.status === 404){
+          state.questions = state.questions.filter(function(x){ return x.id !== q.id; });
+          render();
+          say('Removed “' + String(q.question) + '”. It won’t be in tomorrow’s brief.');
+          saved.focus();
+        } else {
+          btn.disabled = false;
+          btn.textContent = 'Remove';
+          say('That couldn’t be removed just now. Nothing changed. Try again in a moment.', true);
+          btn.focus();
+        }
+      });
+    }
+    form.addEventListener('submit', function(ev){
+      ev.preventDefault();
+      if (checking) return;
+      if (!question.value.trim()){ say('Type the question you want answered each morning.', true); invalid(question); return; }
+      if (!source.value){ say('Choose the app to answer it from.', true); invalid(source); return; }
+      var s = chosen();
+      if (s && s.needs_query && !query.value.trim()){ say('Say what to look for in ' + String(s.name) + '.', true); invalid(query); return; }
+      busy(true);
+      say('Checking ' + String(s ? s.name : 'the app') + '. This can take a few seconds.');
+      post({ action: 'add', question: question.value, source: source.value,
+             query: (s && s.needs_query) ? query.value : '' }).then(function(res){
+        busy(false);
+        var b = res.body || {};
+        if (res.status === 200 && b.added){
+          state.questions = state.questions.concat([b.added]);
+          question.value = ''; query.value = ''; source.value = '';
+          render();
+          say(String(b.message || 'Added.'));
+          saved.focus();
+        } else if (res.status === 409 && b.message){
+          say(String(b.message), true);
+          saved.focus();
+        } else if (res.status === 0 || res.status === 502){
+          say('WorkPal couldn’t confirm that just now. Check the list before trying again.', true);
+          saved.focus();
+          load();
+        } else {
+          say('That couldn’t be added just now. Nothing changed. Try again in a moment.', true);
+          saved.focus();
+        }
+      });
+    });
+    source.addEventListener('change', showQuery);
+
+    fetch('/api/me', { credentials: 'same-origin' }).then(function(r){
+      return r.ok ? r.json() : null;
+    }).then(function(me){
+      if (!me || !me.email) return; // signed out: the preview shows none of this
+      return load();
+    }).catch(function(){});
+  })();
+</script>
+<script>
   // Theme wiring — deliberately isolated from the main demo script above,
   // so nothing else on the page can break it. State lives in memory first
   // and is applied immediately; storage is only a bonus for next time
@@ -7956,12 +8173,18 @@ Sample Co</div>
     function noticeCard(n){
       var card = make('article', 'mwp-panel mwp-panel--attention');
       card.setAttribute('data-notice', n.id);
-      var title = n.kind === 'tool'
+      // WP79c: a brief question no app could answer names the app, never the question.
+      var title = n.kind === 'tool' && n.brief
+        ? 'Brief question not added'
+        : n.kind === 'tool'
         ? String(n.tool).slice(0, 40) + ' isn’t connected yet'
         : 'Your Google ' + (n.what === 'calendar' ? 'calendar' : 'email') + ' needs reconnecting';
       card.setAttribute('aria-label', title);
       card.appendChild(make('h3', 'mwp-heading', title));
-      var body = n.kind === 'tool'
+      var body = n.kind === 'tool' && n.brief
+        ? (n.all_apps === true ? 'None of your connected apps' : String(n.tool).slice(0, 40))
+          + ' can’t answer that brief question yet. I’ve noted that you asked. We’ll let you know when it’s ready.'
+        : n.kind === 'tool'
         // WP65: RoseDen reviews noted requests weekly; owners who asked
         // are told first when a tool goes live (owner's decision).
         ? 'I’ve noted that you asked for it. We’ll let you know when it’s ready.'

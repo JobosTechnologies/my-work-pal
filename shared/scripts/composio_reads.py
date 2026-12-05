@@ -784,6 +784,11 @@ def on(env: Mapping[str, str] | None = None) -> bool:
     return composio_apps.enabled(env)
 
 
+def app_labels() -> dict[str, str]:
+    """App key → the name the owner sees ("HubSpot")."""
+    return {k: a.label for k, a in composio_apps.APPS.items()}
+
+
 def connected_reads(root: Path | None, env: Mapping[str, str] | None = None) -> list[AppRead]:
     """The reads this business can use now: its connected apps only."""
     if root is None or not on(env):

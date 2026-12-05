@@ -229,6 +229,9 @@ class WebAuthConfig:
     # the worker. The signing secret is a secret: env only, never logged.
     slack_events: bool = False
     slack_signing_secret: str = ""
+    # WP79c: the owner's own morning-brief questions. On only with
+    # MWP_BRIEF_QUESTIONS=1 here and on the worker.
+    brief_questions: bool = False
     # WP71: the meeting bot's chat webhook token (a secret: env only).
     recall_webhook_token: str = ""
 
@@ -262,6 +265,7 @@ class WebAuthConfig:
             composio_apps=str(env.get("MWP_COMPOSIO_APPS", "")).strip() == "1",
             slack_events=str(env.get("MWP_SLACK_EVENTS", "")).strip() == "1",
             slack_signing_secret=env.get("MWP_SLACK_SIGNING_SECRET", ""),
+            brief_questions=str(env.get("MWP_BRIEF_QUESTIONS", "")).strip() == "1",
             recall_webhook_token=env.get("MWP_RECALL_WEBHOOK_TOKEN", ""),
         )
 
@@ -585,6 +589,16 @@ class WorkerApiClient:
 
     def meeting_choice(self, body: dict) -> tuple[int, dict]:
         return self._call("POST", "/internal/meetings/choice", body)
+
+    def brief_questions(self) -> tuple[int, dict]:
+        """WP79c: the owner's own brief questions and the reads for them."""
+        return self._call("GET", "/internal/brief-questions")
+
+    def change_brief_questions(self, body: dict) -> tuple[int, dict]:
+        # WP79c: adding runs the read and one model turn now; allow it
+        # the approve time, so a slow check is never a false "failed".
+        return self._call("POST", "/internal/brief-questions", body,
+                          timeout=max(self._timeout, WORKER_APPROVE_TIMEOUT_SECONDS))
 
     def meeting_ask(self, body: dict) -> tuple[int, dict]:
         # WP71b: a search plus one model turn; allow it the time.
@@ -2396,6 +2410,60 @@ class AuthService:
             return client.meeting_choice(body)
         except WorkerApiUnreachable:
             return self._unreachable("workspace_not_reachable")
+
+    # -- the owner's brief questions (WP79c) ---------------------------
+    #
+    # Thin forwards to the worker, which keeps the questions and does
+    # every check. Off (404) here unless MWP_BRIEF_QUESTIONS=1.
+
+    def brief_questions_for(self, owner_id: str) -> tuple[int, dict]:
+        """(status, payload) for GET /api/brief-questions."""
+        if not self.config.brief_questions:
+            return 404, {"error": "not found"}
+        client = self._worker_for(self._business_or_raise(owner_id))
+        if client is None:
+            return 409, {"wired": False, "error": "not_wired"}
+        try:
+            status, payload = client.brief_questions()
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
+        if status == 404:
+            return 404, {"error": "not found"}
+        if status != 200:
+            return self._unreachable("workspace_api_error")
+        return 200, payload
+
+    def change_brief_questions_for(self, owner_id: str, payload: object) -> tuple[int, dict]:
+        """(status, payload) for POST /api/brief-questions: add or remove."""
+        if not self.config.brief_questions:
+            return 404, {"error": "not found"}
+        if not isinstance(payload, dict):
+            return 400, {"error": "a JSON object is needed"}
+        action = payload.get("action")
+        if action == "remove":
+            body = {"action": "remove", "id": str(payload.get("id") or "")[:40]}
+        elif action == "add":
+            fields = {}
+            for key, limit in (("question", 200), ("source", 120), ("query", 120)):
+                value = payload.get(key, "")
+                if not isinstance(value, str):
+                    return 400, {"error": f"{key} must be text"}
+                fields[key] = value[:limit]
+            body = {"action": "add", **fields}
+        else:
+            return 400, {"error": "bad_action"}
+        client = self._worker_for(self._business_or_raise(owner_id))
+        if client is None:
+            return 409, {"wired": False, "error": "not_wired"}
+        try:
+            status, answer = client.change_brief_questions(body)
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
+        if status == 404 and action == "add":
+            return 404, {"error": "not found"}
+        if status not in (200, 400, 404, 409):
+            return self._unreachable("workspace_api_error")
+        return status, answer
 
     def meeting_ask_for(self, owner_id: str, payload: object) -> tuple[int, dict]:
         """(status, payload) for POST /api/meetings/ask (WP71b)."""

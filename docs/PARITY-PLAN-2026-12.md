@@ -579,7 +579,8 @@ with QuickBooks first, and the changes are folded in below.
 |---|---|---|
 | HubSpot and Outlook connect and read | WP79a-2 | the week of 2026-12-14 |
 | Writes (invoice, deal update, Outlook draft), behind the owner's yes | WP79b | the week of 2026-12-14 |
-| Owner-added brief questions, by voice and in the app | WP79c | the week of 2026-12-14 |
+| Owner-added brief questions, in the app | WP79c-1 (built) | the week of 2026-12-14 |
+| Owner-added brief questions, on a call and in Slack | WP79c-2 | the week of 2026-12-14 |
 | Real owners on QuickBooks (Intuit production keys on the auth config) | operator sitting | before WP79a's step 5 |
 | Outlook as the owner's main mailbox | WP73 on the Composio connection | the week of 2026-12-21 |
 | Square and Calendly | WP79d | the week of 2026-12-21 |
@@ -669,7 +670,7 @@ and `MWP_COMPOSIO_AUTH_OUTLOOK` on the worker, and
 | Gap | Package | Date |
 |---|---|---|
 | Writes: deal updates, Outlook drafts, the payment reminder, behind the owner's yes | WP79b (done) | the week of 2026-12-14 |
-| Owner-added brief questions | WP79c | the week of 2026-12-14 |
+| Owner-added brief questions (app: WP79c-1, built; call and Slack: WP79c-2) | WP79c | the week of 2026-12-14 |
 | Outlook as the main mailbox (brief and replies, as with Gmail) | WP73 on this connection | the week of 2026-12-21 |
 | The brief reads the Outlook calendar too | WP73 | the week of 2026-12-21 |
 | Promises made in Outlook email are caught, as with Gmail | WP73 | the week of 2026-12-21 |
@@ -744,7 +745,7 @@ never chased.
 | A written note from the owner's mailbox offered beside the invoice email | WP79b-2 (done) | the week of 2026-12-14 |
 | The owner's own words inside QuickBooks' invoice email (QuickBooks' tool has no message field) | WP79d | the week of 2026-12-21 |
 | Create an invoice; record a payment in QuickBooks | WP79d | the week of 2026-12-21 |
-| A standing weekly chase of unpaid invoices | WP79c (owner-set routines) | the week of 2026-12-21 |
+| A standing weekly chase of unpaid invoices | WP79e (owner-set routines) | the week of 2026-12-21 |
 | Editing a change on the card in the app before the yes (on a call, WorkPal cancels and proposes it again) | WP79b-3b (done) | the week of 2026-12-14 |
 | A text-message reminder to the customer | the text channel (deferred) | named with the text channel |
 | The invoice re-check before sending compares the amount too, so a partial payment after the yes stops it | WP79b-3a (done) | the week of 2026-12-14 |
@@ -979,6 +980,77 @@ proposals and stay valid.
 3. Approve on the phone while saving an edit in the app: exactly one item
    survives, and the approved one is never cancelled.
 4. After an edit, a call reads only the new card.
+
+### WP79c-1: the owner's own brief questions, in the app
+
+**Do:**
+
+- **Settings → "Morning brief questions".** Up to three, in the owner's
+  words: "Your question", "Answer it from" (the reads WorkPal has for
+  this business now, by plain name) and "Look for" when the read needs
+  words (a customer's name). Each row says "· from QuickBooks" with
+  Remove. No reads: "Connect an app to add your own questions."
+- **Checked before it is kept.** Add runs the read now and puts the
+  answer through the WP67b sentence step and checks: every number from
+  the data, a name or number from the data, no number words, no links.
+  "Added. Today's answer: … You'll hear it in tomorrow's brief." Nothing
+  today is a pass.
+- **Refusals keep nothing.** The read failed or the sentence didn't
+  pass: "I can't answer that from QuickBooks yet, so I didn't add it.
+  I've noted that you asked, and we'll let you know when it's ready."
+  No read covers it: "None of your connected apps can answer that yet…".
+  Both note the request: the tool-request audit (`tool.requested`,
+  `brief: true`) for RoseDen's weekly review, and a card naming the app,
+  never the question. A repeat, a fixed brief line (overdue invoices,
+  quiet deals) or a fourth question is refused in plain words. An
+  outage is not a request: "I couldn't reach QuickBooks just now, so I
+  didn't add it. Try again in a few minutes." Nothing is noted.
+- **The brief.** The owner's lines run beside the others in the same 8
+  seconds, after QuickBooks' line and before HubSpot and the operator's
+  hub questions, inside the same three spoken lines; the rest show in
+  the app. A line naming a debt QuickBooks' line already said stays in
+  the app, so each debt is said once. With QuickBooks and two owner
+  lines, HubSpot's quiet deals move to the app. An answer that fails
+  the checks says, in the app only,
+  "Couldn't answer '…' today. I'll try again tomorrow." Own day cache.
+
+**Flag:** `MWP_BRIEF_QUESTIONS=1`, on the worker and the web. Off: the
+routes are 404, the card stays hidden, the brief is unchanged.
+
+**Deploy (RoseDen):** worker, then web, both with the flag off. Then
+set it on the worker, then the web.
+
+**Rollback:** unset `MWP_BRIEF_QUESTIONS` (web, then worker). The
+questions stay in `brief-questions.json` and come back with the flag;
+delete the file to clear them.
+
+**Proof:** needs a read that is live on the pilot. Production has no
+`MWP_COMPOSIO_AUTH_*` yet, so no connected app answers there; a hub
+flow listed for the pilot works if hub reads are on. Until one is live,
+WP79c-1 is not proven.
+
+0. After the deploy with the flag off: Settings shows no brief-questions
+   section, `GET /api/brief-questions` is 404, and the next brief matches
+   the day before.
+1. Add a question from a live read: today's answer shows, and the next
+   morning's brief says it; MetaMuse checks the figures against the app.
+2. A refusal can't be set up on purpose from the app (it lists only
+   reads that are available; the other refusal needs the model's
+   sentence to fail the checks). Record whichever refusal happens:
+   nothing is kept, the request card appears, and the audit has
+   `tool.requested` with `brief: true`. If none happens, step 2 is
+   proven by tests only.
+3. Remove it: the next brief no longer says it.
+
+### WP79c-2: brief questions on a call and in Slack (week of 2026-12-14)
+
+Tools to add, list and remove a question, on the same checks. The
+read-back comes after the trial run: "Each morning I'll tell you …, from
+HubSpot. Today: … Shall I add it?" Added only after a yes.
+
+### WP79e: owner-set routines (week of 2026-12-21)
+
+A standing weekly chase of unpaid invoices, set by the owner.
 
 ## Deliberately later
 
