@@ -91,10 +91,10 @@ def test_same_name_deals_are_told_apart_and_nothing_is_queued(twins):
 def test_the_owner_picks_by_number_or_amount_and_hears_which(twins, said):
     bridge, state, fake = twins
     reply = state.propose_deal_update(said, stage="won")
-    assert "the Acme refit ($900, Qualified to buy) deal in HubSpot" in reply
+    assert "the Acme refit ($900, Qualified to buy, no close date) deal in HubSpot" in reply
     action_id = state.pending_readback_id
     assert _item(bridge, action_id).card["rows"][0] == ["HubSpot deal",
-                                                        "Acme refit ($900, Qualified to buy)"]
+                                                        "Acme refit ($900, Qualified to buy, no close date)"]
     _yes(bridge, state, action_id)
     state.execute(action_id)
     [sent] = fake.executed("HUBSPOT_UPDATE_DEAL")
@@ -112,7 +112,7 @@ def test_a_note_on_a_same_name_deal_is_picked_the_same_way(twins, monkeypatch):
     monkeypatch.setenv(cw.FLAG, ALL + ",hubspot_records")
     assert "Which one?" in state.propose_deal_note("Acme refit", "Called back.")
     reply = state.propose_deal_note("Acme refit #1", "Called back.")
-    assert "the Acme refit ($4,000, Contract sent) deal" in reply
+    assert "the Acme refit ($4,000, Contract sent, closes December 12) deal" in reply
 
 
 def test_more_than_five_say_how_many_more(call):
@@ -191,3 +191,54 @@ def test_the_call_says_draft_only_for_outlook():
     both = writes_line({ca.FLAG: "1", cw.FLAG: "hubspot,outlook"})
     assert "I'll save it in your Outlook drafts for you to send." in both
     assert '"Acme refit #2"' in both and '"Acme refit $900"' in both
+
+
+# -- review follow-ups ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("said,deal_id", [("Unit #4", "102"), ("Unit", "101")])
+def test_a_deal_really_named_with_a_number_is_found_by_its_whole_name(call, said, deal_id):
+    bridge, state, fake = call
+    fake.answers["HUBSPOT_SEARCH_DEALS"] = _ok({"results": [
+        _deal("101", "Unit", "4000"), _deal("102", "Unit #4", "4000")]})
+    reply = state.propose_deal_update(said, amount="5000")
+    assert reply.startswith("Proposed"), reply
+    action_id = state.pending_readback_id
+    _yes(bridge, state, action_id)
+    state.execute(action_id)
+    assert fake.executed("HUBSPOT_UPDATE_DEAL")[-1]["arguments"]["dealId"] == deal_id
+
+
+def test_deals_named_with_numbers_can_each_be_picked(call):
+    _, state, fake = call
+    fake.answers["HUBSPOT_SEARCH_DEALS"] = _ok({"results": [
+        _deal("101", "Phase #2"), _deal("102", "Phase #3")]})
+    assert "the Phase #3 deal" in state.propose_deal_update("Phase #3", amount="5000")
+
+
+def test_a_same_name_deal_with_an_unreadable_amount_still_gets_the_question(call):
+    _, state, fake = call
+    fake.answers["HUBSPOT_SEARCH_DEALS"] = _ok({"results": [
+        _deal("101", "Acme refit", "lots"), _deal("102", "Acme refit", "900")]})
+    reply = state.propose_deal_update("Acme refit $900", stage="won")
+    assert "the Acme refit ($900," in reply
+    assert "One: no amount" in state.propose_deal_update("Acme refit", stage="won")
+
+
+def test_a_pick_past_the_five_described_is_asked_again(call):
+    _, state, fake = call
+    fake.answers["HUBSPOT_SEARCH_DEALS"] = _ok({"results": [
+        _deal(str(300 + i), "Oak deck", str(100 * (i + 1))) for i in range(8)]})
+    assert "Tell me the amount" in state.propose_deal_update("Oak deck #7", stage="won")
+    assert "Oak deck ($700," in state.propose_deal_update("Oak deck $700", stage="won")
+
+
+def test_odd_stage_order_values_never_break_the_quiet_deals_answer(fake, tmp_path):
+    _connect(tmp_path, fake, "hubspot")
+    fake.answers["HUBSPOT_SEARCH_DEALS"] = _ok(DEALS)
+    fake.answers[PIPES] = _ok({"results": [{"id": "default", "label": "Sales", "stages": [
+        {"id": "contractsent", "label": "Proposal sent", "displayOrder": "2"},
+        {"id": "closedwon", "label": "Signed", "displayOrder": 1},
+        {"id": "closedlost", "label": "Lost", "displayOrder": None}]}]})
+    _, text = cr.run(tmp_path, "hubspot.deals", today=date(2026, 12, 4))
+    assert "Proposal sent" in text

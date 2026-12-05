@@ -329,8 +329,12 @@ def parse_pipelines(data: Any) -> dict[str, tuple[str, list[tuple[str, str]]]]:
                 isinstance(s, Mapping) and s.get("id") and s.get("label") for s in stages):
             _log_shape("hubspot", data)
             raise ReadFailed("partial_rows")
-        ordered = sorted(stages, key=lambda s: (s.get("displayOrder") is None,
-                                                s.get("displayOrder") or 0))
+        def order(s: Mapping[str, Any]) -> tuple[int, float]:
+            try:
+                return (0, float(s.get("displayOrder")))
+            except (TypeError, ValueError):
+                return (1, 0.0)
+        ordered = sorted(stages, key=order)
         out[str(r["id"])] = (" ".join(_plain(r.get("label")).split())[:80],
                              [(str(s["id"]), " ".join(_plain(s["label"]).split())[:80])
                               for s in ordered])
@@ -361,9 +365,11 @@ def stage_names(root: Path | None, env: Mapping[str, str] | None = None,
                                    {"objectType": "deals"}, HUBSPOT_VERSION)
         names = {sid: label for _, stages in parse_pipelines(data).values()
                  for sid, label in stages}
-    except (ComposioError, ReadFailed) as exc:
-        logger.warning("app reads: hubspot stage names unavailable (%s)",
-                       str(getattr(exc, "kind", exc)).split(":", 1)[0][:30])
+    except Exception as exc:  # noqa: BLE001 - words only; never fail the read for this
+        kind = getattr(exc, "kind", None) or (str(exc).split(":", 1)[0][:30]
+                                              if isinstance(exc, ComposioError)
+                                              else type(exc).__name__)
+        logger.warning("app reads: hubspot stage names unavailable (%s)", kind)
         return {}
     _stages_cache[key] = (time.monotonic() + STAGES_CACHE_SECONDS, names)
     return names

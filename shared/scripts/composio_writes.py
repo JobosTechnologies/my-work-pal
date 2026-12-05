@@ -362,16 +362,21 @@ def _same_name_pick(root: Path, found: list[tuple[str, Mapping[str, Any]]], pick
     found = sorted(found, key=lambda r: (len(r[0]), r[0]))
     stages = reads.stage_names(root, env, http)
     chosen = None
-    if pick_number and 1 <= pick_number <= len(found):
-        chosen = found[pick_number - 1]
+    if pick_number and 1 <= pick_number <= min(len(found), len(_ORDINALS)):
+        chosen = found[pick_number - 1]   # only one the owner heard described
     elif pick_amount:
-        same = [r for r in found if str(r[1].get("amount") or "") and
-                Decimal(str(r[1]["amount"])) == Decimal(pick_amount)]
+        def same_amount(props: Mapping[str, Any]) -> bool:
+            try:
+                return Decimal(str(props.get("amount"))) == Decimal(pick_amount)
+            except InvalidOperation:
+                return False
+        same = [r for r in found if same_amount(r[1])]
         chosen = same[0] if len(same) == 1 else None
     if chosen is not None:
         deal_id, props = chosen
-        bits = _deal_details(props, stages)
-        label = f"{reads._plain(props.get('dealname'))} ({', '.join(bits[:2])})"
+        details = ", ".join(_deal_details(props, stages))
+        room = max(10, MAX_NAME - len(details) - 3)
+        label = f"{_one_line(reads._plain(props.get('dealname')), room)} ({details})"
         return deal_id, dict(props, dealname=label)
     name = _one_line(reads._plain(found[0][1].get("dealname")), MAX_NAME)
     shown = found[:len(_ORDINALS)]
@@ -390,11 +395,11 @@ def find_deal(root: Path, name: Any, *, env: Mapping[str, str] | None = None,
               http: Any = None) -> tuple[str, Mapping[str, Any]]:
     """The one open deal the owner named, found in code."""
     said = str(name or "")
-    pick_number, pick_amount = 0, ""
+    pick_number, pick_amount, base = 0, "", ""
     if (m := _PICK_NUMBER.search(said)) is not None:
-        pick_number, said = int(m.group(1)), said[:m.start()]
+        pick_number, base = int(m.group(1)), said[:m.start()]
     elif (m := _PICK_AMOUNT.search(said)) is not None:
-        pick_amount, said = m.group(1).replace(",", ""), said[:m.start()]
+        pick_amount, base = m.group(1).replace(",", ""), said[:m.start()]
     wanted = _norm(reads.clean_words(said))
     if len(wanted) < 2:
         raise WriteRefused("which deal? Tell me its name.")
@@ -404,6 +409,13 @@ def find_deal(root: Path, name: Any, *, env: Mapping[str, str] | None = None,
     data = _read(root, "hubspot", "HUBSPOT_SEARCH_DEALS", reads.HUBSPOT_VERSION, args, env, http)
     rows = _deal_rows(data)
     exact = [r for r in rows if _norm(r[1].get("dealname")) == wanted]
+    if not exact and base:
+        # "Acme refit #2" is a pick only when no deal has that whole name and
+        # several open deals share the name before it (WP79b-3a review).
+        twins = [r for r in rows if _norm(r[1].get("dealname")) == _norm(reads.clean_words(base))]
+        if len(twins) > 1:
+            return _same_name_pick(root, twins, pick_number, pick_amount, env, http)
+    pick_number, pick_amount = 0, ""
     found = exact or [r for r in rows if wanted in _norm(r[1].get("dealname"))]
     if not found:
         more = reads._total_count(data)
