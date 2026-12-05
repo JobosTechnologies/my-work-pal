@@ -112,7 +112,6 @@ STAGES = {
     "closedwon": "Closed won",
     "closedlost": "Closed lost",
 }
-_STAGE_WORDS = {"won": "closedwon", "lost": "closedlost"}
 _FIELD_WORDS = {"dealstage": "stage", "amount": "amount", "closedate": "close date"}
 
 
@@ -246,7 +245,7 @@ def plan_outlook_draft(root: Path, to: Any, subject: Any, body: Any) -> dict[str
 
 _DEAL_FIELDS = ["dealname", "amount", "dealstage", "closedate", "deal_currency_code",
                 "hs_is_closed", "pipeline"]
-_PIPELINES_TOOL = "HUBSPOT_RETRIEVE_ALL_PIPELINES_FOR_SPECIFIED_OBJECT_TYPE"
+_PIPELINES_TOOL = reads.PIPELINES_TOOL
 
 
 def pipelines(root: Path, env: Mapping[str, str] | None = None, http: Any = None,
@@ -258,25 +257,9 @@ def pipelines(root: Path, env: Mapping[str, str] | None = None, http: Any = None
     data = _read(root, "hubspot", _PIPELINES_TOOL, reads.HUBSPOT_VERSION,
                  {"objectType": "deals"}, env, http, account)
     try:
-        rows = reads._find_rows(data, ("id", "label", "stages"))
+        return reads.parse_pipelines(data)   # a fresh read, never the reads' cache
     except reads.ReadFailed:
-        rows = None
-    if not rows:
-        reads._log_shape("hubspot", data)
-        raise WriteRefused("I couldn't read your HubSpot stages just now.")
-    out: dict[str, tuple[str, list[tuple[str, str]]]] = {}
-    for r in rows:
-        stages = r.get("stages")
-        if not isinstance(stages, list) or not all(
-                isinstance(s, Mapping) and s.get("id") and s.get("label") for s in stages):
-            reads._log_shape("hubspot", data)
-            raise WriteRefused("I couldn't read your HubSpot stages just now.")
-        ordered = sorted(stages, key=lambda s: (s.get("displayOrder") is None,
-                                                s.get("displayOrder") or 0))
-        out[str(r["id"])] = (_one_line(reads._plain(r.get("label")), MAX_NAME),
-                             [(str(s["id"]), _one_line(reads._plain(s["label"]), MAX_NAME))
-                              for s in ordered])
-    return out
+        raise WriteRefused("I couldn't read your HubSpot stages just now.") from None
 
 
 def _stage_in(stages: list[tuple[str, str]], words: Any) -> tuple[str, str]:
@@ -304,21 +287,6 @@ def _deal_rows(data: Any) -> list[tuple[str, Mapping[str, Any]]]:
             raise WriteRefused("HubSpot answered in a way I can't read.")
         out.append((str(r["id"]), props))
     return out
-
-
-def _stage_id(words: Any) -> str:
-    key = _norm(words)
-    if not key:
-        return ""
-    if key in STAGES:
-        return key
-    if key in _STAGE_WORDS:
-        return _STAGE_WORDS[key]
-    for stage_id, label in STAGES.items():
-        if _norm(label) == key:
-            return stage_id
-    raise WriteRefused(f"“{_one_line(words, 40)}” isn't one of HubSpot's stages. The stages are: "
-                       + ", ".join(STAGES.values()) + ".")
 
 
 def _amount(words: Any) -> str:
@@ -362,10 +330,77 @@ def _say_value(field: str, raw: Any, currency: str = "",
     return _long_day(day) if day else str(raw)
 
 
+_PICK_NUMBER = re.compile(r"\s*#\s*([0-9]{1,2})\s*$")
+_PICK_AMOUNT = re.compile(r"\s*\$\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*$")
+_ORDINALS = ("One", "Two", "Three", "Four", "Five")
+
+
+def _deal_details(props: Mapping[str, Any], stages: Mapping[str, str]) -> list[str]:
+    """What tells two same-name deals apart: amount, stage, close date."""
+    bits = []
+    raw = props.get("amount")
+    try:
+        bits.append(reads.say_money(Decimal(str(raw)), str(props.get("deal_currency_code") or
+                                                           "USD")) if raw not in (None, "")
+                    else "no amount")
+    except InvalidOperation:
+        bits.append("no amount")
+    stage = str(props.get("dealstage") or "")
+    if stages.get(stage) or STAGES.get(stage):
+        bits.append(stages.get(stage) or STAGES[stage])
+    day = reads._hs_day(props.get("closedate"))
+    bits.append(f"closes {_long_day(day)}" if day else "no close date")
+    return bits
+
+
+def _same_name_pick(root: Path, found: list[tuple[str, Mapping[str, Any]]], pick_number: int,
+                    pick_amount: str, env: Mapping[str, str] | None,
+                    http: Any) -> tuple[str, Mapping[str, Any]]:
+    """WP79b-3: several open deals share the name. Pick by number or amount,
+    else ask, telling them apart. The order is HubSpot's id order; the
+    read-back names the chosen one's amount and stage as the backstop."""
+    found = sorted(found, key=lambda r: (len(r[0]), r[0]))
+    stages = reads.stage_names(root, env, http)
+    chosen = None
+    if pick_number and 1 <= pick_number <= min(len(found), len(_ORDINALS)):
+        chosen = found[pick_number - 1]   # only one the owner heard described
+    elif pick_amount:
+        def same_amount(props: Mapping[str, Any]) -> bool:
+            try:
+                return Decimal(str(props.get("amount"))) == Decimal(pick_amount)
+            except InvalidOperation:
+                return False
+        same = [r for r in found if same_amount(r[1])]
+        chosen = same[0] if len(same) == 1 else None
+    if chosen is not None:
+        deal_id, props = chosen
+        details = ", ".join(_deal_details(props, stages))
+        room = max(10, MAX_NAME - len(details) - 3)
+        label = f"{_one_line(reads._plain(props.get('dealname')), room)} ({details})"
+        return deal_id, dict(props, dealname=label)
+    name = _one_line(reads._plain(found[0][1].get("dealname")), MAX_NAME)
+    shown = found[:len(_ORDINALS)]
+    lines = [f"You have {len(found)} open deals called {name}."]
+    lines += [f"{_ORDINALS[i]}: {', '.join(_deal_details(p, stages))}." for i, (_, p)
+              in enumerate(shown)]
+    if len(found) > len(shown):
+        lines.append(f"…and {len(found) - len(shown)} more. Tell me the amount of the one you "
+                     "mean.")
+    else:
+        lines.append("Which one?")
+    raise WriteRefused(" ".join(lines))
+
+
 def find_deal(root: Path, name: Any, *, env: Mapping[str, str] | None = None,
               http: Any = None) -> tuple[str, Mapping[str, Any]]:
     """The one open deal the owner named, found in code."""
-    wanted = _norm(reads.clean_words(str(name or "")))
+    said = str(name or "")
+    pick_number, pick_amount, base = 0, "", ""
+    if (m := _PICK_NUMBER.search(said)) is not None:
+        pick_number, base = int(m.group(1)), said[:m.start()]
+    elif (m := _PICK_AMOUNT.search(said)) is not None:
+        pick_amount, base = m.group(1).replace(",", ""), said[:m.start()]
+    wanted = _norm(reads.clean_words(said))
     if len(wanted) < 2:
         raise WriteRefused("which deal? Tell me its name.")
     args = {"filterGroups": [{"filters": [
@@ -374,6 +409,13 @@ def find_deal(root: Path, name: Any, *, env: Mapping[str, str] | None = None,
     data = _read(root, "hubspot", "HUBSPOT_SEARCH_DEALS", reads.HUBSPOT_VERSION, args, env, http)
     rows = _deal_rows(data)
     exact = [r for r in rows if _norm(r[1].get("dealname")) == wanted]
+    if not exact and base:
+        # "Acme refit #2" is a pick only when no deal has that whole name and
+        # several open deals share the name before it (WP79b-3a review).
+        twins = [r for r in rows if _norm(r[1].get("dealname")) == _norm(reads.clean_words(base))]
+        if len(twins) > 1:
+            return _same_name_pick(root, twins, pick_number, pick_amount, env, http)
+    pick_number, pick_amount = 0, ""
     found = exact or [r for r in rows if wanted in _norm(r[1].get("dealname"))]
     if not found:
         more = reads._total_count(data)
@@ -381,6 +423,8 @@ def find_deal(root: Path, name: Any, *, env: Mapping[str, str] | None = None,
             raise WriteRefused(f"I couldn't find that deal among the first {len(rows)} open deals. "
                                "Say its full name.")
         raise WriteRefused("no open deal in HubSpot has that name.")
+    if len(exact) > 1:
+        return _same_name_pick(root, exact, pick_number, pick_amount, env, http)
     if len(found) > 1:
         names = "; ".join(reads._plain(r[1].get("dealname")) for r in found[:5])
         raise WriteRefused(f"more than one open deal matches: {names}. Which one?")
@@ -400,16 +444,14 @@ def plan_deal_update(root: Path, deal: Any, *, stage: Any = "", amount: Any = ""
     pipeline = str(props.get("pipeline") or "default")
     names: dict[str, str] = {}
     if str(stage or "").strip():
-        if pipeline == "default" and current in STAGES:
-            wanted["dealstage"] = _stage_id(stage)
-        else:
-            # The owner's own stages: named by their own words, in this deal's pipeline only.
-            own = pipelines(root, env, http).get(pipeline)
-            if own is None:
-                raise WriteRefused("I couldn't find that deal's pipeline in HubSpot.")
-            wanted["dealstage"] = _stage_in(own[1], stage)[0]
-            names = {sid: label for sid, label in own[1]
-                     if sid in (current, wanted["dealstage"])}
+        # The owner's own stage names, always (WP79b-3): a built-in stage the
+        # owner renamed is said in their words. Only this deal's pipeline counts.
+        own = pipelines(root, env, http).get(pipeline)
+        if own is None:
+            raise WriteRefused("I couldn't find that deal's pipeline in HubSpot.")
+        wanted["dealstage"] = _stage_in(own[1], stage)[0]
+        names = {sid: label for sid, label in own[1]
+                 if sid in (current, wanted["dealstage"])}
         # The stage is said first, as the owner would.
         wanted = {"dealstage": wanted.pop("dealstage"), **wanted}
     changes = {}
@@ -1056,6 +1098,12 @@ class AppWriter:
         number = f"Invoice {payload['number']}" if payload["number"] else "The invoice"
         if Decimal(fields["balance"]) <= 0:
             return f"{number} is paid now."
+        # WP79b-3: the owner approved a number; a part payment since changes it.
+        if Decimal(fields["balance"]) != Decimal(str(payload["balance"])):
+            now = reads.say_money(Decimal(fields["balance"]), payload["currency"] or "USD")
+            then = reads.say_money(Decimal(str(payload["balance"])), payload["currency"] or "USD")
+            return (f"{number} now has {now} left to pay, not the {then} I read back. Ask me "
+                    f"again to send it for {now}.")
         address = _bill_email(row)
         if address.lower() != str(payload["send_to"]).lower():
             return (f"{number}'s billing email changed in QuickBooks since you approved this. Ask "

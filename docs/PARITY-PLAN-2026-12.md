@@ -745,12 +745,13 @@ never chased.
 | The owner's own words inside QuickBooks' invoice email (QuickBooks' tool has no message field) | WP79d | the week of 2026-12-21 |
 | Create an invoice; record a payment in QuickBooks | WP79d | the week of 2026-12-21 |
 | A standing weekly chase of unpaid invoices | WP79c (owner-set routines) | the week of 2026-12-21 |
-| Editing a change on the card in the app before the yes (today: reject, then ask again; on a call, WorkPal cancels and proposes it again) | WP79b-3 | the week of 2026-12-14 |
+| Editing a change on the card in the app before the yes (today: reject, then ask again; on a call, WorkPal cancels and proposes it again) | WP79b-3b | the week of 2026-12-14 |
 | A text-message reminder to the customer | the text channel (deferred) | named with the text channel |
-| The invoice re-check before sending compares the amount too, so a partial payment after the yes stops it (today: unpaid and same address only; QuickBooks emails the current balance) | WP79b-3 | the week of 2026-12-14 |
-| The quiet-deal follow-up says "draft" only for Outlook; for Gmail it says it proposes an email (today it says draft for both; Gmail is a send behind the yes and PIN) | WP79b-3 | the week of 2026-12-14 |
-| Same-name deals told apart by amount, stage and close date in "which one?" (today: names only) | WP79b-3 | the week of 2026-12-14 |
-| Built-in deal stages the owner renamed in HubSpot are read back under the owner's names (today: HubSpot's original names) | WP79b-3 | the week of 2026-12-14 |
+| The invoice re-check before sending compares the amount too, so a partial payment after the yes stops it | WP79b-3a (done) | the week of 2026-12-14 |
+| The quiet-deal follow-up says "draft" only for Outlook; for Gmail, an email that goes out after the yes | WP79b-3a (done) | the week of 2026-12-14 |
+| Same-name deals told apart by amount, stage and close date in "which one?" | WP79b-3a (done) | the week of 2026-12-14 |
+| The owner's names for HubSpot's stages, on read-backs and in the quiet-deals answer | WP79b-3a (done) | the week of 2026-12-14 |
+| Picking another invoice or billing address from the invoice card (today: reject, then ask again) | WP79d | the week of 2026-12-21 |
 
 **Deploy (RoseDen):**
 
@@ -874,6 +875,56 @@ deleted by hand in HubSpot, using the card's undo line.
 9. MetaMuse tries the inline `associations` field of
    `HUBSPOT_CREATE_NOTE` in the sandbox. If it works, a later change can
    make a note one call.
+
+### WP79b-3a: trust fixes from the WP79b review
+
+**Do:**
+
+- **The invoice amount is checked again before it is emailed.** A part
+  payment since the yes stops it: "Invoice 1042 now has $700 left to
+  pay, not the $1,200 I read back. Ask me again to send it for $700.
+  Nothing was sent." The invoice card says "The email wording comes from
+  QuickBooks."
+- **Same-name deals are told apart.** "You have 2 open deals called Acme
+  refit. One: $4,000, Contract sent, closes December 12. Two: $900,
+  Qualified to buy, no close date. Which one?" The owner picks by number
+  or amount. The read-back and the card name the chosen one: "Acme refit
+  ($900, Qualified to buy)". More than five: five are listed, then "…and
+  3 more. Tell me the amount of the one you mean." The order is HubSpot's
+  id order; the read-back is the backstop if it shifts.
+- **The owner's names for stages.** A deal change always reads the
+  owner's pipelines fresh and fails closed. The quiet-deals answer and
+  the brief use the same names, cached for 10 minutes per connection;
+  if that read fails they say HubSpot's built-in names (words only;
+  nothing runs from them).
+- **"Draft" only where it is one.** On a call, the follow-up after quiet
+  deals is "an email that only goes out after your yes" for Google mail
+  and "saved in your Outlook drafts" for Outlook.
+
+**Flag:** none new. Everything sits behind `MWP_COMPOSIO_WRITES` and
+`MWP_COMPOSIO_APPS`, both off in production.
+
+**Deploy (RoseDen):** worker only, then web (the invoice card hint).
+Nothing changes while the switches are off.
+
+**Rollback:** redeploy the previous worker and web.
+
+**Proof, on the test owner once the auth configs exist:**
+
+1. Part-pay a test invoice after the yes: it is not sent, and the owner
+   hears the new amount.
+2. Two test deals with the same name: the question tells them apart, and
+   "number two" picks the second; the read-back names it.
+3. Rename a built-in stage in HubSpot: the read-back and the quiet-deals
+   answer use the new name.
+4. On a real call, hear "only goes out after your yes" for Gmail and
+   "Outlook drafts" for Outlook.
+
+### WP79b-3b: edit a waiting change in the app (week of 2026-12-14)
+
+Planned and reviewed; built after 3a. Needs a cancel that only works on
+a waiting item, checked and set in one step, so an edit can never cancel
+something already approved on the phone. Worker first, then web.
 
 ## Deliberately later
 

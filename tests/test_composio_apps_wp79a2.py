@@ -150,7 +150,10 @@ def test_open_deals_run_only_the_listed_search_with_exact_arguments(fake, tmp_pa
     _connect(tmp_path, fake, "hubspot")
     fake.answers["HUBSPOT_SEARCH_DEALS"] = _ok(DEALS)
     _, text = cr.run(tmp_path, "hubspot.deals", today=TODAY)
-    sent = fake.executed()[-1]
+    # WP79b-3: besides the search, only the owner's stage names are read (cached).
+    assert {c["slug"] for c in fake.executed()} <= {
+        "HUBSPOT_SEARCH_DEALS", "HUBSPOT_RETRIEVE_ALL_PIPELINES_FOR_SPECIFIED_OBJECT_TYPE"}
+    sent = [c for c in fake.executed() if c["slug"] == "HUBSPOT_SEARCH_DEALS"][-1]
     assert sent["slug"] == "HUBSPOT_SEARCH_DEALS" and sent["version"] == cr.HUBSPOT_VERSION
     assert sent["arguments"]["filterGroups"] == [{"filters": [
         {"propertyName": "hs_is_closed", "operator": "EQ", "value": "false"}]}]

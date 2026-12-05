@@ -131,9 +131,16 @@ def writes_line(env: Mapping[str, str] | None = None) -> str:
             "invoice or an address. To change something still waiting, cancel it and propose "
             "it again, then read the new one back in full.")
     if any(t.startswith("hubspot.") for t in on):
-        line += (" After naming deals that have gone quiet, offer to draft a follow-up: look the "
+        line += (" If a tool says several open deals share a name, ask the owner which one, then "
+                 "call it again with the deal as the name, '#' and the number they chose (\"Acme "
+                 "refit #2\"), or the name and the amount (\"Acme refit $900\").")
+        line += (" After naming deals that have gone quiet, offer to write a follow-up: look the "
                  "contact up first and never guess an address. Use the mailbox the owner's mail "
-                 "with them came through (propose_email for Google mail"
-                 + (", propose_outlook_draft for Outlook" if "outlook.draft" in on else "")
-                 + "); if you don't know which, ask.")
+                 "with them came through. For Google mail say: \"Want me to write them a "
+                 "follow-up? I'll read it to you, and it only goes out after your yes.\" "
+                 "(propose_email); never call that one a draft."
+                 + (" For Outlook say: \"Want me to write them a follow-up? I'll save it in your "
+                    "Outlook drafts for you to send.\" (propose_outlook_draft)."
+                    if "outlook.draft" in on else "")
+                 + " If you don't know which mailbox, ask.")
     return line + "\n"

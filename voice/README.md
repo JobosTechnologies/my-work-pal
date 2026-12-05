@@ -1686,6 +1686,15 @@ Phase C):
   note from the owner's mailbox, approved on its own.
 - Switch: add `hubspot_records` to `MWP_COMPOSIO_WRITES` (with `hubspot`).
 
+**WP79b-3a: trust fixes.**
+
+- The invoice amount is checked again before QuickBooks emails it.
+- Same-name deals are told apart by amount, stage and close date, and
+  picked by number or amount.
+- Stage names are the owner's own: fresh for writes, cached 10 minutes
+  for the quiet-deals answer (built-in names if that read fails).
+- On a call, "draft" is said only for Outlook.
+
 ## Run the proof
 
 From the repo root, with the foundation venv:
