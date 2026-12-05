@@ -274,3 +274,48 @@ def test_an_invoice_whose_balance_went_up_since_the_yes_is_not_sent(call):
     assert outcome.message == ("Invoice 1042 now has $1,500 left to pay, not the $1,200 I read "
                                "back. Ask me again to send it for $1,500. Nothing was sent.")
     assert fake.executed("QUICKBOOKS_SEND_INVOICE") == []
+
+
+# -- review follow-ups ------------------------------------------------------------------------
+
+
+def test_the_web_client_sends_the_fields_with_the_approval_minute():
+    from web_auth import WORKER_APPROVE_TIMEOUT_SECONDS, WorkerApiClient, WorkerApiMapping
+
+    sent = []
+
+    def http(method, url, token, body, timeout):
+        sent.append((method, url, body, timeout))
+        return 200, {"id": "a 1", "state": "cancelled", "new_id": "b2"}
+
+    client = WorkerApiClient(WorkerApiMapping("https://worker.example", "tok"), http_json=http)
+    assert client.revise("a 1", {"subject": "Revised"}) == (
+        200, {"id": "a 1", "state": "cancelled", "new_id": "b2"})
+    assert sent == [("POST", "https://worker.example/internal/queue/a%201/revise",
+                     {"fields": {"subject": "Revised"}}, WORKER_APPROVE_TIMEOUT_SECONDS)]
+
+
+def test_the_web_passes_a_good_revise_through_to_the_worker():
+    from web_auth import AuthService
+
+    class Worker:
+        def revise(self, action_id, fields):
+            return 200, {"id": action_id, "new_id": "b2", "fields": fields}
+
+    class Service:
+        def _queue_action(self, owner_id, call):
+            return call(Worker())
+
+    status, out = AuthService.revise_for(Service(), "owner", "a1",
+                                         {"fields": {"subject": "Revised"}})
+    assert (status, out["new_id"], out["fields"]) == (200, "b2", {"subject": "Revised"})
+
+
+def test_an_expired_item_is_never_given_a_new_life_by_an_edit(api, monkeypatch):
+    bridge, state, fake, service, _ = api
+    old = _draft(state)
+    monkeypatch.setattr(state_db, "_is_expired", lambda action: True)
+    status, out = service.revise(old, {"fields": {"subject": "Revised"}})
+    assert (status, out["error"], out["state"]) == (409, "not_waiting", "expired")
+    assert bridge.action_state(old) == "expired"
+    assert [a["id"] for a in state_db.list_pending_actions(bridge._config)] == [old]

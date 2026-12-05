@@ -8620,7 +8620,9 @@ Sample Co</div>
               firstInput.focus();
             } else if (res.status === 409 && res.data.error === 'not_waiting'){
               editOpen(false);
-              setNote('This was already approved, so it can\u2019t be changed. Nothing new was added.');
+              setNote(res.data.state === 'approved'
+                ? 'This was already approved, so it can\u2019t be changed. Nothing new was added.'
+                : 'This one is no longer waiting, so it can\u2019t be changed. Nothing new was added.');
               setTimeout(refresh, 1600);
             } else if (res.status === 409 && res.data.error === 'not_requeued'){
               editOpen(false);
@@ -8629,11 +8631,14 @@ Sample Co</div>
             } else if (res.status === 401){
               setNote('Your session has ended. Sign in again to use the real queue.');
             } else {
-              setNote('Your WorkPal workspace is not reachable right now. Nothing was changed. Your original is still here.');
+              // A late answer may still have gone through: never say "nothing changed" here.
+              setNote('WorkPal couldn’t confirm the change just now. Check your queue before trying again.');
+              setTimeout(refresh, 2400);
             }
           }).catch(function(){
             done();
-            setNote('Your WorkPal workspace is not reachable right now. Nothing was changed. Your original is still here.');
+            setNote('WorkPal couldn’t confirm the change just now. Check your queue before trying again.');
+            setTimeout(refresh, 2400);
           });
         });
       }

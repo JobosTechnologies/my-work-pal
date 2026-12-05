@@ -1212,6 +1212,9 @@ class VoiceBridge:
                                           "again.")
         if action.get("state") != "requested":
             return {"status": "not_waiting", "state": action.get("state")}
+        if state_db.check_expired(self._config, action_id):
+            # An edit never gives a lapsed item a fresh life.
+            return {"status": "not_waiting", "state": "expired"}
         if not app_writes.available(self._root, action_type):
             raise app_writes.WriteRefused("changes in that app are switched off right now")
         zone = self.owner_timezone()

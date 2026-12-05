@@ -521,7 +521,15 @@ class WorkerApiClient:
     def revise(self, action_id: str, fields: dict) -> tuple[int, dict]:
         """WP79b-3b: change a waiting app item before the yes."""
         quoted = urllib.parse.quote(action_id, safe="")
-        return self._call("POST", f"/internal/queue/{quoted}/revise", {"fields": fields})
+        # The worker reads the app again to plan the change (several calls),
+        # so this gets the approval's minute, not five seconds: a timeout here
+        # would tell the owner "nothing changed" while the worker finished.
+        return self._call(
+            "POST",
+            f"/internal/queue/{quoted}/revise",
+            {"fields": fields},
+            timeout=max(self._timeout, WORKER_APPROVE_TIMEOUT_SECONDS),
+        )
 
     def get_settings(self) -> tuple[int, dict]:
         return self._call("GET", "/internal/settings")
