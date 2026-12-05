@@ -16,6 +16,10 @@ Each morning the questions run beside the brief's other app lines
 ``<root>/brief-questions.json`` (0600): the owner's words, the read and
 the words passed to it. Nothing secret.
 
+On a call or in Slack (WP79c-2) a checked question is held for ten
+minutes (``hold``) while it is read back; ``take`` adds exactly what
+was read back, only after the owner's yes. Nothing else can be added.
+
 Off unless ``MWP_BRIEF_QUESTIONS=1`` (worker and web).
 """
 from __future__ import annotations
@@ -40,6 +44,8 @@ logger = logging.getLogger("mwp_voice.brief_questions")
 FLAG = "MWP_BRIEF_QUESTIONS"
 FILE = "brief-questions.json"
 CACHE = ".brief-questions-day.json"
+PENDING = ".brief-question-pending.json"
+PENDING_SECONDS = 600
 MAX_QUESTIONS = 3
 MAX_QUESTION = 120
 MAX_QUERY = 80
@@ -128,13 +134,19 @@ def load(root: Path) -> list[dict[str, str]]:
     return keep[:MAX_QUESTIONS]
 
 
-def _save(root: Path, questions: list[dict[str, str]]) -> None:
-    path = _path(root)
+def _write(path: Path, value: Any) -> None:
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(questions, fh)
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(value, fh)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _save(root: Path, questions: list[dict[str, str]]) -> None:
+    _write(_path(root), questions)
 
 
 def _clean(text: Any, limit: int) -> str:
@@ -266,7 +278,8 @@ def add(root: Path, checked: Checked, *, via: str, today: date) -> dict[str, str
                 raise QuestionRefused(f"That's already in your brief, as '{q['question']}'.")
         q = {"id": "q-" + uuid.uuid4().hex[:10], "question": checked.question,
              "source": checked.source.id, "query": checked.query, "name": checked.source.name,
-             "added": today.isoformat(), "via": "call" if via == "call" else "app"}
+             "added": today.isoformat(),
+             "via": via if via in ("call", "slack") else "app"}
         _save(root, kept + [q])
     return q
 
@@ -281,8 +294,138 @@ def remove(root: Path, question_id: str) -> dict[str, str] | None:
     return gone[0]
 
 
+# -- on a call or in Slack (WP79c-2) --------------------------------------------------------
+
+_PROMPT = (
+    "- Morning brief: the owner can add up to three questions of their own, answered "
+    "each morning. When they ask (for example \"add to my brief: who owes me money\"), "
+    "pick the source from hub_sources, {filler}call check_brief_question with their "
+    "question, the source id and any words to look for, and say what it returns. Call "
+    "add_brief_question only after a clear yes to that read-back.{slack} To hear their "
+    "questions use brief_questions; to drop one, remove_brief_question with their words.\n"
+)
+
+
+def prompt_line(*, slack: bool = False, env: Mapping[str, str] | None = None) -> str:
+    """The instruction bullet, or nothing while the switch or reads are off,
+    so the live prompt is unchanged until both are set."""
+    if not on(env) or not hub_reads.reads_on(env):
+        return ""
+    return _PROMPT.format(
+        filler="" if slack else "say \"One moment, I'll see if I can answer that.\", then ",
+        slack=(" This is not an approval: it only changes WorkPal's own brief settings, "
+               "so the owner's typed yes is enough for it.") if slack else "")
+
+
+
+def hold(root: Path, checked: Checked, now: float, *, via: str = "call") -> None:
+    """Keep a checked question while it is read back; one at a time, and
+    only for the channel (call or Slack) it was read back on."""
+    _write(Path(root) / PENDING, {
+        "question": checked.question, "source": checked.source.id, "name": checked.source.name,
+        "query": checked.query, "answer": checked.answer, "at": now, "via": via})
+
+
+def held_at(root: Path, via: str) -> float | None:
+    """When the question waiting on this channel was read back, if one is."""
+    try:
+        held = json.loads((Path(root) / PENDING).read_text(encoding="utf-8"))
+        return float(held["at"]) if held.get("via") == via else None
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def take(root: Path, now: float, *, via: str = "call") -> Checked | None:
+    """The question last read back on this channel, if it was held in the
+    last ten minutes. Taken once, in any process: the file is claimed by an
+    atomic rename, so two yeses (a call and Slack) can't both add it."""
+    path = Path(root) / PENDING
+    claimed = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex}")
+    try:
+        os.replace(path, claimed)
+    except OSError:
+        return None
+    try:
+        held = json.loads(claimed.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        claimed.unlink(missing_ok=True)
+        return None
+    if isinstance(held, Mapping) and held.get("via") != via and not path.exists():
+        # Read back on the other channel: not ours to take; put it back.
+        try:
+            os.replace(claimed, path)
+        except OSError:
+            pass
+        claimed.unlink(missing_ok=True)
+        return None
+    claimed.unlink(missing_ok=True)
+    if not isinstance(held, Mapping) or held.get("via") != via:
+        return None
+    try:
+        fresh = 0 <= now - float(held.get("at")) <= PENDING_SECONDS
+    except (TypeError, ValueError):
+        return None
+    if not fresh or not all(isinstance(held.get(k), str) for k in
+                            ("question", "source", "name", "query", "answer")):
+        return None
+    return Checked(held["question"], Source(held["source"], held["name"], "", ""),
+                   held["query"], held["answer"])
+
+
+def _join(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " or " + items[-1]
+
+
+def readback_line(checked: Checked) -> str:
+    today = f"Today: {checked.answer}" if checked.answer else "Today: nothing to report."
+    return (f"Each morning I'll check {checked.source.name} and answer: "
+            f"'{checked.question}' {today} Shall I add it?")
+
+
+_COUNT = {1: "one", 2: "two", 3: "three"}
+
+
+def list_line(root: Path) -> str:
+    kept = load(root)
+    if not kept:
+        return ("You haven't added any brief questions yet. Just say 'add to my brief' "
+                "and the question.")
+    said = [f"'{q['question']}' from {q['name'] or 'your app'}" for q in kept]
+    joined = said[0] if len(said) == 1 else ", ".join(said[:-1]) + ", and " + said[-1]
+    return f"You have {_COUNT.get(len(kept), str(len(kept)))}: {joined}."
+
+
+def _words(text: str) -> set[str]:
+    stop = {"the", "a", "an", "my", "me", "of", "to", "in", "is", "are", "which", "what",
+            "who", "how", "one", "question", "about", "brief"}
+    return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in stop}
+
+
+def remove_by_words(root: Path, words: Any) -> tuple[dict[str, str] | None, str]:
+    """Remove the one question the owner means. (removed, sentence)."""
+    asked = _clean(words, MAX_QUESTION)
+    kept = load(root)
+    if not kept:
+        return None, "You don't have any brief questions to remove."
+    exact = [q for q in kept if _same(q["question"], asked)]
+    if len(exact) == 1:
+        gone = remove(root, exact[0]["id"])
+        if gone is not None:
+            return gone, f"Removed '{gone['question']}'. It's out of your brief from tomorrow."
+        return None, "That one was already removed."
+    # Not the exact words: nothing is removed until the owner confirms which.
+    want = _words(asked)
+    near = [q for q in kept if want and len(want & _words(q["question"])) * 2 >= len(want) + 1]
+    options = _join([f"'{q['question']}'" for q in (near or kept)])
+    if len(near) == 1:
+        return None, f"Remove '{near[0]['question']}'?"
+    if not near:
+        return None, f"I couldn't find that one. Which one: {options}?"
+    return None, f"Which one: {options}?"
+
+
 def added_line(checked: Checked) -> str:
-    today = f"Today's answer: {checked.answer}" if checked.answer else "Today there's nothing."
+    today = f"Today's answer: {checked.answer}" if checked.answer else "Today: nothing to report."
     return f"Added. {today} You'll hear it in tomorrow's brief."
 
 

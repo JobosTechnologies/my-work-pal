@@ -208,7 +208,7 @@ says the action is not approved, do not argue and do not retry: tell the \
 caller it has not gone out, and ask again.
 - If the caller asks why something happened, check the audit trail and \
 answer from it, not from memory.
-{_hub_line()}{_writes_line()}- Past meetings: to answer what was said or decided in a meeting (for example "what did Dana say about pricing?"), use search_meetings. Answer only from what it returns, name the meeting and the date, and if it finds nothing, say so; never guess.
+{_hub_line()}{_writes_line()}{_brief_line()}- Past meetings: to answer what was said or decided in a meeting (for example "what did Dana say about pricing?"), use search_meetings. Answer only from what it returns, name the meeting and the date, and if it finds nothing, say so; never guess.
 - Meeting notes: WorkPal can join an online meeting as a notes bot. To see which meetings are coming up and whether notes are on, use upcoming_meetings. When the owner says to take notes in a meeting (or not), use take_meeting_notes or skip_meeting_notes with that meeting's id, then say what the tool says.
 - WorkPal works with the owner's Google mail and calendar today. If the \
 owner asks for something that needs another tool (for example HubSpot, \
@@ -425,6 +425,7 @@ class FreeCallState:
         caller (WP22) can never approve
         anything: the hook returns None before any classification.
         """
+        self.heard_owner(text)  # WP79c-2: brief questions need the owner's own yes too
         if not self.caller_verified:
             return None
         if self._pin_pending_id is not None:
@@ -785,6 +786,126 @@ class FreeCallState:
                            source, query, today=datetime.now(tz).date(), tz=str(tz.key),
                            config=config)
 
+    # -- WP79c-2: the owner's own brief questions -------------------------
+
+    _BRIEF_OFF = ("Adding your own brief questions isn't switched on for your business "
+                  "yet. Say so; WorkPal support turns it on.")
+    brief_via = "call"   # Slack sets "slack"
+    # The owner's last own words (a transcribed utterance, or the Slack
+    # message): an add needs a clear yes from the owner after the read-back.
+    _owner_heard: tuple[float, str] | None = None
+
+    def heard_owner(self, text: str) -> None:
+        import time
+
+        self._owner_heard = (time.time(), str(text or ""))
+
+    def _brief_off(self) -> str | None:
+        from . import brief_questions as bq
+
+        return None if bq.on() else self._BRIEF_OFF
+
+    def _brief_root(self) -> Any:
+        from pathlib import Path
+
+        root = getattr(self._bridge, "root", None)
+        return Path(root) if root is not None else None
+
+    _BRIEF_NO_ROOT = "I couldn't reach your brief settings just now. Say so; nothing changed."
+
+    def brief_questions(self) -> str:
+        """WP79c-2: the owner's own morning-brief questions."""
+        from . import brief_questions as bq
+
+        if (refusal := self._refused() or self._brief_off()) is not None:
+            return refusal
+        root = self._brief_root()
+        if root is None:
+            return self._BRIEF_NO_ROOT
+        return "Say: " + bq.list_line(root)
+
+    def check_brief_question(self, question: str, source: str, query: str = "") -> str:
+        """WP79c-2: try a question now; read it back before adding."""
+        import time
+        from datetime import datetime
+
+        from . import brief_questions as bq
+        from .hub_reads import workspace_config
+        from .owner_brief import owner_timezone
+
+        if (refusal := self._refused() or self._brief_off()) is not None:
+            return refusal
+        root = self._brief_root()
+        if root is None:
+            return self._BRIEF_NO_ROOT
+        config = getattr(self._bridge, "config", None)
+        tz = owner_timezone(config)
+        note = getattr(self._bridge, "note_tool_request", None)
+
+        def noted(app: str, words: str) -> None:
+            if callable(note):
+                note(app, words, brief=True)
+
+        try:
+            checked = bq.check(workspace_config(self._bridge), root, question, source, query,
+                               today=datetime.now(tz).date(), tz=str(getattr(tz, "key", "UTC")),
+                               note_request=noted)
+        except bq.QuestionRefused as exc:
+            return f"Nothing was added. Say: \"{exc}\""
+        bq.hold(root, checked, time.time(), via=self.brief_via)
+        return (f"Read this back and wait for a clear yes: \"{bq.readback_line(checked)}\" "
+                "Only after a yes, call add_brief_question. If they change the question, "
+                "check it again.")
+
+    def add_brief_question(self) -> str:
+        """WP79c-2: add the question just read back, after the owner's yes."""
+        import time
+        from datetime import datetime
+
+        from . import brief_questions as bq
+        from .owner_brief import owner_timezone
+
+        if (refusal := self._refused() or self._brief_off()) is not None:
+            return refusal
+        root = self._brief_root()
+        if root is None:
+            return self._BRIEF_NO_ROOT
+        at = bq.held_at(root, self.brief_via)
+        heard = self._owner_heard
+        if at is None:
+            checked = None
+        elif (heard is None or heard[0] < at
+              or classify_decision(heard[1]) != "clear_yes"):
+            return ("Nothing was added yet: it needs the owner's own clear yes after the "
+                    "read-back. Ask them: \"Shall I add it?\"")
+        else:
+            checked = bq.take(root, time.time(), via=self.brief_via)
+        if checked is None:
+            return ("Nothing was added: there is no question waiting from the last ten "
+                    "minutes. Check it again with check_brief_question, read it back, "
+                    "and add it after a yes.")
+        today = datetime.now(owner_timezone(getattr(self._bridge, "config", None))).date()
+        try:
+            bq.add(root, checked, via=self.brief_via, today=today)
+        except bq.QuestionRefused as exc:
+            return f"Nothing was added. Say: \"{exc}\""
+        return f"Added. Say: \"Done. You'll hear '{checked.question}' in tomorrow's brief.\""
+
+    def remove_brief_question(self, question: str) -> str:
+        """WP79c-2: remove one of the owner's brief questions, by their words."""
+        from . import brief_questions as bq
+
+        if (refusal := self._refused() or self._brief_off()) is not None:
+            return refusal
+        root = self._brief_root()
+        if root is None:
+            return self._BRIEF_NO_ROOT
+        gone, said = bq.remove_by_words(root, question)
+        if gone is None and said.startswith("Remove '"):
+            return (f"Nothing was removed yet. Ask: \"{said}\" Only after a yes, call "
+                    "remove_brief_question again with exactly that question's words.")
+        return f"Say: \"{said}\""
+
     def search_meetings(self, question: str, person: str = "", since: str = "") -> str:
         """WP71b: what was said in past meetings, with the meeting and date."""
         from datetime import datetime, timezone
@@ -1092,6 +1213,12 @@ def _writes_line() -> str:
     from .app_reads import writes_line
 
     return writes_line()
+
+
+def _brief_line() -> str:
+    from .brief_questions import prompt_line
+
+    return prompt_line()
 
 
 def _note_lead() -> str:

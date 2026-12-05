@@ -127,7 +127,8 @@ def test_two_wordings_of_the_same_read_are_one_question(on):
 def test_nothing_today_is_a_pass(on):
     checked, _ = _check(on, text="NONE")
     assert checked.answer == ""
-    assert bq.added_line(checked) == "Added. Today there's nothing. You'll hear it in tomorrow's brief."
+    assert bq.added_line(checked) == ("Added. Today: nothing to report. "
+                                      "You'll hear it in tomorrow's brief.")
 
 
 def test_no_app_that_covers_it_is_a_plain_refusal_and_a_noted_request(on):
@@ -383,7 +384,8 @@ def test_the_app_card_words_and_safety():
     for words in ("Morning brief questions",
                   "Up to three things WorkPal checks for you each morning, in your own words.",
                   "Your question", "Answer it from", "Choose an app", "Look for",
-                  "Add question", "Checking…", "No questions yet. Add one here.",
+                  "Add question", "Checking…",
+                  "No questions yet. Add one below, or say ‘add to my brief’ on a call.",
                   "You have three. Remove one to add another.",
                   "Connect an app to add your own questions.", "Removed “",
                   "isn’t connected, so this is skipped.", "This can take a few seconds."):
@@ -391,6 +393,5 @@ def test_the_app_card_words_and_safety():
     start = page.index("// WP79c: the owner's own morning-brief questions.")
     script = page[start:page.index("</script>", start)]
     assert "innerHTML = ''" in script and ".innerHTML =" not in script.replace("innerHTML = ''", "")
-    # A fixed brief line as the example would be refused; the call road isn't built yet.
+    # A fixed brief line as the example would be refused.
     assert 'placeholder="e.g. Which invoices are overdue?"' not in page
-    assert "add to my brief" not in script

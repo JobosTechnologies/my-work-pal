@@ -395,6 +395,11 @@ def test_free_agent_exposes_the_bridge_tools(tmp_path, monkeypatch):
         "propose_deal_task",
         "propose_new_contact",
         "propose_new_deal",
+        # WP79c-2: the owner's own brief questions (WorkPal's own setting).
+        "brief_questions",
+        "check_brief_question",
+        "add_brief_question",
+        "remove_brief_question",
     }
     assert not any("approve" in name or "confirm" in name for name in names)
     bridge.close()
