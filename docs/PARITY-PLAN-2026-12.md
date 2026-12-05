@@ -802,7 +802,9 @@ nobody outside the business.
   again"), and a lookup that can't run adds nobody. A new deal with the
   name of an open deal is refused. Both are checked again before the
   claim.
-- **A task needs a due date.** WorkPal asks; it never picks one.
+- **A task needs a due date.** WorkPal asks; it never picks one. It is
+  due at noon in the owner's own timezone (sent to HubSpot as that
+  moment in UTC), never noon UTC, which would show at 7 AM in New York.
 - **The owner's own stages.** Stages come from
   `HUBSPOT_RETRIEVE_ALL_PIPELINES_FOR_SPECIFIED_OBJECT_TYPE`. A deal on
   its own pipeline moves by that pipeline's stage names only. A new deal
@@ -827,6 +829,14 @@ for contacts and deals (`crm.objects.contacts.write`,
 `crm.objects.deals.write`) and whatever HubSpot lists for creating notes
 and tasks; RoseDen confirms that list on the auth config rather than us
 guessing it. If scopes are added later, owners reconnect HubSpot once.
+
+**Before `hubspot_records` turns on for anyone:**
+
+1. The write scopes above, confirmed on the auth config.
+2. The argument shapes of `HUBSPOT_CREATE_NOTE`, `HUBSPOT_CREATE_TASK`,
+   `HUBSPOT_CREATE_CONTACT`, `HUBSPOT_CREATE_DEAL` and
+   `HUBSPOT_CREATE_DEFAULT_ASSOCIATION` confirmed in the sandbox.
+3. A test task shows in HubSpot at noon in the test owner's timezone.
 
 **Deploy (RoseDen):**
 

@@ -1203,8 +1203,9 @@ class VoiceBridge:
 
         from . import app_writes
 
+        zone = self.owner_timezone()
         return self._hubspot_record(app_writes.TASK, app_writes.plan_task, deal, task, due_date,
-                                    today=datetime.now(self.owner_timezone()).date())
+                                    today=datetime.now(zone).date(), tz=zone)
 
     def propose_new_contact(self, name: str, email: str, company: str = "",
                             phone: str = "") -> dict[str, Any]:

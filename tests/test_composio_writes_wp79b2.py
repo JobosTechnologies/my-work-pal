@@ -123,7 +123,8 @@ def test_a_note_is_read_back_then_added_and_linked_after_the_yes(call):
     assert bridge.action_state(action_id) == "executed"
 
 
-def test_a_task_needs_a_due_date_and_is_linked_after_the_yes(call):
+def test_a_task_needs_a_due_date_and_is_linked_after_the_yes(call, monkeypatch):
+    monkeypatch.setenv("MWP_TIMEZONE", "America/New_York")
     bridge, state, fake = call
     reply = state.propose_deal_task("Acme refit", "Send the revised quote")
     assert reply.startswith("Nothing was queued.") and "when is it due?" in reply
@@ -135,7 +136,8 @@ def test_a_task_needs_a_due_date_and_is_linked_after_the_yes(call):
     assert "The task is on the Acme refit deal, due" in state.execute(action_id)
     [made] = fake.executed("HUBSPOT_CREATE_TASK")
     assert made["arguments"] == {"hs_task_subject": "Send the revised quote",
-                                 "hs_timestamp": f"{FUTURE}T12:00:00Z",
+                                 "hs_timestamp": cw._noon_utc(date.fromisoformat(FUTURE),
+                                                              "America/New_York"),
                                  "hs_task_type": "TODO", "hs_task_status": "NOT_STARTED"}
     [link] = fake.executed("HUBSPOT_CREATE_DEFAULT_ASSOCIATION")
     assert link["arguments"]["fromObjectType"] == "tasks"
@@ -441,3 +443,19 @@ def test_a_full_page_of_open_deals_with_no_total_is_doubt_not_no_duplicate(call)
     fake.answers["HUBSPOT_SEARCH_DEALS"] = _ok(page)
     assert "couldn't check every open deal" in state.propose_new_deal("Oak kitchen")
     assert bridge.queue_items() == []
+
+
+def test_a_task_is_due_at_noon_in_the_owners_own_timezone_not_utc():
+    day = date(2026, 12, 12)
+    assert cw._noon_utc(day, "America/New_York") == "2026-12-12T17:00:00Z"   # noon EST
+    assert cw._noon_utc(day, "America/Los_Angeles") == "2026-12-12T20:00:00Z"
+    assert cw._noon_utc(day, "Asia/Tokyo") == "2026-12-12T03:00:00Z"
+    assert cw._noon_utc(date(2026, 7, 1), "America/New_York") == "2026-07-01T16:00:00Z"  # EDT
+
+
+def test_a_task_with_a_due_time_not_from_the_plan_is_never_run():
+    good = {"account": "ca_hubspot01", "deal_id": "101", "deal_name": "Acme refit",
+            "subject": "Call Dana", "due": "2026-12-12", "due_at": "2026-12-12T17:00:00Z"}
+    assert cw.payload_problem(cw.TASK, good) is None
+    for bad in ("2026-12-20T17:00:00Z", "noon", "2026-12-12T17:00:00+05:00"):
+        assert cw.payload_problem(cw.TASK, dict(good, due_at=bad)) == "it has no due date"

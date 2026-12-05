@@ -87,7 +87,7 @@ _KEYS = {
     OUTLOOK_DRAFT: {"account", "to", "subject", "body"},
     DEAL_UPDATE: {"account", "deal_id", "deal_name", "changes", "currency", "stage_names"},
     NOTE: {"account", "deal_id", "deal_name", "body"},
-    TASK: {"account", "deal_id", "deal_name", "subject", "due"},
+    TASK: {"account", "deal_id", "deal_name", "subject", "due", "due_at"},
     NEW_CONTACT: {"account", "email", "firstname", "lastname", "company", "phone"},
     NEW_DEAL: {"account", "dealname", "amount", "closedate", "pipeline", "dealstage",
                "stage_name"},
@@ -457,7 +457,21 @@ def plan_note(root: Path, deal: Any, body: Any, *, env: Mapping[str, str] | None
             "deal_name": _deal_name_of(props), "body": text}
 
 
-def plan_task(root: Path, deal: Any, subject: Any, due: Any, *, today: date,
+def _noon_utc(day: date, tz: Any) -> str:
+    """Noon on that day in the owner's own timezone, as HubSpot's UTC time.
+
+    A due time in UTC would show at 7 AM for an East Coast owner."""
+    from datetime import datetime, time, timezone
+    from zoneinfo import ZoneInfo
+
+    zone = ZoneInfo(tz) if isinstance(tz, str) else tz
+    if zone is None:
+        raise WriteRefused("I don't know your timezone, so I can't set a due time.")
+    local = datetime.combine(day, time(12, 0), tzinfo=zone)
+    return local.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def plan_task(root: Path, deal: Any, subject: Any, due: Any, *, today: date, tz: Any,
               env: Mapping[str, str] | None = None, http: Any = None) -> dict[str, Any]:
     record = _record(root, "hubspot")
     clean = _one_line(subject, MAX_SUBJECT)
@@ -473,7 +487,8 @@ def plan_task(root: Path, deal: Any, subject: Any, due: Any, *, today: date,
         raise WriteRefused("that due date looks wrong. Say it again.")
     deal_id, props = find_deal(root, deal, env=env, http=http)
     return {"account": str(record["connected_account_id"]), "deal_id": deal_id,
-            "deal_name": _deal_name_of(props), "subject": clean, "due": day.isoformat()}
+            "deal_name": _deal_name_of(props), "subject": clean, "due": day.isoformat(),
+            "due_at": _noon_utc(day, tz)}
 
 
 def _contact_name(p: Mapping[str, Any]) -> str:
@@ -912,8 +927,14 @@ def payload_problem(action_type: str, payload: Any) -> str | None:
             return "its text can't be read back"
         if action_type == TASK:
             try:
-                date.fromisoformat(str(payload["due"]))
+                day = date.fromisoformat(str(payload["due"]))
+                at = str(payload["due_at"])
+                stamp = date.fromisoformat(at[:10])
             except ValueError:
+                return "it has no due date"
+            # Noon local is within a day of the date in UTC, and exactly this shape.
+            if (not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00Z", at)
+                    or abs((stamp - day).days) > 1):
                 return "it has no due date"
         return None
     if action_type == NEW_CONTACT:
@@ -1069,7 +1090,7 @@ class AppWriter:
                          "hs_timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
         elif action_type == TASK:
             arguments = {"hs_task_subject": payload["subject"],
-                         "hs_timestamp": f"{payload['due']}T12:00:00Z",
+                         "hs_timestamp": payload["due_at"],   # noon, owner's time
                          "hs_task_type": "TODO", "hs_task_status": "NOT_STARTED"}
         elif action_type == NEW_CONTACT:
             arguments = {k: payload[k] for k in ("email", "firstname", "lastname", "company",
