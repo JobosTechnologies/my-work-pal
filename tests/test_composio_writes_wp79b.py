@@ -107,6 +107,10 @@ def fake(monkeypatch):
         monkeypatch.setenv(k, v)
     f.answers.update({
         "HUBSPOT_SEARCH_DEALS": _ok(DEALS),
+        "HUBSPOT_RETRIEVE_ALL_PIPELINES_FOR_SPECIFIED_OBJECT_TYPE": _ok({"results": [
+            {"id": "default", "label": "Sales Pipeline", "stages": [
+                {"id": sid, "label": label, "displayOrder": i}
+                for i, (sid, label) in enumerate(cw.STAGES.items())]}]}),
         "QUICKBOOKS_QUERY_INVOICES": _ok(INVOICES),
         "QUICKBOOKS_READ_INVOICE": _ok(_one_invoice()),
         "OUTLOOK_CREATE_DRAFT": _ok({"id": "AAMkDraft1"}),
@@ -249,7 +253,7 @@ def test_a_stage_only_change_says_the_new_stage(call):
     ("Zebra", {"stage": "won"}, "no open deal in HubSpot has that name."),
     ("fit", {"stage": "won"}, None),
     ("Acme refit", {}, "what should change"),
-    ("Acme refit", {"stage": "Signed"}, "isn't one of HubSpot's stages"),
+    ("Acme refit", {"stage": "Signed"}, "isn't one of the stages there"),
     ("Acme refit", {"amount": "lots"}, "didn't catch the amount"),
     ("Acme refit", {"amount": "4000"}, "already has those values"),
     ("Acme refit", {"close_date": "2026-12-12"}, "already has those values"),
@@ -463,7 +467,7 @@ def test_the_prompt_names_only_the_writes_switched_on(monkeypatch):
     assert writes_line({ca.FLAG: "1"}) == ""
     line = writes_line({ca.FLAG: "1", cw.FLAG: "hubspot"})
     assert "propose_deal_update" in line and "propose_invoice_send" not in line
-    assert "offer to draft a follow-up" in line and "never guess an address" in line
+    assert "offer to write a follow-up" in line and "never guess an address" in line
     assert "propose_outlook_draft" in writes_line({ca.FLAG: "1", cw.FLAG: ALL})
 
 

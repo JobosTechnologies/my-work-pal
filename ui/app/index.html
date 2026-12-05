@@ -8163,6 +8163,9 @@ Sample Co</div>
       if (item.body) card.appendChild(make('div', 'mwp-draft', item.body));
       if (item.why) card.appendChild(make('p', 'mwp-meta', 'Why: ' + item.why));
       if (isApp && item.undo) card.appendChild(make('p', 'mwp-meta', 'Undo: ' + item.undo));
+      if (isApp && item.app_action === 'quickbooks.send_invoice'){
+        card.appendChild(make('p', 'mwp-meta', 'The email wording comes from QuickBooks.'));
+      }
 
       var rb = make('div', 'mwp-readback');
       rb.hidden = true;

@@ -305,6 +305,70 @@ _STAGES = {
 }
 
 
+PIPELINES_TOOL = "HUBSPOT_RETRIEVE_ALL_PIPELINES_FOR_SPECIFIED_OBJECT_TYPE"
+STAGES_CACHE_SECONDS = 600
+_stages_cache: dict[tuple[str, str], tuple[float, dict[str, str]]] = {}
+
+
+def parse_pipelines(data: Any) -> dict[str, tuple[str, list[tuple[str, str]]]]:
+    """HubSpot's deal pipelines: id → (name, [(stage id, stage name)] in order).
+
+    Only HubSpot's own shape (results[] of {id, label, stages[]}); anything
+    else raises, logging key names only."""
+    try:
+        rows = _find_rows(data, ("id", "label", "stages"))
+    except ReadFailed:
+        rows = None
+    if not rows:
+        _log_shape("hubspot", data)
+        raise ReadFailed("unknown_shape")
+    out: dict[str, tuple[str, list[tuple[str, str]]]] = {}
+    for r in rows:
+        stages = r.get("stages")
+        if not isinstance(stages, list) or not all(
+                isinstance(s, Mapping) and s.get("id") and s.get("label") for s in stages):
+            _log_shape("hubspot", data)
+            raise ReadFailed("partial_rows")
+        ordered = sorted(stages, key=lambda s: (s.get("displayOrder") is None,
+                                                s.get("displayOrder") or 0))
+        out[str(r["id"])] = (" ".join(_plain(r.get("label")).split())[:80],
+                             [(str(s["id"]), " ".join(_plain(s["label"]).split())[:80])
+                              for s in ordered])
+    return out
+
+
+def stage_names(root: Path | None, env: Mapping[str, str] | None = None,
+                http: Any = None) -> dict[str, str]:
+    """The owner's own stage names (id → name), for what WorkPal says.
+
+    Cached per connection for 10 minutes so a read doesn't cost a second
+    app call each time. Any failure gives {} and the built-in names are
+    used: this only changes words, never what runs (writes read fresh)."""
+    import time
+
+    if root is None:
+        return {}
+    record = composio_apps.read_record(Path(root), composio_apps.APPS["hubspot"])
+    if record is None:
+        return {}
+    key = (str(root), str(record.get("connected_account_id") or ""))
+    hit = _stages_cache.get(key)
+    if hit is not None and hit[0] > time.monotonic():
+        return hit[1]
+    try:
+        client = ComposioClient.from_env(env, http=http)
+        data = client.execute_tool(PIPELINES_TOOL, key[1], str(record.get("user_id") or ""),
+                                   {"objectType": "deals"}, HUBSPOT_VERSION)
+        names = {sid: label for _, stages in parse_pipelines(data).values()
+                 for sid, label in stages}
+    except (ComposioError, ReadFailed) as exc:
+        logger.warning("app reads: hubspot stage names unavailable (%s)",
+                       str(getattr(exc, "kind", exc)).split(":", 1)[0][:30])
+        return {}
+    _stages_cache[key] = (time.monotonic() + STAGES_CACHE_SECONDS, names)
+    return names
+
+
 @dataclass(frozen=True)
 class Deal:
     name: str
@@ -366,7 +430,7 @@ def _hs_day(value: Any) -> date | None:
         raise ReadFailed("bad_date") from None
 
 
-def _deals(data: Any, today: date) -> list[Deal]:
+def _deals(data: Any, today: date, stages: Mapping[str, str] | None = None) -> list[Deal]:
     out = []
     for p in _hubspot_rows(data, "dealname"):
         raw = p.get("amount")
@@ -378,7 +442,7 @@ def _deals(data: Any, today: date) -> list[Deal]:
         stage = str(p.get("dealstage") or "")
         out.append(Deal(_plain(p.get("dealname")) or "a deal", amount,
                         str(p.get("deal_currency_code") or "").upper()[:3],
-                        _STAGES.get(stage, ""),
+                        (stages or {}).get(stage) or _STAGES.get(stage, ""),
                         (today - touched).days if touched else None, never))
     return out
 
@@ -435,8 +499,8 @@ def _open_deals_args(query: str, today: date, tz: str) -> dict[str, Any]:
 
 
 def _open_deals_answer(data: Any, query: str, today: date, quiet_after: int = 14,
-                       tz: str = "UTC") -> str:
-    deals = _deals(data, today)
+                       tz: str = "UTC", stages: Mapping[str, str] | None = None) -> str:
+    deals = _deals(data, today, stages)
     if not deals:
         return "There are no open deals in HubSpot."
     n = len(deals)
@@ -736,6 +800,10 @@ def run(root: Path, read_id: str, query: str = "", *, today: date, tz: str = "UT
     if not on(env):
         raise ReadFailed("off")
     data = _execute(Path(root), read, query, env=env, http=http, today=today, tz=tz)
+    if read.id == "hubspot.deals":
+        # The owner's own stage names (WP79b-3), as a read-back would say them.
+        return read, _open_deals_answer(data, query, today, quiet_after, tz,
+                                        stages=stage_names(root, env, http))
     return read, read.answer(data, query, today, quiet_after, tz)
 
 
@@ -808,7 +876,7 @@ def hubspot_brief_line(root: Path | None, *, today: date, env: Mapping[str, str]
         return None
     try:
         data = _execute(Path(root), READS["hubspot.deals"], "", env=env, http=http, today=today)
-        deals = _deals(data, today)
+        deals = _deals(data, today, stage_names(root, env, http))
     except ReadFailed as exc:
         logger.warning("app brief: hubspot.deals failed (%s)", exc.kind)
         return None, "I couldn't get a clear answer from HubSpot today."
