@@ -269,6 +269,7 @@ def pipelines(root: Path, env: Mapping[str, str] | None = None, http: Any = None
         stages = r.get("stages")
         if not isinstance(stages, list) or not all(
                 isinstance(s, Mapping) and s.get("id") and s.get("label") for s in stages):
+            reads._log_shape("hubspot", data)
             raise WriteRefused("I couldn't read your HubSpot stages just now.")
         ordered = sorted(stages, key=lambda s: (s.get("displayOrder") is None,
                                                 s.get("displayOrder") or 0))
@@ -482,14 +483,20 @@ def _contact_name(p: Mapping[str, Any]) -> str:
 def _contact_exists(root: Path, email: str, env: Mapping[str, str] | None, http: Any,
                     account: str | None = None) -> bool:
     """Is there a HubSpot contact with this email? Any doubt raises."""
-    args = reads._contact_args(email, date.today(), "UTC")
+    args = dict(reads._contact_args(email, date.today(), "UTC"), limit=reads.MAX_ROWS)
     data = _read(root, "hubspot", "HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA", reads.HUBSPOT_VERSION,
                  args, env, http, account)
     try:
         rows = reads._hubspot_rows(data, "email") if data else []
     except reads.ReadFailed:
         raise WriteRefused("lookup") from None
-    return any(str(p.get("email") or "").strip().lower() == email.lower() for p in rows)
+    if any(str(p.get("email") or "").strip().lower() == email.lower() for p in rows):
+        return True
+    # The search is by words, so a full page (or a total past it) leaves doubt.
+    total = reads._total_count(data)
+    if len(rows) >= reads.MAX_ROWS or (total is not None and total > len(rows)):
+        raise WriteRefused("lookup")
+    return False
 
 
 def plan_contact(root: Path, name: Any, email: Any, company: Any = "", phone: Any = "", *,
@@ -528,7 +535,8 @@ def _open_deal_named(root: Path, name: str, env: Mapping[str, str] | None, http:
     total = reads._total_count(data)
     if any(_norm(p.get("dealname")) == _norm(name) for _, p in rows):
         return True
-    if total is not None and total > len(rows):
+    if (total is not None and total > len(rows)) or (total is None and
+                                                     len(rows) >= reads.MAX_ROWS):
         raise WriteRefused("I couldn't check every open deal for that name.")
     return False
 
@@ -943,7 +951,7 @@ class AppWriter:
         if problem is not None:
             return f"This can't run because {problem}."
         app = composio_apps.APPS[APP_OF[action_type]]
-        if APP_OF[action_type] not in apps_on(self._env):
+        if not type_on(action_type, self._env):   # the records switch counts here too
             return f"Changes in {app.label} are switched off right now."
         record = composio_apps.read_record(self._root, app)
         if record is None:
@@ -1089,7 +1097,8 @@ class AppWriter:
         # The note or task exists now. Whatever happens next is a real
         # attempt: never "nothing happened", never run again.
         if not made:
-            return {"success": False, "error": "created, but no id came back", "created": True}
+            return {"success": False, "error": "created, but no id came back; find it in HubSpot",
+                    "created": True}
         try:
             client.execute_tool(LINK_TOOL[0], str(record["connected_account_id"]),
                                 str(record.get("user_id") or ""),
@@ -1097,7 +1106,9 @@ class AppWriter:
                                  "toObjectType": "deals", "toObjectId": str(payload["deal_id"])},
                                 LINK_TOOL[1])
         except Exception as exc:  # noqa: BLE001 - recorded, with the record's id
-            return {"success": False, "error": f"link failed ({type(exc).__name__})",
+            return {"success": False,
+                    "error": f"created {made}; link to deal {payload['deal_id']} failed "
+                             f"({type(exc).__name__})",
                     "created": True, "id": made}
         return {"success": True, "data": {"id": made, "linked_to": str(payload["deal_id"])}}
 

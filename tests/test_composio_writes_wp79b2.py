@@ -397,3 +397,47 @@ def test_the_app_card_has_words_for_the_new_records():
                   "Approve and create deal", "Adds notes, tasks, contacts and deals, after "
                   "your yes"):
         assert words in html
+
+
+# -- review follow-ups ------------------------------------------------------------------------
+
+
+def test_switching_records_off_stops_approved_records_before_the_claim(call, monkeypatch):
+    bridge, state, fake = call
+    state.propose_deal_note("Acme refit", "Left a voicemail.")
+    action_id = state.pending_readback_id
+    _yes(bridge, state, action_id)
+    monkeypatch.setenv(cw.FLAG, "hubspot")          # deal changes stay on, records go off
+    outcome = bridge.execute(action_id)
+    assert outcome.message == "Changes in HubSpot are switched off right now. Nothing was added."
+    assert fake.executed("HUBSPOT_CREATE_NOTE") == []
+    assert bridge.action_state(action_id) == "approved"
+
+
+def test_the_audit_keeps_the_id_of_a_note_that_was_made_but_not_linked(call):
+    bridge, state, fake = call
+    state.propose_deal_note("Acme refit", "Left a voicemail.")
+    action_id = state.pending_readback_id
+    _yes(bridge, state, action_id)
+    fake.answers["HUBSPOT_CREATE_DEFAULT_ASSOCIATION"] = TimeoutError("read timed out")
+    bridge.execute(action_id)
+    row = state_db.get_pending_action(bridge._config, action_id)
+    assert "created 9001" in row["last_error"] and "deal 101" in row["last_error"]
+
+
+def test_a_contact_search_that_may_have_missed_them_adds_nobody(call):
+    bridge, state, fake = call
+    others = [{"id": str(400 + i), "properties": {"email": f"p{i}@example.com"}}
+              for i in range(3)]
+    fake.answers["HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA"] = _ok({"results": others, "total": 9})
+    assert "I couldn't check HubSpot for Dana Ruiz" in state.propose_new_contact(
+        "Dana Ruiz", "dana@example.com")
+    assert bridge.queue_items() == []
+
+
+def test_a_full_page_of_open_deals_with_no_total_is_doubt_not_no_duplicate(call):
+    bridge, state, fake = call
+    page = {"results": [_deal(str(1000 + i), f"Job {i}") for i in range(cw.reads.MAX_ROWS)]}
+    fake.answers["HUBSPOT_SEARCH_DEALS"] = _ok(page)
+    assert "couldn't check every open deal" in state.propose_new_deal("Oak kitchen")
+    assert bridge.queue_items() == []
