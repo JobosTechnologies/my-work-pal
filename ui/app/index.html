@@ -5956,7 +5956,7 @@ Sample Co</div>
         }
         // WP79d-1a: new QuickBooks invoices and payments have their own switch too.
         if (key === 'quickbooks' && window.mwpAppRecords && window.mwpAppRecords.quickbooks){
-          details.change = [WRITE_DETAILS.quickbooks[0], "Creates invoices, after your yes. It sends nothing", "Records payments customers already made, after your yes and your PIN. It never charges a card"];
+          details.change = [WRITE_DETAILS.quickbooks[0], "Creates invoices, after your yes. It never sends them", "Records payments your customers already made, after your yes and your PIN. It never charges a card"];
         }
       }
       var nameEl = card.querySelector('.app-card__name');
@@ -8321,8 +8321,8 @@ Sample Co</div>
         'hubspot.contact_create': { approve: 'Approve and add contact', yes: 'Yes, add them', done: 'Contact added', notYet: 'Not added.', where: 'HubSpot contacts', nothing: 'Nothing was added.', pending: 'Nothing is added' },
         'hubspot.deal_create': { approve: 'Approve and create deal', yes: 'Yes, create it', done: 'Deal created', notYet: 'Not created.', where: 'HubSpot deals', nothing: 'Nothing was created.', pending: 'Nothing is created' },
         'quickbooks.send_invoice': { approve: 'Approve and send invoice', yes: 'Yes, send it', done: 'Sent', notYet: 'Not sent.', where: 'QuickBooks', nothing: 'Nothing was sent.', pending: 'Nothing is sent' },
-        'quickbooks.create_invoice': { approve: 'Approve and create invoice', yes: 'Yes, create it', done: 'Invoice created', notYet: 'Not created.', where: 'QuickBooks invoices', nothing: 'Nothing was made.', pending: 'Nothing is created or sent' },
-        'quickbooks.record_payment': { approve: 'Approve and record payment', yes: 'Yes, record it', done: 'Payment recorded', notYet: 'Not recorded.', where: 'QuickBooks', nothing: 'Nothing was recorded.', pending: 'Nothing is recorded' }
+        'quickbooks.create_invoice': { approve: 'Approve and create invoice', yes: 'Yes, create it', done: 'Invoice created', notYet: 'Not created.', where: 'QuickBooks invoices', nothing: 'Nothing was created.', pending: 'Nothing is created or sent' },
+        'quickbooks.record_payment': { approve: 'Approve and record payment', yes: 'Yes, record it', done: 'Payment recorded', notYet: 'Not recorded.', where: 'the invoice in QuickBooks', nothing: 'Nothing was recorded.', pending: 'Nothing is recorded' }
       };
       var isApp = item.kind === 'app' && Object.prototype.hasOwnProperty.call(APP_WORDS, item.app_action);
       if (isApp) kind = 'app';

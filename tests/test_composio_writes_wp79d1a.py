@@ -153,7 +153,7 @@ def test_an_invoice_is_read_back_then_made_after_the_yes_and_sends_nothing(call)
     reply = _invoice(state)
     assert (f"Invoice for Acme Builders: Consulting, $1,200 plus any tax QuickBooks adds, for "
             f"the kitchen consult, due {_long(DUE)}. Your note on it: 'Thanks for your "
-            "business.'. Billing email: billing@example.com. I'll create it in QuickBooks and "
+            "business.' Billing email: billing@example.com. I'll create it in QuickBooks and "
             "send nothing. Create it?") in reply
     action_id = state.pending_readback_id
     item = _item(bridge, action_id)
@@ -208,7 +208,7 @@ def test_more_than_three_items_say_there_are_others(call):
     fake.answers["QUICKBOOKS_QUERY_ITEMS"] = _ok(_items(
         ("1", "Consulting", "Service"), ("2", "Design", "Service"),
         ("3", "Materials", "NonInventory"), ("5", "Travel", "Service")))
-    assert ("Which QuickBooks item: Consulting, Design or Materials? …or say another."
+    assert ("Which QuickBooks item: Consulting, Design or Materials? Or say another."
             in _invoice(state, item=""))
     assert "I can't find that item in QuickBooks. Which QuickBooks item" in _invoice(
         state, item="plumbing")
@@ -256,9 +256,36 @@ def test_an_invoice_made_since_the_read_back_stops_a_second_one(call):
     old.append(_acme_invoice("71", 1200, txn="2026-12-12"))
     outcome = bridge.execute(action_id)
     assert (outcome.ok, outcome.message) == (
-        False, "Acme Builders has a new $1,200 invoice in QuickBooks since I read this back. "
-               "Check QuickBooks before asking again. Nothing was made.")
+        False, "A new $1,200 invoice for Acme Builders appeared in QuickBooks after I read "
+               "this back. Check QuickBooks before asking again. Nothing was made.")
     assert fake.executed("QUICKBOOKS_CREATE_INVOICE") == []
+
+
+def test_asking_twice_before_either_yes_makes_one(call):
+    bridge, state, fake = call
+    rows: list[dict[str, Any]] = []
+    _route(fake, "QUICKBOOKS_QUERY_INVOICES", _invoices_by_query(rows))
+    _invoice(state)
+    first = state.pending_readback_id
+    _yes(bridge, state, first)
+    _invoice(state)                       # asked again before the first one ran
+    second = state.pending_readback_id
+    assert first != second
+    _yes(bridge, state, second)
+    assert bridge.execute(first).ok
+    rows.append(_acme_invoice("88", 1200, txn=_today(bridge).isoformat()))   # the one just made
+    assert bridge.execute(second).message.endswith("Nothing was made.")
+    assert len(fake.executed("QUICKBOOKS_CREATE_INVOICE")) == 1
+
+
+def test_one_already_dated_today_is_said_in_the_read_back(call):
+    bridge, state, fake = call
+    today = _today(bridge).isoformat()
+    _route(fake, "QUICKBOOKS_QUERY_INVOICES", _invoices_by_query(
+        [dict(_acme_invoice("88", 1200, txn=today), DocNumber="1043")]))
+    reply = _invoice(state)
+    assert ("Acme Builders already has a $1,200 invoice dated today: 1043. This makes another. "
+            "Invoice for Acme Builders:") in reply
 
 
 def test_tax_on_a_new_invoice_still_counts_as_a_second_one(call):
@@ -277,11 +304,12 @@ def test_an_invoice_with_no_billing_email_says_so(call):
     fake.answers["QUICKBOOKS_QUERY_CUSTOMERS"] = _ok({"QueryResponse": {"Customer": [
         dict(ACME, PrimaryEmailAddr=None)]}})
     reply = _invoice(state)
-    assert "It has no billing email in QuickBooks." in reply
+    assert "Acme Builders has no billing email in QuickBooks." in reply
     action_id = state.pending_readback_id
     _yes(bridge, state, action_id)
     assert state.execute(action_id).endswith(
-        "It has no billing email yet: add one in QuickBooks before it's emailed.")
+        "Acme Builders has no billing email in QuickBooks. Add one there before I can email "
+        "it.")
     assert "bill_email" not in fake.executed("QUICKBOOKS_CREATE_INVOICE")[0]["arguments"]
 
 
@@ -326,8 +354,13 @@ def test_more_than_the_balance_is_refused(call):
     assert bridge.queue_items() == []
 
 
+JUNIPER = {"QueryResponse": {"Customer": [{"Id": "10", "DisplayName": "Juniper Cafe",
+                                            "Active": True}]}}
+
+
 def test_more_than_one_unpaid_invoice_asks_which_was_paid(call):
-    bridge, state, _ = call
+    bridge, state, fake = call
+    fake.answers["QUICKBOOKS_QUERY_CUSTOMERS"] = _ok(JUNIPER)
     reply = state.propose_payment("Juniper", "80")
     assert ("Juniper Cafe has 2 unpaid invoices: 1050, $300, due December 20; and 1051, $80, "
             "due December 22. Which one did they pay?") in reply
@@ -347,6 +380,25 @@ def test_an_invoice_already_paid_says_so(call):
     reply = state.propose_payment("acme", "700", "1039")
     assert "Invoice 1039 is already paid in full. Nothing was recorded." in reply
     assert bridge.queue_items() == []
+
+
+def test_a_payment_looks_up_the_customer_first_and_only_their_invoices(call):
+    bridge, state, fake = call
+    state.propose_payment("acme", "700")
+    asked = fake.executed("QUICKBOOKS_QUERY_INVOICES")[-1]["arguments"]["query"]
+    assert asked == ("SELECT * FROM Invoice WHERE CustomerRef = '9' AND Balance > '0' "
+                     "MAXRESULTS 100")
+    fake.answers["QUICKBOOKS_QUERY_CUSTOMERS"] = _ok({"QueryResponse": {}})
+    assert ("I can't find Al in QuickBooks. Nothing was recorded. Tell me the name as it's "
+            "written there.") in state.propose_payment("Al", "700")
+
+
+def test_a_customer_s_invoices_are_read_newest_first(call):
+    _, state, fake = call
+    _invoice(state)
+    queries = [c["arguments"]["query"] for c in fake.executed("QUICKBOOKS_QUERY_INVOICES")]
+    assert "SELECT * FROM Invoice WHERE CustomerRef = '9' ORDERBY MetaData.CreateTime DESC " \
+           "MAXRESULTS 100" in queries
 
 
 def test_a_future_day_is_refused(call):
@@ -434,9 +486,14 @@ def test_an_invoice_in_another_shape_never_runs():
     payload = {"account": "ca_quickbooks01", "customer_id": "9", "customer": "Acme Builders",
                "item_id": "1", "item": "Consulting", "amount": "1200", "currency": "USD",
                "description": "", "due": "2026-12-31", "memo": "", "bill_email": "",
-               "seen": ["70"]}
+               "seen": ["70"], "today_numbers": []}
     assert cw.payload_problem(cw.NEW_INVOICE, payload) is None
-    for change in ({"seen": "70"}, {"memo": "x" * 1001}, {"bill_email": "nope"},
+    assert cw.payload_problem(cw.PAYMENT, {**{
+        "account": "ca_quickbooks01", "invoice_id": "55", "number": "", "customer_id": "9",
+        "customer": "A", "balance": "1", "currency": "USD", "paid_on": "2026-12-10",
+        "method": ""}, "amount": "NaN"}) == "it names no amount"
+    for change in ({"seen": "70"}, {"today_numbers": [""]}, {"memo": "x" * 1001},
+                   {"bill_email": "nope"},
                    {"item_id": ""}, {"due": "soon"}, {"amount": "0"}):
         assert cw.payload_problem(cw.NEW_INVOICE, dict(payload, **change)) is not None
 
@@ -453,9 +510,10 @@ def test_the_app_cards_show_no_ids_and_say_no_card_is_charged(call):
     status, data = WorkspaceApiService(bridge).queue()
     cards = {i["app_action"]: i for i in data["items"]}
     pay = cards["quickbooks.record_payment"]
-    assert ["Card charged", "No"] in pay["rows"] and ["Left owed", "$500"] in pay["rows"]
+    assert ["Card charged", "No"] in pay["rows"] and ["Still owed", "$500"] in pay["rows"]
+    assert ["Paid", f"{_long(_today(bridge).isoformat())}, by check"] in pay["rows"]
     new = cards["quickbooks.create_invoice"]
-    assert ["Sent", "No. Nothing goes to the customer"] in new["rows"]
+    assert ["Sent to customer", "No"] in new["rows"]
     assert ["Amount", "$1,200 plus any tax"] in new["rows"]
     for card in (pay, new):
         assert "55" not in str(card["rows"]) and "'9'" not in str(card["rows"])
@@ -483,5 +541,5 @@ def test_slack_can_propose_the_new_records():
 def test_the_app_has_words_for_the_new_records():
     html = (ROOT / "ui" / "app" / "index.html").read_text(encoding="utf-8")
     for words in ("Approve and create invoice", "Approve and record payment",
-                  "Records payments customers already made, after your yes and your PIN"):
+                  "Records payments your customers already made, after your yes and your PIN"):
         assert words in html

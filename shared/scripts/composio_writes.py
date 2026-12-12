@@ -112,7 +112,7 @@ _KEYS = {
     SEND_INVOICE: {"account", "invoice_id", "number", "customer", "balance", "currency",
                    "due", "send_to"},
     NEW_INVOICE: {"account", "customer_id", "customer", "item_id", "item", "amount", "currency",
-                  "description", "due", "memo", "bill_email", "seen"},
+                  "description", "due", "memo", "bill_email", "seen", "today_numbers"},
     PAYMENT: {"account", "invoice_id", "number", "customer_id", "customer", "amount", "balance",
               "currency", "paid_on", "method"},
 }
@@ -813,7 +813,7 @@ def _customer_rows(data: Any) -> list[Mapping[str, Any]]:
 
 
 def _find_customer(root: Path, customer: Any, env: Mapping[str, str] | None,
-                   http: Any) -> Mapping[str, Any]:
+                   http: Any, nothing: str = "Nothing was made.") -> Mapping[str, Any]:
     """One active QuickBooks customer, by the owner's words for the name."""
     name = reads.clean_name(str(customer or ""))
     wanted = _norm(name)
@@ -826,7 +826,7 @@ def _find_customer(root: Path, customer: Any, env: Mapping[str, str] | None,
     exact = [r for r in rows if _norm(r.get("DisplayName")) == wanted]
     found = exact or [r for r in rows if wanted in _norm(r.get("DisplayName"))]
     if not found:
-        raise WriteRefused(f"I can't find {name} in QuickBooks. Nothing was made. Tell me the "
+        raise WriteRefused(f"I can't find {name} in QuickBooks. {nothing} Tell me the "
                            "name as it's written there.")
     if len(found) > 1:
         names = [_one_line(reads._plain(r.get("DisplayName")), MAX_NAME) for r in found[:3]]
@@ -840,8 +840,10 @@ def _find_customer(root: Path, customer: Any, env: Mapping[str, str] | None,
 def _customer_invoices(root: Path, customer_id: str, env: Mapping[str, str] | None, http: Any,
                        account: str | None = None) -> list[Mapping[str, Any]]:
     data = _read(root, "quickbooks", "QUICKBOOKS_QUERY_INVOICES", reads.QUICKBOOKS_VERSION,
+                 # Newest first: the double-invoice guard needs the latest ones.
                  {"query": f"SELECT * FROM Invoice WHERE CustomerRef = '{customer_id}' "
-                           f"MAXRESULTS {reads.MAX_ROWS}"}, env, http, account)
+                           f"ORDERBY MetaData.CreateTime DESC MAXRESULTS {reads.MAX_ROWS}"},
+                 env, http, account)
     return [r for r in _invoice_rows(data) if _ref_value(r, "CustomerRef") == customer_id]
 
 
@@ -904,7 +906,7 @@ def _items(root: Path, env: Mapping[str, str] | None, http: Any) -> list[tuple[s
 def _which_item(items: list[tuple[str, str]], last_id: str) -> str:
     last = next((n for i, n in items if i == last_id), "")
     others = [n for _, n in items if n != last]
-    more = " …or say another." if len(items) > 3 else ""
+    more = " Or say another." if len(items) > 3 else ""
     if last:
         rest = others[:2]
         tail = (" Or " + ", or ".join(rest) + "?") if rest else ""
@@ -968,6 +970,7 @@ def plan_invoice_create(root: Path, customer: Any, amount: Any, due_date: Any, *
     mail = found.get("PrimaryEmailAddr")
     address = str(mail.get("Address") or "").strip() if isinstance(mail, Mapping) else ""
     currency = _ref_value(found, "CurrencyRef").upper()[:3] or "USD"
+    same = [r for r in invoices if _same_amount(r, Decimal(value))]
     return {"account": str(record["connected_account_id"]), "customer_id": customer_id,
             "customer": _one_line(reads._plain(found.get("DisplayName")), MAX_NAME),
             "item_id": item_id, "item": item_name, "amount": value, "currency": currency,
@@ -975,8 +978,12 @@ def plan_invoice_create(root: Path, customer: Any, amount: Any, due_date: Any, *
             "bill_email": address if _EMAIL.match(address) else "",
             # The invoices this customer already has for this amount: one
             # made after the read-back stops this one (no double invoice).
-            "seen": sorted({str(r.get("Id")) for r in invoices
-                            if _same_amount(r, Decimal(value))})}
+            "seen": sorted({str(r.get("Id")) for r in same}),
+            # Said in the read-back: one for this amount is already dated today.
+            "today_numbers": sorted({_one_line(reads._plain(r.get("DocNumber") or ""), 30)
+                                     for r in same
+                                     if str(r.get("TxnDate") or "")[:10] == today.isoformat()
+                                     } - {""})[:5]}
 
 
 def _paid_day(words: Any, today: date) -> str:
@@ -996,18 +1003,17 @@ def _paid_day(words: Any, today: date) -> str:
     return day.isoformat()
 
 
-def _unpaid_for(root: Path, wanted: str, env: Mapping[str, str] | None,
+def _unpaid_for(root: Path, customer_id: str, env: Mapping[str, str] | None,
                 http: Any) -> list[Mapping[str, Any]]:
-    """Unpaid invoices whose customer name holds the owner's words."""
+    """This one customer's unpaid invoices (found by id, not by a name match)."""
     data = _read(root, "quickbooks", "QUICKBOOKS_QUERY_INVOICES", reads.QUICKBOOKS_VERSION,
-                 {"query": f"SELECT * FROM Invoice WHERE Balance > '0' MAXRESULTS {reads.MAX_ROWS}"},
-                 env, http)
-    rows = [r for r in _invoice_rows(data) if wanted in _norm(
-        (r.get("CustomerRef") or {}).get("name") if isinstance(r.get("CustomerRef"), Mapping) else "")]
-    return [r for r in rows if Decimal(_invoice_fields(r)["balance"]) > 0]
+                 {"query": f"SELECT * FROM Invoice WHERE CustomerRef = '{customer_id}' AND "
+                           f"Balance > '0' MAXRESULTS {reads.MAX_ROWS}"}, env, http)
+    return [r for r in _invoice_rows(data) if _ref_value(r, "CustomerRef") == customer_id
+            and Decimal(_invoice_fields(r)["balance"]) > 0]
 
 
-def _paid_in_full(root: Path, number: str, wanted: str, env: Mapping[str, str] | None,
+def _paid_in_full(root: Path, number: str, customer_id: str, env: Mapping[str, str] | None,
                   http: Any) -> bool:
     doc = _DOC_NUMBER.sub("", str(number or ""))[:21]
     if not doc:
@@ -1015,9 +1021,9 @@ def _paid_in_full(root: Path, number: str, wanted: str, env: Mapping[str, str] |
     data = _read(root, "quickbooks", "QUICKBOOKS_QUERY_INVOICES", reads.QUICKBOOKS_VERSION,
                  {"query": f"SELECT * FROM Invoice WHERE DocNumber = '{doc}' MAXRESULTS 10"},
                  env, http)
-    return any(_norm(r.get("DocNumber")) == _norm(doc) and wanted in _norm(
-        (r.get("CustomerRef") or {}).get("name") if isinstance(r.get("CustomerRef"), Mapping)
-        else "") and Decimal(_invoice_fields(r)["balance"]) <= 0 for r in _invoice_rows(data))
+    return any(_norm(r.get("DocNumber")) == _norm(doc)
+               and _ref_value(r, "CustomerRef") == customer_id
+               and Decimal(_invoice_fields(r)["balance"]) <= 0 for r in _invoice_rows(data))
 
 
 def _which_invoice(customer: str, rows: list[Mapping[str, Any]]) -> str:
@@ -1042,30 +1048,31 @@ def plan_payment(root: Path, customer: Any, amount: Any, number: Any = "", paid_
     """A payment the customer already made, recorded on one unpaid invoice.
     Never a charge: ``process_payment`` is always false (see ``AppWriter.call``)."""
     record = _record(root, "quickbooks")
-    wanted = _norm(reads.clean_name(str(customer or "")))
-    if len(wanted) < 2:
+    if len(_norm(reads.clean_name(str(customer or "")))) < 2:
         raise WriteRefused("which customer paid? Tell me their name.")
     value = _amount(amount)
     if not value or Decimal(value) <= 0:
         raise WriteRefused("how much did they pay?")
     day = _paid_day(paid_on, today)
     how = _one_line(reads._plain(method), MAX_METHOD).lower()
-    rows = _unpaid_for(root, wanted, env, http)
+    found = _find_customer(root, customer, env, http, nothing="Nothing was recorded.")
+    customer_id = str(found["Id"])
+    rows = _unpaid_for(root, customer_id, env, http)
     want_number = _norm(number)
     if want_number:
         rows = [r for r in rows if _norm(r.get("DocNumber")) == want_number]
     if not rows:
-        if want_number and _paid_in_full(root, str(number), wanted, env, http):
+        if want_number and _paid_in_full(root, str(number), customer_id, env, http):
             raise WriteRefused(f"Invoice {_one_line(number, 30)} is already paid in full. "
                                "Nothing was recorded.")
         raise WriteRefused("QuickBooks shows no unpaid invoice for that customer"
                            + (" with that number" if want_number else "")
                            + ". Nothing was recorded.")
     fields = _invoice_fields(rows[0])
+    fields["customer"] = _one_line(reads._plain(found.get("DisplayName")), MAX_NAME)
     if len(rows) > 1:
         raise WriteRefused(_which_invoice(fields["customer"], rows))
-    customer_id = _ref_value(rows[0], "CustomerRef")
-    if not _ID.match(fields["invoice_id"]) or not _ID.match(customer_id):
+    if not _ID.match(fields["invoice_id"]):
         raise WriteRefused("QuickBooks answered in a way I can't read.")
     balance = Decimal(fields["balance"])
     if Decimal(value) > balance:
@@ -1182,10 +1189,15 @@ def readback(action_type: str, payload: Mapping[str, Any]) -> str:
     """The hard read-back, said before any yes."""
     if action_type == NEW_INVOICE:
         bits = [f"Invoice for {payload['customer']}: {_new_invoice_line(payload)}."]
+        if payload["today_numbers"]:
+            bits.insert(0, f"{payload['customer']} already has a "
+                           f"{_money_of(payload['amount'], payload['currency'])} invoice dated "
+                           f"today: {', '.join(payload['today_numbers'])}. This makes another.")
         if payload["memo"]:
-            bits.append(f"Your note on it: '{payload['memo']}'.")
+            stop = "" if payload["memo"][-1:] in ".!?" else "."
+            bits.append(f"Your note on it: '{payload['memo']}'{stop}")
         bits.append(f"Billing email: {payload['bill_email']}." if payload["bill_email"]
-                    else "It has no billing email in QuickBooks.")
+                    else f"{payload['customer']} has no billing email in QuickBooks.")
         bits.append("I'll create it in QuickBooks and send nothing. Create it?")
         return " ".join(bits)
     if action_type == PAYMENT:
@@ -1296,21 +1308,22 @@ def card_fields(action_type: str, payload: Mapping[str, Any]) -> dict[str, Any]:
     elif action_type == NEW_INVOICE:
         amount = _money_of(payload["amount"], payload["currency"]) + " plus any tax"
         rows = [r for r in (
-            ["New QuickBooks invoice", payload["customer"]], ["Item", payload["item"]],
-            ["Amount", amount], ["For", payload["description"]],
+            ["New invoice for", payload["customer"]], ["Item", payload["item"]],
+            ["Amount", amount], ["Description", payload["description"]],
             ["Due", _long_day(date.fromisoformat(payload["due"]))],
-            ["Note on it", payload["memo"]],
+            ["Note on the invoice", payload["memo"]],
             ["Billing email", payload["bill_email"] or "none in QuickBooks"],
-            ["Sent", "No. Nothing goes to the customer"]) if r[1]]
+            ["Sent to customer", "No"]) if r[1]]
     elif action_type == PAYMENT:
-        rows = [["Payment on invoice", payload["number"] or "no number"],
+        paid = _long_day(date.fromisoformat(payload["paid_on"]))
+        rows = [["Payment on invoice", payload["number"] or "has no number"],
                 ["From", payload["customer"]],
                 ["Amount", _money_of(payload["amount"], payload["currency"])],
-                ["Paid", _paid_how(payload)[len("paid "):]],
-                ["Left owed", _money_of(_left_after(payload), payload["currency"])],
+                ["Paid", f"{paid}, by {payload['method']}" if payload["method"] else paid],
+                ["Still owed", _money_of(_left_after(payload), payload["currency"])],
                 ["Card charged", "No"]]
     else:
-        rows = [["QuickBooks invoice", payload["number"] or "no number"],
+        rows = [["QuickBooks invoice", payload["number"] or "has no number"],
                 ["Customer", payload["customer"]], ["Amount", _invoice_line(payload)],
                 ["Emailed to", payload["send_to"]]]
     card = {"kind": "app", "app_action": action_type, "rows": rows,
@@ -1420,11 +1433,14 @@ def done_line(action_type: str, payload: Mapping[str, Any],
             total = Decimal(str(made.get("total")))
         except InvalidOperation:
             total = None
-        if total is not None and total != Decimal(payload["amount"]):
+        if total is not None and total > Decimal(payload["amount"]):
             line += f", {_money_of(total, payload['currency'])} with tax"
+        elif total is not None and total < Decimal(payload["amount"]):
+            line += f", {_money_of(total, payload['currency'])} in all"
         if payload["bill_email"]:
             return line + f". Want me to email it to {payload['customer']}? That needs your PIN."
-        return line + ". It has no billing email yet: add one in QuickBooks before it's emailed."
+        return (line + f". {payload['customer']} has no billing email in QuickBooks. Add one "
+                "there before I can email it.")
     if action_type == PAYMENT:
         left = _left_after(payload)
         name = _invoice_name(payload["number"]).lower()
@@ -1556,6 +1572,8 @@ def _qb_record_problem(action_type: str, payload: Mapping[str, Any]) -> str | No
         amount = Decimal(str(payload["amount"]))
     except InvalidOperation:
         return "it names no amount"
+    if not amount.is_finite():
+        return "it names no amount"
     if not (Decimal(0) < amount <= Decimal("1000000000")) or amount != amount.quantize(
             Decimal("0.01")):
         return "it names no amount"
@@ -1573,9 +1591,12 @@ def _qb_record_problem(action_type: str, payload: Mapping[str, Any]) -> str | No
             return "its text is too long for QuickBooks"
         if payload["bill_email"] and not _EMAIL.match(str(payload["bill_email"])):
             return "it has no exact address"
-        seen = payload["seen"]
+        seen, today = payload["seen"], payload["today_numbers"]
         if not isinstance(seen, list) or len(seen) > reads.MAX_ROWS or not all(
                 isinstance(s, str) and _ID.match(s) for s in seen):
+            return "it can't be checked for a second invoice"
+        if not isinstance(today, list) or len(today) > 5 or not all(
+                isinstance(s, str) and 0 < len(s) <= 30 for s in today):
             return "it can't be checked for a second invoice"
         return None
     if not _ID.match(str(payload["invoice_id"])):
@@ -1723,9 +1744,9 @@ class AppWriter:
                                   str(payload["account"]))
         amount, seen = Decimal(str(payload["amount"])), set(payload["seen"])
         if any(str(r.get("Id")) not in seen and _same_amount(r, amount) for r in rows):
-            return (f"{payload['customer']} has a new "
-                    f"{_money_of(amount, payload['currency'])} invoice in QuickBooks since I read "
-                    "this back. Check QuickBooks before asking again.")
+            return (f"A new {_money_of(amount, payload['currency'])} invoice for "
+                    f"{payload['customer']} appeared in QuickBooks after I read this back. "
+                    "Check QuickBooks before asking again.")
         return None
 
     def _payment_moved(self, payload: Mapping[str, Any]) -> str | None:
