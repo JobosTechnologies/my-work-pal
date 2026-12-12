@@ -755,7 +755,7 @@ never chased.
 | The quiet-deal follow-up says "draft" only for Outlook; for Gmail, an email that goes out after the yes | WP79b-3a (done) | the week of 2026-12-14 |
 | Same-name deals told apart by amount, stage and close date in "which one?" | WP79b-3a (done) | the week of 2026-12-14 |
 | The owner's names for HubSpot's stages, on read-backs and in the quiet-deals answer | WP79b-3a (done) | the week of 2026-12-14 |
-| Picking another invoice or billing address from the invoice card (today: reject, then ask again) | WP79d-1b-2 | the week of 2026-12-21 |
+| Picking another invoice or billing address from the invoice card (today: reject, then ask again) | WP79d-1b-2 (built) | the week of 2026-12-21 |
 
 **Deploy (RoseDen):**
 
@@ -1285,7 +1285,7 @@ reaches the customer, is WP79d-1b-2.
 
 | Gap | Package | Date |
 |---|---|---|
-| Picking another invoice or billing address on the invoice email card, with pick lists in the edit form | WP79d-1b-2 | the week of 2026-12-21 |
+| Picking another invoice or billing address on the invoice email card, with pick lists in the edit form | WP79d-1b-2 (built) | the week of 2026-12-21 |
 | More than one line on an invoice | WP79d-1c | the week of 2026-12-28 |
 | One payment across several invoices | WP79d-1c | the week of 2026-12-28 |
 | One customer with more than 1,000 unpaid invoices: a payment is looked up among 1,000 of them only (nothing is recorded) | WP79d-1c | the week of 2026-12-28 |
@@ -1321,6 +1321,71 @@ reaches the customer, is WP79d-1b-2.
    invoice 101 or later. It is found and recorded.
 
 Until this runs, report WP79d-1b-1 as not proven.
+
+### WP79d-1b-2: another invoice or another address on the invoice email card
+
+The second half of WP79d-1b. It changes the one QuickBooks item that
+reaches the customer, so it ships on its own, after WP79d-1b-1.
+
+**Do:**
+
+- **Edit the waiting invoice email** (`quickbooks.send_invoice`) in the app,
+  on the WP79b-3b path. The new item is read back on its own and still
+  needs the PIN.
+  - **Invoice:** a pick list of this customer's unpaid invoices only, "1042
+    · $1,200 · due Dec 1", with the help line "Only Oak & Ivy's unpaid
+    invoices." The customer is the old invoice's, read fresh, never one the
+    form names. Another customer's invoice, or a paid one, is refused, and
+    the original stays.
+  - **Send to:** the addresses on the customer's record (the invoice's
+    billing email, then the customer's own email), or "Another address…".
+    A typed address gets the note "Not on Oak & Ivy's record. Check the
+    spelling. The invoice goes here after your PIN." It is checked as an
+    email ("That doesn't look like an email address.").
+- **The pick lists are read fresh when Edit opens.** A new read-only request
+  on the existing queue route, `POST /api/queue/<id>/options`, goes through
+  to the worker's `/internal/queue/<id>/options`. Nothing is stored.
+- **Whether an address is on the record is worked out on the server** from
+  a fresh read, never taken from the form.
+  - An address on the record keeps the WP79d-1a item shape, so items queued
+    before the deploy still run.
+  - Only a typed address adds `on_record: false`. Its read-back says "…to
+    accounts@…, an address that isn't on Oak & Ivy's record", and the card
+    says "Not on Oak & Ivy's record. Check the spelling."
+- **A typed address comes only from the owner's own typing in the app.** The
+  call and Slack tools have no address argument.
+- **Checked again before the claim:**
+  - an address on the record must still be on it (the billing email, or
+    the customer's own email, read fresh);
+  - a typed one is the owner's choice, approved with the PIN, and isn't
+    compared.
+
+**Deploy (RoseDen):** there are no new variables. Merge after WP79d-1b-1.
+1. RoseDen confirms which services run the worker and the web.
+2. Deploy the worker first, then the web straight after. MetaMuse makes
+   no new invoice-email items in between.
+3. It is live wherever `quickbooks` is in `MWP_COMPOSIO_WRITES`, the
+   switch the invoice email already uses.
+
+**Rollback:**
+1. Remove `quickbooks` from `MWP_COMPOSIO_WRITES`. The invoice email stops
+   entirely, and anything waiting is refused before the claim.
+2. Before redeploying the previous code, reject any waiting invoice email
+   to a typed address. Older code refuses that shape before the claim
+   ("can't run"), so nothing would go out, but the card would linger.
+
+**Proof:** use a QuickBooks sandbox or a test customer that has two unpaid
+invoices and two addresses.
+1. Open Edit on a waiting invoice email. The list shows only that
+   customer's unpaid invoices and their addresses.
+2. Pick the other invoice and approve with the PIN. QuickBooks shows that
+   invoice, not the original, as emailed.
+3. Type a test address. The note shows; the read-back says it isn't on
+   their record; approve with the PIN. The test inbox receives it.
+4. An invoice email queued before the deploy is approved and sent after
+   it.
+
+Until this runs, report WP79d-1b-2 as not proven.
 
 ### WP79e: owner-set routines (week of 2026-12-21)
 

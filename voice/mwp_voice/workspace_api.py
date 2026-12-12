@@ -230,7 +230,7 @@ logger = logging.getLogger("mwp_voice.workspace_api")
 _MAX_BODY_BYTES = 64 * 1024
 _APPROVER = "owner via app"
 _REJECT_REASON = "rejected by owner in the app"
-_ACTION_ROUTE = re.compile(r"^/internal/queue/([^/]+)/(approve|reject|revise)$")
+_ACTION_ROUTE = re.compile(r"^/internal/queue/([^/]+)/(approve|reject|revise|options)$")
 
 # The stored-PIN shape (WP45): the only value POST /internal/pin
 # accepts. pin_gate.hash_pin produces it and pin_gate.verify_pin_hash
@@ -1369,6 +1369,24 @@ class WorkspaceApiService:
             return 409, {"error": "not_requeued", "id": action_id}
         return 200, {"id": action_id, "state": "cancelled", "new_id": out["id"]}
 
+    def edit_options(self, action_id: str) -> tuple[int, dict[str, Any]]:
+        """WP79d-1b-2: the pick lists for a waiting item's Edit form, read
+        fresh from the app (this customer's unpaid invoices, the addresses on
+        their record). Read only; nothing is changed or stored."""
+        from . import app_writes
+
+        try:
+            out = self._bridge.app_edit_options(action_id)
+        except app_writes.WriteRefused as exc:
+            return 409, {"error": "no_options", "id": action_id,
+                         "message": f"Couldn't read the choices: "
+                                    f"{str(exc).strip().rstrip('.')}."}
+        if out["status"] == "not_found":
+            return 404, {"error": "not_found", "id": action_id}
+        if out["status"] == "not_waiting":
+            return 409, {"error": "not_waiting", "id": action_id, "state": out.get("state")}
+        return 200, {"id": action_id, "options": out["options"]}
+
     def reject(self, action_id: str) -> tuple[int, dict[str, Any]]:
         with self._mutation_lock:
             state = self._bridge.action_state(action_id)
@@ -1669,6 +1687,8 @@ def make_handler(service: WorkspaceApiService, token: str) -> type[BaseHTTPReque
                         status, payload = service.revise(
                             unquote(match.group(1)), body
                         )
+                    elif match.group(2) == "options":
+                        status, payload = service.edit_options(unquote(match.group(1)))
                     else:
                         status, payload = service.reject(
                             unquote(match.group(1))

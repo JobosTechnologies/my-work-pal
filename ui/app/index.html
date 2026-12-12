@@ -8297,6 +8297,8 @@ Sample Co</div>
       // WP79d-1b: QuickBooks records.
       'quickbooks.create_invoice': [{ key: 'amount', label: 'Amount before tax ($)', type: 'text' }, { key: 'due', label: 'Due date', type: 'date' }, { key: 'description', label: 'What it\u2019s for' }, { key: 'item', label: 'Product or service' }, { key: 'note', label: 'Note the customer sees', long: true }],
       'quickbooks.record_payment': [{ key: 'amount', label: 'Amount paid ($)', type: 'text' }, { key: 'paid_on', label: 'Date paid', type: 'date' }, { key: 'method', label: 'How they paid' }],
+      // WP79d-1b-2: the invoice email: pick lists, filled when Edit opens.
+      'quickbooks.send_invoice': [{ key: 'invoice', label: 'Invoice', type: 'select' }, { key: 'send_to', label: 'Send to', type: 'address' }],
       'quickbooks.customer_create': [{ key: 'name', label: 'Customer name' }, { key: 'email', label: 'Email', type: 'email' }, { key: 'company', label: 'Company' }, { key: 'phone', label: 'Phone', type: 'tel' }]
     };
 
@@ -8496,10 +8498,63 @@ Sample Co</div>
         // WP79d-1b: an invoice stays on its customer, a payment on its invoice.
         if (item.edit_note) editBox.appendChild(make('p', 'mwp-meta', String(item.edit_note)));
         var editInputs = {};
+        // WP79d-1b-2: pick lists, and an address that can also be typed.
+        var editHelp = {}, editOther = null, editOtherNote = null;
+        var OTHER = '__other__';
         EDIT_FORM[item.app_action].forEach(function(f){
           var id = 'edit-' + item.id + '-' + f.key;
           var label = make('label', 'mwp-edit__label', f.label);
           label.htmlFor = id;
+          if (f.type === 'select' || f.type === 'address'){
+            var sel = make('select', 'mwp-edit__input');
+            sel.id = id;
+            var now = String(item.edit[f.key] == null ? '' : item.edit[f.key]);
+            var first = make('option', null, ((item.edit_labels || {})[f.key]) || now);
+            first.value = now;
+            sel.appendChild(first);
+            if (f.type === 'address'){
+              var other = make('option', null, 'Another address\u2026');
+              other.value = OTHER;
+              sel.appendChild(other);
+            }
+            editInputs[f.key] = sel;
+            editBox.appendChild(label);
+            editBox.appendChild(sel);
+            var help = make('p', 'mwp-meta', '');
+            help.id = id + '-help';
+            help.hidden = true;
+            sel.setAttribute('aria-describedby', help.id);
+            editHelp[f.key] = help;
+            editBox.appendChild(help);
+            if (f.type === 'address'){
+              var otherLabel = make('label', 'mwp-edit__label', 'Address to send it to');
+              otherLabel.htmlFor = id + '-other';
+              otherLabel.hidden = true;
+              editOther = make('input', 'mwp-edit__input');
+              editOther.id = id + '-other';
+              editOther.type = 'email';
+              editOther.setAttribute('autocapitalize', 'off');
+              editOther.setAttribute('autocomplete', 'off');
+              editOther.spellcheck = false;
+              editOther.hidden = true;
+              var custRow = (item.rows || []).filter(function(r){ return r[0] === 'Customer'; })[0];
+              editOtherNote = make('p', 'mwp-meta', 'Not on ' + (custRow ? custRow[1] : 'the customer') + '’s record. Check the spelling. The invoice goes here after your PIN.');
+              editOtherNote.id = id + '-other-note';
+              editOtherNote.hidden = true;
+              editOther.setAttribute('aria-describedby', editOtherNote.id);
+              editBox.appendChild(otherLabel);
+              editBox.appendChild(editOther);
+              editBox.appendChild(editOtherNote);
+              sel.addEventListener('change', function(){
+                var typed = sel.value === OTHER;
+                otherLabel.hidden = !typed;
+                editOther.hidden = !typed;
+                editOtherNote.hidden = !typed;
+                if (typed) editOther.focus();
+              });
+            }
+            return;
+          }
           var input = make(f.long ? 'textarea' : 'input', 'mwp-edit__input');
           input.id = id;
           if (!f.long) input.type = f.type || 'text';
@@ -8817,11 +8872,60 @@ Sample Co</div>
       });
       if (canEdit){
         note.id = 'note-' + item.id;
-        var firstInput = editBox.querySelector('input,textarea');
+        var firstInput = editBox.querySelector('input,textarea,select');
+        // WP79d-1b-2: the pick lists are read fresh from the app when Edit opens.
+        var loadOptions = function(){
+          var needs = EDIT_FORM[item.app_action].some(function(f){ return f.type === 'select' || f.type === 'address'; });
+          if (!needs) return;
+          post('/api/queue/' + encodeURIComponent(item.id) + '/options', {}).then(function(res){
+            if (res.status !== 200 || !res.data.options){
+              setNote((res.data && res.data.message) || 'Couldn\u2019t read the choices from QuickBooks just now. Try Edit again in a minute.');
+              return;
+            }
+            var o = res.data.options;
+            var inv = editInputs.invoice;
+            if (inv && o.invoice && o.invoice.length){
+              var keep = inv.value;
+              inv.textContent = '';
+              o.invoice.forEach(function(c){
+                var op = make('option', null, c.label);
+                op.value = c.value;
+                if (c.value === keep) op.selected = true;
+                inv.appendChild(op);
+              });
+            }
+            if (editHelp.invoice && o.customer){
+              editHelp.invoice.textContent = 'Only ' + o.customer + '\u2019s unpaid invoices.';
+              editHelp.invoice.hidden = false;
+            }
+            var to = editInputs.send_to;
+            if (to && o.send_to){
+              var current = String(item.edit.send_to || '');
+              to.textContent = '';
+              var known = false;
+              o.send_to.forEach(function(a){
+                var op = make('option', null, a);
+                op.value = a;
+                if (a.toLowerCase() === current.toLowerCase()){ op.selected = true; known = true; }
+                to.appendChild(op);
+              });
+              var other = make('option', null, 'Another address\u2026');
+              other.value = OTHER;
+              to.appendChild(other);
+              if (!known && current){ other.selected = true; editOther.value = current; }
+              to.dispatchEvent(new Event('change'));
+            }
+            if (editOtherNote && o.customer){
+              editOtherNote.textContent = 'Not on ' + o.customer + '\u2019s record. Check the spelling. The invoice goes here after your PIN.';
+            }
+          }).catch(function(){
+            setNote('Couldn\u2019t read the choices from QuickBooks just now. Try Edit again in a minute.');
+          });
+        };
         var editOpen = function(open){
           editBox.hidden = !open;
           actions.style.display = open ? 'none' : '';
-          if (open){ pinBox.hidden = true; setNote(''); firstInput.focus(); }
+          if (open){ pinBox.hidden = true; setNote(''); firstInput.focus(); loadOptions(); }
           else { editBtn.focus(); }
         };
         editBtn.addEventListener('click', function(){ editOpen(true); });
@@ -8833,6 +8937,16 @@ Sample Co</div>
           ev.preventDefault();
           var fields = {};
           Object.keys(editInputs).forEach(function(k){ fields[k] = editInputs[k].value; });
+          if (fields.send_to === OTHER){
+            var typed = String(editOther.value || '').replace(/^\s+|\s+$/g, '');
+            if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(typed)){
+              setNote('That doesn\u2019t look like an email address.');
+              editOther.setAttribute('aria-describedby', note.id);
+              editOther.focus();
+              return;
+            }
+            fields.send_to = typed;
+          }
           editSave.disabled = true;
           editCancel.disabled = true;
           editSave.setAttribute('aria-busy', 'true');

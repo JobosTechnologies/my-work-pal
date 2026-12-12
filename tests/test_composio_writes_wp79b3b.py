@@ -150,13 +150,14 @@ def test_odd_or_empty_edits_change_nothing(api, fields, words):
     assert bridge.action_state(old) == "requested"
 
 
-def test_the_invoice_email_is_not_editable(api):
+def test_the_invoice_email_is_editable_since_wp79d_1b_2(api):
     bridge, state, _, service, _ = api
     state.propose_invoice_send("Acme")
     old = state.pending_readback_id
     status, out = service.revise(old, {"fields": {}})
-    assert status == 409 and "can't be changed here. Reject it and ask again" in out["message"]
-    assert "edit" not in _item(bridge, old).card
+    assert status == 409 and "nothing was changed" in out["message"]
+    assert _item(bridge, old).card["edit"] == {"invoice": "55",
+                                               "send_to": "billing@example.com"}
 
 
 def test_an_edit_with_the_apps_changes_switched_off_changes_nothing(api, monkeypatch):

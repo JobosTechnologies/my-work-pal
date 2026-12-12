@@ -1747,6 +1747,18 @@ Phase C):
 - Unpaid-invoice reads take up to 1,000 (QuickBooks' most in one read).
 - Same switch: `quickbooks_records`.
 
+**WP79d-1b-2: another invoice or address on the invoice email card.**
+
+- The waiting invoice email has an Edit form: a pick list of the same
+  customer's unpaid invoices, and Send to (addresses on their record, or
+  one the owner types). The lists are read fresh when Edit opens
+  (`POST /internal/queue/<id>/options`, read only).
+- Whether the address is on the record is decided on the server. A typed
+  one adds `on_record: false`, says so in the read-back and on the card,
+  and needs the PIN like every invoice email. The call and Slack can't
+  type an address.
+- Switch: the invoice email's own, `quickbooks`.
+
 ## Run the proof
 
 From the repo root, with the foundation venv:

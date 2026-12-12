@@ -113,6 +113,9 @@ def fake(monkeypatch):
                 for i, (sid, label) in enumerate(cw.STAGES.items())]}]}),
         "QUICKBOOKS_QUERY_INVOICES": _ok(INVOICES),
         "QUICKBOOKS_READ_INVOICE": _ok(_one_invoice()),
+        # WP79d-1b-2: the customer's own email is read when the address isn't
+        # the invoice's billing email; none here.
+        "QUICKBOOKS_QUERY_CUSTOMERS": _ok({"QueryResponse": {}}),
         "OUTLOOK_CREATE_DRAFT": _ok({"id": "AAMkDraft1"}),
         "HUBSPOT_UPDATE_DEAL": _ok({"id": "101", "properties": {}}),
         "QUICKBOOKS_SEND_INVOICE": _ok({"Invoice": {"Id": "55", "EmailStatus": "EmailSent"}}),
