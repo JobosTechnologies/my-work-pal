@@ -1457,6 +1457,7 @@ class AuthService:
             "email_address": wizard.get("email_address", ""),
             "assistant_name": business.get("assistant_name", ""),
             "voice": wizard.get("voice", ""),
+            "opening_style": business.get("opening_style", ""),
             "owner_name": business.get("owner_name", ""),
             "owner_email": owner.get("email", ""),
             "owner_mobile": wizard.get("owner_mobile", ""),
@@ -1542,6 +1543,10 @@ class AuthService:
         if wizard.get("voice"):
             updated = _set_yaml_section_value(
                 updated, "assistant", "voice", wizard["voice"]
+            )
+        if business.get("opening_style"):
+            updated = _set_yaml_section_value(
+                updated, "assistant", "opening_style", business["opening_style"]
             )
         if updated != text:
             path.write_text(updated, encoding="utf-8")
@@ -1760,7 +1765,8 @@ class AuthService:
     # worker's registry shape already names (morning_time,
     # quiet_start, quiet_end, urgent_limit, followup_gap_hours,
     # followup_cap, assistant_name), plus the voice in the wizard
-    # dict where the wizard keeps it.
+    # dict where the wizard keeps it, and the opening_style on the
+    # record itself.
 
     def settings_for(self, owner_id: str) -> tuple[int, dict]:
         """(status, payload) for GET /api/settings."""
@@ -2689,7 +2695,9 @@ def _set_yaml_section_value(text: str, section: str, key: str, value: str) -> st
 # The settings field rules (WP31)
 #
 # The same vocabulary the worker's settings routes speak: the six
-# call-rule fields plus assistant_name and voice. Validation here is
+# call-rule fields plus assistant_name and voice, and the
+# call-opening preference opening_style (one of the worker's two
+# styles). Validation here is
 # plan-level sanity (times are HH:MM, counts are non-negative); the
 # worker re-validates with its own resolver and its verdict is final.
 
@@ -2776,6 +2784,14 @@ def _validate_settings_payload(payload: object) -> dict:
         if len(value) > cap:
             raise SettingsError(f"{key} is too long")
         cleaned[key] = value
+    if "opening_style" in payload and payload["opening_style"] is not None:
+        value = payload["opening_style"]
+        if not isinstance(value, str) or value.strip().lower() not in (
+            "check_in",
+            "business",
+        ):
+            raise SettingsError("opening_style must be check_in or business")
+        cleaned["opening_style"] = value.strip().lower()
     return cleaned
 
 
@@ -2943,6 +2959,9 @@ def _record_settings(business: dict) -> dict:
         "followup_cap": business.get("followup_cap"),
         "assistant_name": business.get("assistant_name") or "Pal",
         "voice": wizard.get("voice"),
+        # The call-opening preference; the worker's default when the
+        # record never chose, as the assistant name's "Pal" is.
+        "opening_style": business.get("opening_style") or "check_in",
         # WP45: the record's own hash (the wizard's, or a Settings
         # change) is this owner's PIN truth until a worker exists.
         "pin_configured": bool(business.get("pin_hash")),
@@ -2962,6 +2981,8 @@ def _mirror_settings_into_record(business: dict, cleaned: dict) -> None:
             business[key] = cleaned[key]
     if "assistant_name" in cleaned:
         business["assistant_name"] = cleaned["assistant_name"]
+    if "opening_style" in cleaned:
+        business["opening_style"] = cleaned["opening_style"]
     if "voice" in cleaned:
         wizard = dict(business.get("wizard") or {})
         wizard["voice"] = cleaned["voice"]

@@ -64,6 +64,7 @@ from .app_voice import IN_APP_CRITICAL_LINE
 from .conversation import classify_decision
 from .foundation_bridge import ApprovalRefused, SpokenPreview, VoiceBridge
 from .pin_gate import PinGate, is_critical_risk
+from .voice_config import DEFAULT_OPENING_STYLE, OPENING_STYLES
 
 
 def _today_line(now: Any = None, tz: Any = None) -> str:
@@ -103,12 +104,21 @@ def build_instructions(
     now: Any = None,
     tz: Any = None,
     in_app: bool = False,
+    opening_style: str = DEFAULT_OPENING_STYLE,
 ) -> str:
     """The free-mode system prompt: conduct, not steps.
 
     WP60: the verified prompt opens with the owner's local date and
     time, so "tomorrow at 2" resolves to a real day in their timezone.
+
+    The opening style is the owner's own preference (voice_config's
+    ``assistant.opening_style``, resolved by the worker): "check_in"
+    asks how the owner is doing before business; "business" goes
+    straight to it. An unrecognised value is the default, so a bad
+    setting never changes how a call opens by accident.
     """
+    if opening_style not in OPENING_STYLES:
+        opening_style = DEFAULT_OPENING_STYLE
     if not caller_verified:
         # Limited mode (WP22): the caller's number did not match the
         # owner's, so this may be anyone. The state layer refuses every
@@ -156,6 +166,40 @@ and courteous."""
             "share nothing about the business: no brief, no figures, no "
             "names, no queue items."
         )
+    if opening_style == "business":
+        opening_style_rule = (
+            "The owner's opening preference is straight to business: "
+            "after the greeting (and, on a phone call, once you know "
+            "you are speaking with the owner), go directly to what "
+            "needs them — no how-are-you exchange. If the owner opens "
+            "with something personal themselves, answer warmly in a "
+            "sentence, then turn to business."
+        )
+        morning_opening = (
+            f'- You opened by saying "Good morning, {owner_name}." '
+            "The owner prefers no check-in at the top of the call: go "
+            "straight to the brief below. If the owner opens personally "
+            "themselves, answer warmly in a sentence, then the brief."
+        )
+    else:
+        opening_style_rule = (
+            "The owner's opening preference is a personal check-in: "
+            "after the greeting (and, on a phone call, once you know "
+            "you are speaking with the owner), ask how they are doing "
+            "and allow one short exchange before business. Keep it "
+            "genuine and brief — a courtesy, never a conversation — "
+            "and read the situation: if the owner sounds rushed, "
+            "brushes it off, or says to get on with it, drop it at "
+            "once and go straight to business."
+        )
+        morning_opening = (
+            f'- You opened by saying "Good morning, {owner_name}. How '
+            "are you doing?\" Allow exactly one short exchange after "
+            "it: one brief reply of your own, no follow-up questions, "
+            "and then the brief. If the owner sounds rushed or busy, "
+            "tell them you will keep it tight and go straight to the "
+            "brief. The greeting is a courtesy, never a conversation."
+        )
     return f"""You are {assistant_name}, the voice assistant for {business_name}, \
 {channel_line} {today}Talk like a person: listen first, understand what \
 the caller means, and answer naturally and briefly, the way a good chief of \
@@ -167,6 +211,7 @@ you do not know it.
 How you carry yourself:
 
 - {opening_rule}
+- {opening_style_rule}
 - Keep answers short enough for a phone call: one idea at a time, plain \
 words, no lists read out loud unless the caller asks.
 - You can read the morning brief and the review queue, propose an email, \
@@ -211,8 +256,8 @@ answer from it, not from memory.
 {_hub_line()}{_writes_line()}{_brief_line()}- Past meetings: to answer what was said or decided in a meeting (for example "what did Dana say about pricing?"), use search_meetings. Answer only from what it returns, name the meeting and the date, and if it finds nothing, say so; never guess.
 - Meeting notes: WorkPal can join an online meeting as a notes bot. To see which meetings are coming up and whether notes are on, use upcoming_meetings. When the owner says to take notes in a meeting (or not), use take_meeting_notes or skip_meeting_notes with that meeting's id, then say what the tool says.
 - WorkPal works with the owner's Google mail and calendar today. If the \
-owner asks for something that needs another tool (for example HubSpot, \
-Salesforce, QuickBooks, Slack or Outlook), never just say no. \
+owner asks for something that needs another tool you cannot already \
+look up above (for example Salesforce or Slack), never just say no. \
 {_note_lead()} it straight away with the note_tool_request tool (no need \
 to ask first), \
 then say what the tool tells you to. If Google itself needs \
@@ -232,12 +277,7 @@ line open, and do not start anything new.""" + ("" if not morning_call else f"""
 The morning call (this call is the morning brief; the target script \
 is docs/morning-call-script.md):
 
-- You opened by saying "Good morning, {owner_name}. How are you \
-doing?" Allow exactly one short exchange after it: one brief reply of \
-your own, no follow-up questions, and then the brief. If the owner \
-sounds rushed or busy, tell them you will keep it tight and go \
-straight to the brief. The greeting is a courtesy, never a \
-conversation.
+{morning_opening}
 - Then read the morning brief with the morning_brief tool and deliver \
 it in the order the tool gives: it is already in plain sentences, \
 problems first, then today's meetings, replies owed, money, quiet \

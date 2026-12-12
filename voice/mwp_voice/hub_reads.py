@@ -389,6 +389,14 @@ _PROMPT_LINE = (
     "a source is the right app but can't answer this, say so and use "
     "note_tool_request with what they wanted. If no source fits, use "
     "note_tool_request.\n"
+    "- Money questions are lookups, not memory: when the owner asks who owes "
+    "them money, what is owed, what is overdue, about an invoice, or about a "
+    "customer's balance, you must look it up before you answer — call "
+    "hub_sources, then hub_lookup with the books source (for example "
+    "app:quickbooks.owed). Never say you have no access to the owner's "
+    "financial records, or that you cannot reach them, when a books source "
+    "is there to check: check it first, and answer only from what comes "
+    "back.\n"
 )
 
 
