@@ -1721,6 +1721,21 @@ Phase C):
   exactly that, after the owner's yes.
 - The prompt line appears only with the switch on and a read available.
 
+**WP79d-1a: a new QuickBooks invoice, and a payment on one.**
+
+- Tools: `propose_invoice` (customer, amount, due date, what it's for,
+  the owner's note) and `propose_payment` (customer, amount, invoice
+  number, day, how they paid). Both only queue; the read-back and the
+  yes are the same as every app write.
+- A new invoice sends nothing (medium risk). The customer and item are
+  found in code; stock items are never billed. One for the same customer
+  and amount made after the read-back stops it before the claim.
+- A payment is money already paid (high risk, the PIN):
+  `process_payment` is always false, it is never more than the balance,
+  and the balance is checked again before the claim.
+- Switch: add `quickbooks_records` to `MWP_COMPOSIO_WRITES` (with
+  `quickbooks`).
+
 ## Run the proof
 
 From the repo root, with the foundation venv:

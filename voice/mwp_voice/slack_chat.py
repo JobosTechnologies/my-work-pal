@@ -102,6 +102,22 @@ SLACK_TOOLS: dict[str, dict[str, Any]] = {
         "approval, by the customer's name (and invoice number if more than one). Nothing is sent.",
         customer=dict(_STR), invoice_number=dict(_STR, optional=True),
     ),
+    "propose_invoice": _spec(
+        "Queue a new QuickBooks invoice for one customer, by name, for the owner's approval: "
+        "amount (a number), due_date (YYYY-MM-DD; ask if none), description, item (a QuickBooks "
+        "item name, only when asked which), note (the owner's words on it). Nothing is created "
+        "or sent.",
+        customer=dict(_STR), amount=dict(_STR), due_date=dict(_STR, optional=True),
+        description=dict(_STR, optional=True), item=dict(_STR, optional=True),
+        note=dict(_STR, optional=True),
+    ),
+    "propose_payment": _spec(
+        "Queue recording a payment a customer already made on one unpaid QuickBooks invoice, "
+        "for the owner's approval: amount, invoice_number (if more than one), paid_on "
+        "(YYYY-MM-DD, empty for today), method. Nothing is recorded; no card is charged.",
+        customer=dict(_STR), amount=dict(_STR), invoice_number=dict(_STR, optional=True),
+        paid_on=dict(_STR, optional=True), method=dict(_STR, optional=True),
+    ),
     "propose_deal_note": _spec(
         "Queue a note on one open HubSpot deal, by its name, for the owner's approval.",
         deal=dict(_STR), note=dict(_STR),
@@ -163,7 +179,8 @@ SLACK_TOOLS: dict[str, dict[str, Any]] = {
 
 _PROPOSALS = {"propose_email", "propose_calendar_invite", "propose_sheet_row", "propose_doc",
               "propose_outlook_draft", "propose_deal_update", "propose_invoice_send",
-              "propose_deal_note", "propose_deal_task", "propose_new_contact", "propose_new_deal"}
+              "propose_deal_note", "propose_deal_task", "propose_new_contact", "propose_new_deal",
+              "propose_invoice", "propose_payment"}
 _ACTION_ID = re.compile(r"Action id (\S+) is waiting")
 
 

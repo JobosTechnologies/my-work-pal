@@ -1289,6 +1289,34 @@ class VoiceBridge:
         payload = app_writes.plan_invoice_send(self._root, customer, number)
         return self._queue_app_write(app_writes.SEND_INVOICE, payload)
 
+    def _quickbooks_record(self, action_type: str, plan: Any, *args: Any, **kwargs: Any
+                           ) -> dict[str, Any]:
+        from datetime import datetime
+
+        from . import app_writes
+
+        if not app_writes.available(self._root, action_type):
+            raise app_writes.WriteRefused("I can't add records to QuickBooks here yet.")
+        today = datetime.now(self.owner_timezone()).date()
+        return self._queue_app_write(action_type, plan(self._root, *args, today=today, **kwargs))
+
+    def propose_invoice(self, customer: str, amount: str, due_date: str,
+                        description: str = "", item: str = "", note: str = "") -> dict[str, Any]:
+        """WP79d-1a: queue a new QuickBooks invoice (sends nothing)."""
+        from . import app_writes
+
+        return self._quickbooks_record(app_writes.NEW_INVOICE, app_writes.plan_invoice_create,
+                                       customer, amount, due_date, description=description,
+                                       item=item, memo=note)
+
+    def propose_payment(self, customer: str, amount: str, invoice_number: str = "",
+                        paid_on: str = "", method: str = "") -> dict[str, Any]:
+        """WP79d-1a: queue a payment on one unpaid QuickBooks invoice (no charge)."""
+        from . import app_writes
+
+        return self._quickbooks_record(app_writes.PAYMENT, app_writes.plan_payment, customer,
+                                       amount, invoice_number, paid_on, method)
+
     def propose_calendar_invite(
         self,
         title: str,
@@ -1418,9 +1446,10 @@ class VoiceBridge:
             result = run_approved(self._config, action, writer, writer.call,
                                   check_capability=False)
             if result.ok:
+                made = (result.result or {}).get("data") or {}
                 return ExecutionOutcome(
-                    True, "executed", app_writes.done_line(action_type, payload),
-                    ((result.result or {}).get("data") or {}).get("id") or None,
+                    True, "executed", app_writes.done_line(action_type, payload, made),
+                    made.get("id") or None,
                 )
             if result.stage in ("call", "provider"):
                 # The app may have been reached: never "nothing changed".

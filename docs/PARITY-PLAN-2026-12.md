@@ -583,7 +583,9 @@ with QuickBooks first, and the changes are folded in below.
 | Owner-added brief questions, on a call and in Slack | WP79c-2 (built) | the week of 2026-12-14 |
 | Real owners on QuickBooks (Intuit production keys on the auth config) | operator sitting | before WP79a's step 5 |
 | Outlook as the owner's main mailbox | WP73 on the Composio connection | the week of 2026-12-21 |
-| Square and Calendly | WP79d | the week of 2026-12-21 |
+| Calendly (bookings, cancel, one-time links) | WP79d-2 | the week of 2026-12-21 |
+| Square reads (payments, invoices, customers) | WP79d-3 | the week of 2026-12-21 |
+| Square writes (Composio has no Square invoice or payment tool; a Composio proxy call if confirmed) | WP79f | the week of 2026-12-28 |
 | HubSpot under our own name | HubSpot app review | when the review lands |
 
 **Deploy (RoseDen):**
@@ -743,8 +745,8 @@ never chased.
 | Deals on the owner's own pipeline stages | WP79b-2 (done) | the week of 2026-12-14 |
 | Sending from Outlook after the yes (as with Gmail) | WP73 | the week of 2026-12-21 |
 | A written note from the owner's mailbox offered beside the invoice email | WP79b-2 (done) | the week of 2026-12-14 |
-| The owner's own words inside QuickBooks' invoice email (QuickBooks' tool has no message field) | WP79d | the week of 2026-12-21 |
-| Create an invoice; record a payment in QuickBooks | WP79d | the week of 2026-12-21 |
+| An invoice sent from the owner's own mailbox, in their words, with the QuickBooks invoice (QuickBooks' own email has no message field) | WP79d-1b | the week of 2026-12-21 |
+| Create an invoice; record a payment in QuickBooks | WP79d-1a (built) | the week of 2026-12-21 |
 | A standing weekly chase of unpaid invoices | WP79e (owner-set routines) | the week of 2026-12-21 |
 | Owner questions on any schedule and more than three (today: three, in the morning brief; MyCo runs plain-language jobs on any schedule) | WP79e (owner-set routines) | the week of 2026-12-21 |
 | Editing a change on the card in the app before the yes (on a call, WorkPal cancels and proposes it again) | WP79b-3b (done) | the week of 2026-12-14 |
@@ -753,7 +755,7 @@ never chased.
 | The quiet-deal follow-up says "draft" only for Outlook; for Gmail, an email that goes out after the yes | WP79b-3a (done) | the week of 2026-12-14 |
 | Same-name deals told apart by amount, stage and close date in "which one?" | WP79b-3a (done) | the week of 2026-12-14 |
 | The owner's names for HubSpot's stages, on read-backs and in the quiet-deals answer | WP79b-3a (done) | the week of 2026-12-14 |
-| Picking another invoice or billing address from the invoice card (today: reject, then ask again) | WP79d | the week of 2026-12-21 |
+| Picking another invoice or billing address from the invoice card (today: reject, then ask again) | WP79d-1b | the week of 2026-12-21 |
 
 **Deploy (RoseDen):**
 
@@ -1103,6 +1105,132 @@ When it's live, with the flag on:
    '…'?" first, then confirm.
 3. In Slack, add one and see it in Settings, recorded as "slack" in
    `brief-questions.json`.
+
+### WP79d-1a: a new QuickBooks invoice, and a payment on one, after the yes
+
+**Do:**
+
+- **Create an invoice.** "Invoice Oak & Ivy $1,200 for the kitchen
+  consult, due December 31." Everything is found in code:
+  - the customer by name;
+  - the item: the one the owner named; the only billable item; or a question
+    ("Which QuickBooks item: Consulting, like last time? Or Design, or
+    Materials?"). Stock items are never offered.
+
+  Then WorkPal reads back: "Invoice for Oak & Ivy: Consulting, $1,200
+  plus any tax QuickBooks adds, for the kitchen consult, due December 31.
+  Your note on it: '…'. Billing email: …. I'll create it in QuickBooks
+  and send nothing. Create it?" The owner's note goes on the invoice
+  (`customer_memo`, up to 1,000 characters). Medium risk.
+- **Nothing is sent.** Once the invoice is made: "Invoice 1043 is in
+  QuickBooks, $1,296 with tax. Want me to email it to Oak & Ivy? That
+  needs your PIN." Emailing it is the existing `quickbooks.send_invoice`,
+  approved on its own.
+- **No double invoice.** When the invoice is planned, WorkPal notes this
+  customer's invoices for the same amount, before or after tax.
+  - One already dated today is said first in the read-back: "Oak & Ivy
+    already has a $1,200 invoice dated today: 1043. This makes another."
+  - If another one appears after the read-back (asked twice, both
+    approved), nothing is made: "A new $1,200 invoice for Oak & Ivy
+    appeared in QuickBooks after I read this back. Check QuickBooks before
+    asking again."
+- **Record a payment** the customer already made. "Oak & Ivy paid
+  invoice 1042, $700, by check." Read-back: "Recording $700 from Oak &
+  Ivy on invoice 1042, paid by check on December 12. That leaves $500
+  owed. No card is charged and nothing goes to Oak & Ivy. Record it?"
+  - **High risk: the PIN.** It changes what the customer owes in the books,
+    like the local `bookkeeper.invoice.mark_paid`.
+  - **Never a charge.** `process_payment` is always false, set in code.
+  - **Never more than the balance.** "Invoice 1042 only has $500 left, so I
+    can't record $700. Nothing was recorded. Record $500 instead?"
+  - **Which invoice?** Several unpaid invoices: "… has 2 unpaid invoices:
+    1042, $1,200, due December 1; and 1051, $300, due December 20. Which
+    one did they pay?" Already paid: "Invoice 1042 is already paid in full."
+  - **Checked again before the claim.** If the balance moved after the
+    read-back, nothing is recorded: "Invoice 1042 changed since I read it
+    back. It now has $500 left. Tell me the amount again."
+- **The gate is the same one every app write uses:**
+  1. the plan is made in code;
+  2. it is queued;
+  3. it is read back in full;
+  4. the owner says yes;
+  5. `AppWriter.check` runs before the claim;
+  6. `run_approved` runs it inside the guardrail's single-use grant.
+
+  A failure after QuickBooks was called is final, and the owner hears
+  "check QuickBooks before asking again". Each new tool is pinned at
+  QuickBooks toolkit version `20261207_00`:
+  - `QUICKBOOKS_CREATE_INVOICE`;
+  - `QUICKBOOKS_CREATE_PAYMENT`;
+  - `QUICKBOOKS_QUERY_ITEMS`.
+- **On a call, in Slack and in the app.** The tools are `propose_invoice`
+  and `propose_payment`. The app shows each on its own card, with no ids.
+  The payment card shows "Card charged: No". The Connected Apps dialog
+  lists both writes when they are on.
+- **Found by id, newest first.** A payment finds the customer first, then
+  only that customer's unpaid invoices. A customer's invoices are read
+  newest first (`ORDERBY MetaData.CreateTime DESC`), so the
+  double-invoice check sees the latest ones. If QuickBooks ever refuses
+  that query, the read fails and nothing is queued.
+
+**Flag:** add `quickbooks_records` to `MWP_COMPOSIO_WRITES`, alongside
+`quickbooks`. With it off:
+- the prompt is unchanged;
+- the tools exist but refuse ("I can't add records to QuickBooks here
+  yet.");
+- a queued item gets "Changes in QuickBooks are switched off right now.
+  Nothing was recorded."
+
+**Gaps:**
+
+| Gap | Package | Date |
+|---|---|---|
+| A customer who isn't in QuickBooks yet (today: "I can't find … in QuickBooks. Nothing was made.") | WP79d-1b | the week of 2026-12-21 |
+| Changing a waiting invoice or payment on the card (today: reject, then ask again) | WP79d-1b | the week of 2026-12-21 |
+| More than one line on an invoice | WP79d-1b | the week of 2026-12-21 |
+| One payment across several invoices | WP79d-1b | the week of 2026-12-21 |
+| One customer with more than 100 unpaid invoices: a payment is looked up among 100 of them only, so it can hear "no unpaid invoice" (nothing is recorded) | WP79d-1b | the week of 2026-12-21 |
+
+**Deploy (RoseDen):** there are no new variables.
+1. Deploy the worker, then the web service. Leave `quickbooks_records`
+   out of `MWP_COMPOSIO_WRITES`, so nothing changes. Confirm the variable
+   holds the same names on both services.
+2. Once QuickBooks is connected on the pilot, with write access (as
+   `quickbooks.send_invoice` already needs), add `quickbooks_records`
+   (with `quickbooks`) on both services.
+
+**Rollback:**
+1. Remove `quickbooks_records` from `MWP_COMPOSIO_WRITES`. Anything still
+   waiting is refused before the claim.
+2. If the code itself misbehaves, redeploy the previous worker and web.
+3. Use `doctor --fix` for an item stuck in `executing`. It becomes
+   `failed`, never `approved`.
+4. Anything that did run is undone by hand in QuickBooks: void or delete
+   the invoice, or delete the payment. Check QuickBooks before asking
+   again.
+
+**Proof:** use a QuickBooks sandbox or a test customer, with the switch on.
+1. Ask for an invoice and say no. Nothing is in QuickBooks.
+2. Ask again and say yes. The invoice is in QuickBooks with the note,
+   shows as not sent, and has no email history. On a taxed customer, the
+   total in the done line matches QuickBooks.
+3. Ask for the same invoice twice and approve both. The second is refused
+   when it runs, and only one invoice exists. Ask once more: the read-back
+   says one is already dated today.
+4. Ask to record more than the balance. It is refused.
+5. Record a part payment. Before approving it, record another payment in
+   QuickBooks by hand. After the yes, nothing is recorded, and the new
+   balance is heard.
+6. Record a payment with the PIN. QuickBooks shows it on the invoice and
+   not processed through QuickBooks Payments, and no receipt is emailed.
+   The audit row names the approval.
+7. Queue one, remove the switch name, and approve it. You hear "switched
+   off" and nothing runs.
+8. The worker log has no "answered in a shape" warning. MetaMuse keeps
+   the call audio of each read-back.
+9. Void the test invoice and delete the test payment in QuickBooks.
+
+Until this runs, report WP79d-1a as not proven.
 
 ### WP79e: owner-set routines (week of 2026-12-21)
 

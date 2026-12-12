@@ -13,6 +13,9 @@ HIGH_RISK_TYPES: set[str] = {
     # WP79b: QuickBooks emails the invoice to the customer: it reaches
     # someone outside the business and can't be unsent, like mail.send.
     "quickbooks.send_invoice",
+    # WP79d-1a: recording a payment changes what a customer owes in the
+    # books, like bookkeeper.invoice.mark_paid: the PIN.
+    "quickbooks.record_payment",
     # WP35: a Slack post reaches other people and cannot be reliably
     # unsent — calibrated exactly like mail.send.
     "slack.post",
@@ -46,6 +49,8 @@ MEDIUM_RISK_TYPES: set[str] = {
     "hubspot.task",
     "hubspot.contact_create",
     "hubspot.deal_create",
+    # WP79d-1a: a new invoice in the owner's QuickBooks; nothing is sent.
+    "quickbooks.create_invoice",
     "drive.upload",
     # WP33 writes, calibrated like drive.upload / contacts.create: they
     # change only the owner's own workspace content, reach nobody
@@ -141,6 +146,8 @@ _ACTION_EXPLANATIONS: dict[str, str] = {
     "hubspot.contact_create": "Adding a contact to the owner's HubSpot; delete the contact to undo it. It reaches nobody.",
     "hubspot.deal_create": "Creating a deal in the owner's HubSpot; delete the deal to undo it. It reaches nobody.",
     "quickbooks.send_invoice": "QuickBooks emails the invoice to the customer. It reaches someone outside the business and can't be unsent.",
+    "quickbooks.create_invoice": "Creating an invoice in the owner's QuickBooks; nothing is sent to the customer. Void or delete it to undo it.",
+    "quickbooks.record_payment": "Recording a payment changes what the customer owes in the owner's books. No card is charged; delete the payment in QuickBooks to undo it.",
     "slack.post": "Posting to Slack puts a message in front of other people and cannot be reliably unsent; deleting it later does not unnotify anyone.",
     "slack.list": "Listing Slack channels and DMs reads membership without changing anything.",
     "slack.history": "Reading Slack message history changes nothing.",

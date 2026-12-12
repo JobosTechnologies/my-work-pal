@@ -112,6 +112,14 @@ _WRITE_TOOLS = {
                             "own stages"),
     "quickbooks.send_invoice": ("propose_invoice_send has QuickBooks email one unpaid invoice to "
                                 "the customer again (it reaches the customer, so it is critical)"),
+    "quickbooks.create_invoice": ("propose_invoice creates one new QuickBooks invoice for a "
+                                  "customer, by name: amount, due_date (YYYY-MM-DD; ask if the "
+                                  "owner didn't say), what it is for, and the owner's note on it "
+                                  "if they gave one (it sends nothing)"),
+    "quickbooks.record_payment": ("propose_payment records a payment a customer already made on "
+                                  "one unpaid QuickBooks invoice: amount, the invoice number if "
+                                  "they have more than one, the day and how they paid (it never "
+                                  "charges a card, and it is critical)"),
 }
 
 
@@ -130,6 +138,10 @@ def writes_line(env: Mapping[str, str] | None = None) -> str:
             "If a tool says nothing was queued, say what it says; never guess a deal, an "
             "invoice or an address. To change something still waiting, cancel it and propose "
             "it again, then read the new one back in full.")
+    if "quickbooks.create_invoice" in on:
+        line += (" If propose_invoice asks which QuickBooks item, ask the owner, then call it "
+                 "again with item set to the name they chose. Once an invoice is made, offer "
+                 "to email it only as the result says.")
     if any(t.startswith("hubspot.") for t in on):
         line += (" If a tool says several open deals share a name, ask the owner which one, then "
                  "call it again with the deal as the name, '#' and the number they chose (\"Acme "

@@ -84,6 +84,9 @@ WRITE_ACTIONS: frozenset[str] = frozenset({
     "hubspot.task",
     "hubspot.contact_create",
     "hubspot.deal_create",
+    # WP79d-1a: QuickBooks records.
+    "quickbooks.create_invoice",
+    "quickbooks.record_payment",
 })
 
 # Explicit allowlist of read-only action IDs. confirm_action() permits these
@@ -142,6 +145,8 @@ DESTRUCTIVE_ACTIONS: frozenset[str] = frozenset({
     # emailing an invoice reaches the customer, like mail.send.
     "hubspot.deal_update",
     "quickbooks.send_invoice",
+    # WP79d-1a: a payment changes what the customer owes in the books.
+    "quickbooks.record_payment",
 })
 
 # Actions that create new objects but don't destroy existing ones, OR whose
@@ -158,6 +163,8 @@ SAFE_WRITE_ACTIONS: frozenset[str] = frozenset({
     "hubspot.task",
     "hubspot.contact_create",
     "hubspot.deal_create",
+    # WP79d-1a: a new QuickBooks invoice; nothing is sent. Undo: void it.
+    "quickbooks.create_invoice",
     "mail.draft",
     "calendar.create",  # creates new event, doesn't modify existing
     "drive.upload",     # uploads new file

@@ -67,6 +67,8 @@ NON_IDEMPOTENT_ACTIONS = frozenset({
     "outlook.draft", "hubspot.deal_update", "quickbooks.send_invoice",
     # WP79b-2: a create that failed may still have made the record.
     "hubspot.note", "hubspot.task", "hubspot.contact_create", "hubspot.deal_create",
+    # WP79d-1a: an invoice or payment that failed may still be in QuickBooks.
+    "quickbooks.create_invoice", "quickbooks.record_payment",
 })
 _EXTERNAL_PREFIXES = ("gmail.", "mail.", "calendar.", "drive.", "files.", "contacts.", "notion.")
 _CREATING_VERBS = ("send", "create", "draft", "upload", "add_property")

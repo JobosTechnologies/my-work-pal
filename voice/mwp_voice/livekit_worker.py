@@ -644,6 +644,16 @@ class _FreeAgent:
                 return await asyncio.to_thread(self._mwp_state.propose_invoice_send, customer, invoice_number)
 
             @function_tool()
+            async def propose_invoice(self, customer: str, amount: str, due_date: str = "", description: str = "", item: str = "", note: str = "") -> str:
+                """Propose a new QuickBooks invoice for one customer, by name: amount (a number), due_date (YYYY-MM-DD; ask if the owner gave none), description (what it is for), item (a QuickBooks item name, only when asked which), note (the owner's own words on the invoice, if any). This queues it for approval; it creates and sends nothing."""
+                return await asyncio.to_thread(self._mwp_state.propose_invoice, customer, amount, due_date, description, item, note)
+
+            @function_tool()
+            async def propose_payment(self, customer: str, amount: str, invoice_number: str = "", paid_on: str = "", method: str = "") -> str:
+                """Propose recording a payment a customer already made on one unpaid QuickBooks invoice: amount (a number), invoice_number (if they have more than one), paid_on (YYYY-MM-DD, empty for today), method (check, cash, card, bank transfer). This queues it for approval; it records nothing and never charges a card."""
+                return await asyncio.to_thread(self._mwp_state.propose_payment, customer, amount, invoice_number, paid_on, method)
+
+            @function_tool()
             async def propose_deal_note(self, deal: str, note: str) -> str:
                 """Propose adding a note to one open HubSpot deal, by the deal's name. This queues it for approval; it adds nothing."""
                 return await asyncio.to_thread(self._mwp_state.propose_deal_note, deal, note)
