@@ -1327,13 +1327,15 @@ class VoiceBridge:
         return self._queue_app_write(action_type, plan(self._root, *args, today=today, **kwargs))
 
     def propose_invoice(self, customer: str, amount: str, due_date: str,
-                        description: str = "", item: str = "", note: str = "") -> dict[str, Any]:
-        """WP79d-1a: queue a new QuickBooks invoice (sends nothing)."""
+                        description: str = "", item: str = "", note: str = "",
+                        more_lines: Any = None) -> dict[str, Any]:
+        """WP79d-1a: queue a new QuickBooks invoice (sends nothing). WP79d-1c-2a:
+        ``more_lines``, one "amount | item | what it's for" per extra line."""
         from . import app_writes
 
         return self._quickbooks_record(app_writes.NEW_INVOICE, app_writes.plan_invoice_create,
                                        customer, amount, due_date, description=description,
-                                       item=item, memo=note)
+                                       item=item, memo=note, more_lines=more_lines)
 
     def propose_customer(self, name: str, email: str = "", company: str = "",
                          phone: str = "") -> dict[str, Any]:

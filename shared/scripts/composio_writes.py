@@ -33,6 +33,7 @@ payment on one unpaid invoice (never charges a card; high risk, the PIN).
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -963,36 +964,118 @@ def _customer_by_id(root: Path, customer_id: str, env: Mapping[str, str] | None,
     return rows[0]
 
 
+MAX_LINES = 10          # lines on one invoice: each is read back
+
+
+def _said_line(text: Any, n: int) -> dict[str, str]:
+    """One extra line as the model passes it: "amount | item | what it's for"."""
+    parts = [p.strip() for p in str(text or "").split("|", 2)]   # a description may hold "|"
+    if not parts[0]:
+        raise WriteRefused(f"I didn't catch line {n}. Say it as the amount, the item, then what "
+                           "it's for.")
+    parts += [""] * (3 - len(parts))
+    return {"amount": parts[0], "item": parts[1], "description": parts[2]}
+
+
+def _invoice_lines(amount: Any, item: Any, description: Any, more_lines: Any,
+                   lines: Any) -> list[dict[str, str]]:
+    """The lines as said (first line + ``more_lines``) or as edited (``lines``),
+    amounts checked; items are matched later, against QuickBooks."""
+    if lines is not None:
+        raw = [{"amount": str(x.get("amount") or ""), "item": str(x.get("item") or ""),
+                "item_id": str(x.get("item_id") or ""),
+                "description": str(x.get("description") or "")} for x in lines]
+    else:
+        raw = [{"amount": str(amount or ""), "item": str(item or ""),
+                "description": str(description or "")}]
+        if more_lines:
+            if isinstance(more_lines, str) or not isinstance(more_lines, (list, tuple)):
+                raise WriteRefused("I didn't catch the other lines. Say each as the amount, the "
+                                   "item, then what it's for.")
+            raw += [_said_line(t, i + 2) for i, t in enumerate(more_lines)]
+    if not raw:
+        raise WriteRefused("how much is the invoice for?")
+    if len(raw) > MAX_LINES:
+        raise WriteRefused("an invoice here can have up to 10 lines. Nothing was made. Split "
+                           "it into two invoices, or combine some lines.")
+    out = []
+    for n, line in enumerate(raw, start=1):
+        minus = str(line["amount"]).strip().lower().startswith(("-", "minus", "less"))
+        value = "" if minus else _amount(line["amount"])
+        if (minus or (value and Decimal(value) <= 0)) and len(raw) > 1:
+            raise WriteRefused(f"line {n} has to be more than zero. I can't put a discount or "
+                               "credit on an invoice yet. Nothing was made.")
+        if not value or Decimal(value) <= 0:
+            raise WriteRefused("how much is the invoice for?" if len(raw) == 1 else
+                               f"how much is line {n}?")
+        what = (_one_line(reads._plain(line["description"]), MAX_DESCRIPTION)
+                if line["description"].strip() else "")
+        out.append({"amount": value, "item": line["item"], "description": what,
+                    "item_id": line.get("item_id", "")})
+    return out
+
+
+def _line_item(items: list[tuple[str, str]], line: Mapping[str, str], last_id: str,
+               n: int, count: int, currency: str) -> tuple[str, str]:
+    if line.get("item_id"):
+        # Picked in the app's list: it must still be one of the owner's
+        # active service items, read fresh (never a name match).
+        hit = [x for x in items if x[0] == line["item_id"]]
+        if not hit:
+            raise WriteRefused(f"the item on line {n} isn't active in QuickBooks any more. Pick "
+                               "another. Nothing was changed.")
+        return hit[0]
+    try:
+        return _pick_item(items, line["item"], last_id if n == 1 else "")
+    except WriteRefused as exc:
+        if count == 1:
+            raise
+        where = f"for line {n}, the {_money_of(line['amount'], currency)} one"
+        raise WriteRefused(str(exc).replace("Which QuickBooks item", f"Which QuickBooks item "
+                                            f"{where}", 1)) from None
+
+
 def plan_invoice_create(root: Path, customer: Any, amount: Any, due_date: Any, *,
                         description: Any = "", item: Any = "", memo: Any = "", today: date,
                         env: Mapping[str, str] | None = None, http: Any = None,
-                        customer_id: str | None = None) -> dict[str, Any]:
-    """A new invoice for one customer, one line. Nothing is sent: emailing it
-    is the separate ``quickbooks.send_invoice``, with its own yes and PIN."""
+                        customer_id: str | None = None, more_lines: Any = None,
+                        lines: Any = None) -> dict[str, Any]:
+    """A new invoice for one customer: one line, or (WP79d-1c-2a) up to 10.
+    Nothing is sent: emailing it is the separate ``quickbooks.send_invoice``,
+    with its own yes and PIN. ``lines``: every line as edited in the app."""
     record = _record(root, "quickbooks")
-    value = _amount(amount)
-    if not value or Decimal(value) <= 0:
-        raise WriteRefused("how much is the invoice for?")
+    said = _invoice_lines(amount, item, description, more_lines, lines)
+    total = sum((Decimal(x["amount"]) for x in said), Decimal(0))
+    if total > Decimal("1000000000"):
+        raise WriteRefused("I didn't catch the amount as a number.")
+    value = f"{total.normalize():f}"
     due = _due_day(due_date, today)
     note = re.sub(r"\s+", " ", str(memo or "")).strip()
     if len(note) > MAX_MEMO:
         raise WriteRefused("that note is too long for QuickBooks. Keep it under 1,000 "
                            "characters.")
     note = _one_line(note, MAX_MEMO)
-    what = _one_line(reads._plain(description), MAX_DESCRIPTION) if description else ""
     found = (_customer_by_id(root, customer_id, env, http) if customer_id is not None else
              _find_customer(root, customer, env, http, offer_add=type_on(NEW_CUSTOMER, env)))
     customer_id = str(found["Id"])
     invoices = _customer_invoices(root, customer_id, env, http)
-    item_id, item_name = _pick_item(_items(root, env, http), item, _last_item_id(invoices))
+    currency = _ref_value(found, "CurrencyRef").upper()[:3] or "USD"
+    items, last_id = _items(root, env, http), _last_item_id(invoices)
+    made = []
+    for n, line in enumerate(said, start=1):
+        item_id, item_name = _line_item(items, line, last_id, n, len(said), currency)
+        made.append({"item_id": item_id, "item": item_name, "amount": line["amount"],
+                     "description": line["description"]})
     mail = found.get("PrimaryEmailAddr")
     address = str(mail.get("Address") or "").strip() if isinstance(mail, Mapping) else ""
-    currency = _ref_value(found, "CurrencyRef").upper()[:3] or "USD"
     same = [r for r in invoices if _same_amount(r, Decimal(value))]
+    first = made[0]
+    shape = ({"item_id": first["item_id"], "item": first["item"],
+              "description": first["description"]} if len(made) == 1 else {"lines": made})
     return {"account": str(record["connected_account_id"]), "customer_id": customer_id,
             "customer": _one_line(reads._plain(found.get("DisplayName")), MAX_NAME),
-            "item_id": item_id, "item": item_name, "amount": value, "currency": currency,
-            "description": what, "due": due, "memo": note,
+            **shape, "amount": value, "currency": currency,
+            "due": due, "memo": note,
             "bill_email": address if _EMAIL.match(address) else "",
             # The invoices this customer already has for this amount: one
             # made after the read-back stops this one (no double invoice).
@@ -1403,7 +1486,9 @@ def edit_options(root: Path, action_type: str, payload: Mapping[str, Any], *,
                  env: Mapping[str, str] | None = None, http: Any = None) -> dict[str, Any]:
     """What the Edit form's pick lists offer, read fresh when the owner opens
     it: this customer's unpaid invoices and the addresses on their record.
-    Read only; nothing is stored."""
+    Read only; nothing is stored. WP79d-1c-2a: an invoice's item list."""
+    if action_type == NEW_INVOICE:
+        return {"item": [{"value": i, "label": name} for i, name in _items(root, env, http)]}
     if action_type != SEND_INVOICE:
         return {}
     row = _read_invoice(root, str(payload["invoice_id"]), env, http, str(payload["account"]))
@@ -1481,7 +1566,21 @@ def plan_invoice_resend(root: Path, old: Mapping[str, Any], invoice_id: Any, sen
 _ALT_KEYS = {SEND_INVOICE: _KEYS[SEND_INVOICE] | {"on_record"},
              # WP79d-1c: one payment over several invoices.
              PAYMENT: {"account", "customer_id", "customer", "amount", "currency", "paid_on",
-                       "method", "splits"}}
+                       "method", "splits"},
+             # WP79d-1c-2a: an invoice with several lines.
+             NEW_INVOICE: (_KEYS[NEW_INVOICE] - {"item_id", "item", "description"}) | {"lines"}}
+_LINE_KEYS = {"item_id", "item", "amount", "description"}
+
+
+def _lines_of(payload: Mapping[str, Any]) -> list[Mapping[str, Any]] | None:
+    """An invoice's lines, or None for the one-line shape."""
+    lines = payload.get("lines")
+    return lines if isinstance(lines, list) else None
+
+
+def _line_text(payload: Mapping[str, Any], line: Mapping[str, Any]) -> str:
+    text = f"{line['item']}, {_money_of(line['amount'], payload['currency'])}"
+    return text + (f", for {line['description']}" if line["description"] else "")
 
 
 def _split_of(payload: Mapping[str, Any]) -> list[Mapping[str, Any]] | None:
@@ -1598,6 +1697,10 @@ def _contact_bits(payload: Mapping[str, Any]) -> list[str]:
 
 
 def _new_invoice_line(payload: Mapping[str, Any]) -> str:
+    if _lines_of(payload) is not None:
+        said = "; ".join(_line_text(payload, x) for x in payload["lines"])
+        return (f"{said}. {_money_of(payload['amount'], payload['currency'])} plus any tax "
+                f"QuickBooks adds, due {_long_day(date.fromisoformat(payload['due']))}")
     line = (f"{payload['item']}, {_money_of(payload['amount'], payload['currency'])} plus any "
             "tax QuickBooks adds")
     if payload["description"]:
@@ -1617,7 +1720,10 @@ def _paid_how(payload: Mapping[str, Any]) -> str:
 def readback(action_type: str, payload: Mapping[str, Any]) -> str:
     """The hard read-back, said before any yes."""
     if action_type == NEW_INVOICE:
-        bits = [f"Invoice for {payload['customer']}: {_new_invoice_line(payload)}."]
+        many = _lines_of(payload)
+        head = (f"Invoice for {payload['customer']}, {len(many)} lines: " if many is not None
+                else f"Invoice for {payload['customer']}: ")
+        bits = [head + _new_invoice_line(payload) + "."]
         if payload["today_numbers"]:
             bits.insert(0, f"{payload['customer']} already has a "
                            f"{_money_of(payload['amount'], payload['currency'])} invoice dated "
@@ -1701,8 +1807,12 @@ def readback_marks(action_type: str, payload: Mapping[str, Any]) -> tuple[str, .
     if action_type == NEW_DEAL:
         return tuple(_new_deal_bits(payload)) + (payload["stage_name"],)
     if action_type == NEW_INVOICE:
-        return (payload["customer"], payload["item"],
-                _money_of(payload["amount"], payload["currency"]),
+        # Each line's item and amount together, so a swapped split with the
+        # same total is never accepted on the phone.
+        items = ([f"{x['item']}, {_money_of(x['amount'], payload['currency'])}"
+                  for x in payload["lines"]] if _lines_of(payload) is not None
+                 else [payload["item"]])
+        return (payload["customer"], *items, _money_of(payload["amount"], payload["currency"]),
                 _long_day(date.fromisoformat(payload["due"])))
     if action_type == NEW_CUSTOMER:
         return tuple(x for x in (payload["display_name"], payload["email"]) if x)
@@ -1765,6 +1875,16 @@ def card_fields(action_type: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         if payload["closedate"]:
             rows.append(["Closing", _long_day(date.fromisoformat(payload["closedate"]))])
         rows.append(["Stage", payload["stage_name"]])
+    elif action_type == NEW_INVOICE and _lines_of(payload) is not None:
+        amount = _money_of(payload["amount"], payload["currency"]) + " plus any tax"
+        rows = [["New invoice for", payload["customer"]]]
+        rows += [[f"Line {n}", _line_text(payload, x)]
+                 for n, x in enumerate(payload["lines"], start=1)]
+        rows += [r for r in (
+            ["Total", amount], ["Due", _long_day(date.fromisoformat(payload["due"]))],
+            ["Note the customer sees", payload["memo"]],
+            ["Billing email", payload["bill_email"] or "none in QuickBooks"],
+            ["Sent to customer", "No"]) if r[1]]
     elif action_type == NEW_INVOICE:
         amount = _money_of(payload["amount"], payload["currency"]) + " plus any tax"
         rows = [r for r in (
@@ -1839,7 +1959,8 @@ EDIT_FIELDS = {
     NEW_DEAL: ("name", "stage", "amount", "close_date"),
     # WP79d-1b: QuickBooks records. An invoice stays on its customer and a
     # payment on its invoice; another one means reject and ask again.
-    NEW_INVOICE: ("amount", "due", "description", "note", "item"),
+    # WP79d-1c-2a: or every line at once, as JSON, from the app's line list.
+    NEW_INVOICE: ("amount", "due", "description", "note", "item", "lines"),
     PAYMENT: ("amount", "paid_on", "method"),
     NEW_CUSTOMER: ("name", "email", "company", "phone"),
     # WP79d-1b-2: another of the same customer's unpaid invoices, and the
@@ -1849,6 +1970,38 @@ EDIT_FIELDS = {
 }
 _ON_DEAL = (DEAL_UPDATE, NOTE, TASK)
 MAX_FIELD = MAX_BODY + 100
+MAX_LINES_FIELD = 8000   # ten lines of item, amount and what it's for, as JSON
+
+
+def _lines_json(lines: list[Mapping[str, Any]]) -> str:
+    """Lines as the app's form holds them, written one way only, so "nothing
+    was changed" compares the same words, not the same spacing."""
+    return json.dumps([{"item_id": str(x.get("item_id") or ""), "item": str(x["item"]),
+                        "amount": str(x["amount"]), "description": str(x["description"])}
+                       for x in lines], separators=(",", ":"), ensure_ascii=False)
+
+
+_LINES_UNREAD = "I couldn't read those lines. Reload the page and try again. Nothing was changed."
+
+
+def _edited_lines(text: str) -> list[dict[str, str]]:
+    """The app's line list, parsed and bounded; never trusted beyond its words."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise WriteRefused(_LINES_UNREAD) from None
+    if not isinstance(data, list) or not 1 <= len(data) <= MAX_LINES or not all(
+            isinstance(x, dict) and set(x) <= {"item_id", "item", "amount", "description"}
+            and all(isinstance(v, str) and len(v) <= MAX_DESCRIPTION + 100 for v in x.values())
+            and (not x.get("item_id") or _ID.match(x["item_id"]))
+            for x in data):
+        raise WriteRefused(_LINES_UNREAD if not (isinstance(data, list)
+                                                 and len(data) > MAX_LINES)
+                           else "an invoice here can have up to 10 lines. Remove one, then "
+                                "save. Nothing was changed.")
+    return [{"item_id": x.get("item_id", ""), "item": x.get("item", ""),
+             "amount": x.get("amount", ""), "description": x.get("description", "")}
+            for x in data]
 
 
 def edit_values(action_type: str, payload: Mapping[str, Any]) -> dict[str, str]:
@@ -1877,10 +2030,13 @@ def edit_values(action_type: str, payload: Mapping[str, Any]) -> dict[str, str]:
     if action_type == NEW_DEAL:
         return {"name": payload["dealname"], "stage": payload["stage_name"],
                 "amount": payload["amount"], "close_date": payload["closedate"]}
+    if action_type == NEW_INVOICE and _lines_of(payload) is not None:
+        return {"amount": payload["amount"], "due": payload["due"], "description": "",
+                "note": payload["memo"], "item": "", "lines": _lines_json(payload["lines"])}
     if action_type == NEW_INVOICE:
         return {"amount": payload["amount"], "due": payload["due"],
                 "description": payload["description"], "note": payload["memo"],
-                "item": payload["item"]}
+                "item": payload["item"], "lines": _lines_json([payload])}
     if action_type == PAYMENT:
         return {"amount": payload["amount"], "paid_on": payload["paid_on"],
                 "method": payload["method"]}
@@ -1905,8 +2061,13 @@ def revise(root: Path, action_type: str, payload: Mapping[str, Any],
         raise WriteRefused("I didn't get the changes.")
     allowed = EDIT_FIELDS[action_type]
     if set(fields) - set(allowed) or not all(
-            isinstance(v, str) and len(v) <= MAX_FIELD for v in fields.values()):
+            isinstance(v, str) and len(v) <= (MAX_LINES_FIELD if k == "lines" else MAX_FIELD)
+            for k, v in fields.items()):
         raise WriteRefused("I didn't get the changes.")
+    edited = None
+    if action_type == NEW_INVOICE and "lines" in fields:
+        edited = _edited_lines(fields["lines"])
+        fields = {**fields, "lines": _lines_json(edited)}   # compared as written by us
     now = edit_values(action_type, payload)
     f = {k: str(fields.get(k, now.get(k, ""))) for k in allowed}
     if all(f[k].strip() == str(now.get(k, "")).strip() for k in allowed):
@@ -1926,6 +2087,18 @@ def revise(root: Path, action_type: str, payload: Mapping[str, Any],
     elif action_type == NEW_CONTACT:
         new = plan_contact(root, f["name"], f["email"], f["company"], f["phone"], env=env,
                            http=http)
+    elif action_type == NEW_INVOICE and edited is not None and f["lines"] != now["lines"]:
+        new = plan_invoice_create(root, None, "", f["due"], memo=f["note"], today=today,
+                                  env=env, http=http, customer_id=str(payload["customer_id"]),
+                                  lines=edited)
+    elif action_type == NEW_INVOICE and _lines_of(payload) is not None:
+        if edited is None:
+            # An older page posts one line's fields: never fold the lines into one.
+            raise WriteRefused("this page is out of date. Reload it to change this invoice. "
+                               "Nothing was changed.")
+        new = plan_invoice_create(root, None, "", f["due"], memo=f["note"], today=today,
+                                  env=env, http=http, customer_id=str(payload["customer_id"]),
+                                  lines=json.loads(now["lines"]))
     elif action_type == NEW_INVOICE:
         new = plan_invoice_create(root, None, f["amount"], f["due"],
                                   description=f["description"], item=f["item"], memo=f["note"],
@@ -2162,14 +2335,18 @@ def _qb_record_problem(action_type: str, payload: Mapping[str, Any]) -> str | No
     if not _ID.match(str(payload["customer_id"])):
         return "it names no customer"
     if action_type == NEW_INVOICE:
-        if not _ID.match(str(payload["item_id"])) or not str(payload["item"]).strip():
+        if "lines" in payload:
+            problem = _lines_problem(payload, amount)
+            if problem is not None:
+                return problem
+        elif not _ID.match(str(payload["item_id"])) or not str(payload["item"]).strip():
             return "it names no item"
         try:
             date.fromisoformat(str(payload["due"]))
         except ValueError:
             return "it has no due date"
         if len(str(payload["memo"])) > MAX_MEMO or \
-                len(str(payload["description"])) > MAX_DESCRIPTION:
+                len(str(payload.get("description") or "")) > MAX_DESCRIPTION:
             return "its text is too long for QuickBooks"
         if payload["bill_email"] and not _EMAIL.match(str(payload["bill_email"])):
             return "it has no exact address"
@@ -2194,6 +2371,34 @@ def _qb_record_problem(action_type: str, payload: Mapping[str, Any]) -> str | No
         return "it is more than the invoice has left"
     if len(str(payload["method"])) > MAX_METHOD:
         return "its text is too long for QuickBooks"
+    return None
+
+
+def _lines_problem(payload: Mapping[str, Any], amount: Decimal) -> str | None:
+    """WP79d-1c-2a: an invoice with several lines, checked exactly."""
+    lines = payload["lines"]
+    if not isinstance(lines, list) or not 2 <= len(lines) <= MAX_LINES:
+        return "it names no item"
+    total = Decimal(0)
+    for x in lines:
+        if not isinstance(x, Mapping) or set(x) != _LINE_KEYS:
+            return "it names no item"
+        if not _ID.match(str(x["item_id"])) or not str(x["item"]).strip() or \
+                len(str(x["item"])) > MAX_NAME:
+            return "it names no item"
+        if not isinstance(x["description"], str) or len(x["description"]) > MAX_DESCRIPTION:
+            return "its text is too long for QuickBooks"
+        if not isinstance(x["amount"], str):
+            return "it names no amount"
+        try:
+            part = Decimal(x["amount"])
+        except InvalidOperation:
+            return "it names no amount"
+        if not part.is_finite() or part <= 0 or part != part.quantize(Decimal("0.01")):
+            return "it names no amount"
+        total += part
+    if total != amount:
+        return "its lines don't add up to the invoice"
     return None
 
 
@@ -2447,12 +2652,16 @@ class AppWriter:
             arguments = {k: payload[k] for k in ("email", "firstname", "lastname", "company",
                                                  "phone") if payload[k]}
         elif action_type == NEW_INVOICE:
-            line: dict[str, Any] = {
-                "DetailType": "SalesItemLineDetail", "Amount": float(Decimal(payload["amount"])),
-                "SalesItemLineDetail": {"ItemRef": {"value": str(payload["item_id"])}}}
-            if payload["description"]:
-                line["Description"] = payload["description"]
-            arguments = {"customer_id": str(payload["customer_id"]), "lines": [line],
+            lines = []
+            for x in (_lines_of(payload) or [payload]):
+                line: dict[str, Any] = {
+                    "DetailType": "SalesItemLineDetail",
+                    "Amount": float(Decimal(str(x["amount"])).quantize(Decimal("0.01"))),
+                    "SalesItemLineDetail": {"ItemRef": {"value": str(x["item_id"])}}}
+                if x["description"]:
+                    line["Description"] = x["description"]
+                lines.append(line)
+            arguments = {"customer_id": str(payload["customer_id"]), "lines": lines,
                          "due_date": payload["due"]}
             if payload["memo"]:
                 arguments["customer_memo"] = {"value": payload["memo"]}

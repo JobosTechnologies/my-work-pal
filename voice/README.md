@@ -1773,6 +1773,21 @@ Phase C):
   is never written.
 - Switch: `quickbooks_records` (payments), as before. Nothing is turned on.
 
+**WP79d-1c-2a: an invoice with more than one line.**
+
+- `propose_invoice` takes `more_lines`: one "amount | item | what it's
+  for" per extra line, up to 10 lines in all. `amount` is the first
+  line's, not the total. Each item is matched like the first.
+- Every line is read back, then the total. One line keeps the old payload
+  shape; two or more carry `lines` (item id, item, amount, description)
+  and `amount` is the total.
+- The app's Edit form is a line list; items come from
+  `POST /internal/queue/<id>/options` (read fresh) and are checked again
+  by id. An older page can't edit a several-line invoice.
+- The phone yes counts only if each line's item and amount were spoken
+  together ("Consulting, $1,200").
+- Switch: `quickbooks_records`, as before. Nothing is turned on.
+
 ## Run the proof
 
 From the repo root, with the foundation venv:
