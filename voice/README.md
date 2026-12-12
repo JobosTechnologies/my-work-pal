@@ -1759,6 +1759,20 @@ Phase C):
   type an address.
 - Switch: the invoice email's own, `quickbooks`.
 
+**WP79d-1c-1: one payment over several invoices; invoices by number.**
+
+- `propose_payment`'s `invoice_number` may name several ("1050, 1051").
+  The money goes oldest due first, each paid in full until it runs out.
+  The payload carries `splits` (one row per invoice). The one-invoice
+  shape is unchanged and still runs.
+- A named invoice is read by its number for that customer, never searched
+  in a list. The invoice email's Edit form takes an invoice number
+  (`invoice_number`) for one past the pick list.
+- Every invoice is read again before the claim; any change stops it all.
+- A typed invoice address is for that invoice only; the customer record
+  is never written.
+- Switch: `quickbooks_records` (payments), as before. Nothing is turned on.
+
 ## Run the proof
 
 From the repo root, with the foundation venv:

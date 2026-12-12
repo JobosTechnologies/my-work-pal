@@ -75,7 +75,8 @@ def juniper(call):
 def test_the_pick_lists_hold_only_this_customers_unpaid_invoices_and_addresses(juniper):
     bridge, state, fake, service, old, _ = juniper
     item = _item(bridge, old)
-    assert item.card["edit"] == {"invoice": "56", "send_to": "cafe@example.com"}
+    assert item.card["edit"] == {"invoice": "56", "send_to": "cafe@example.com",
+                                 "invoice_number": ""}
     assert item.card["edit_labels"] == {"invoice": "1050 · $300 · due Dec 20"}
     status, out = service.edit_options(old)
     assert status == 200
@@ -86,7 +87,7 @@ def test_the_pick_lists_hold_only_this_customers_unpaid_invoices_and_addresses(j
         "send_to": ["cafe@example.com", "owner@juniper.example"]}
     asked = fake.executed("QUICKBOOKS_QUERY_INVOICES")[-1]["arguments"]["query"]
     assert asked == ("SELECT * FROM Invoice WHERE CustomerRef = '10' AND Balance > '0' "
-                     "MAXRESULTS 1000")
+                     "ORDERBY TxnDate DESC MAXRESULTS 1000")      # newest first (WP79d-1c)
     assert fake.executed("QUICKBOOKS_SEND_INVOICE") == []         # reading only
 
 
@@ -188,7 +189,8 @@ def test_a_typed_address_says_so_and_goes_there_after_the_yes(juniper):
     item = _item(bridge, new)
     assert ("QuickBooks will email invoice 1050 to accounts@juniper.example, an address "
             "that isn't on Juniper Cafe's record: $300") in item.readback()
-    assert ["Check", "Not on Juniper Cafe's record. Check the spelling."] in item.card["rows"]
+    assert ["Check", "Not on Juniper Cafe's record. Check the spelling. Only this invoice goes "
+                     "there; their record isn't changed."] in item.card["rows"]
     state.read_back(new)
     _yes(bridge, state, new)
     rows[0]["BillEmail"] = {"Address": "changed@example.com"}   # not compared for a typed one
@@ -259,13 +261,14 @@ def test_the_worker_route_takes_options():
 
 def test_the_app_has_the_pick_lists_and_the_typed_address_note():
     html = (ROOT / "ui" / "app" / "index.html").read_text(encoding="utf-8")
-    for words in ("'quickbooks.send_invoice': [{ key: 'invoice', label: 'Invoice', type: 'select' }",
+    for words in ("'quickbooks.send_invoice': [{ key: 'invoice', label: 'Invoice', type: 'select', other: ",
                   "Another address\\u2026", "/options'",
-                  "\\u2019s record. Check the spelling. The invoice goes here after your PIN.",
+                  "\\u2019s record. Check the spelling. Only this invoice goes here, after "
+                  "your PIN; their QuickBooks record isn\\u2019t changed.",
                   "That doesn\\u2019t look like an email address.",
-                  "\\u2019s unpaid invoices.",
+                  "\\u2019s unpaid invoices, newest first.",
                   # The current invoice is never switched quietly when the list loads.
-                  "if (!found && kept) inv.appendChild(kept);",
+                  "if (!found && kept && keep !== OTHER) inv.appendChild(kept);",
                   # Focus stays put when the list loads.
                   "showOther(to.value === OTHER, false)",
                   "Getting your unpaid invoices from QuickBooks\\u2026",

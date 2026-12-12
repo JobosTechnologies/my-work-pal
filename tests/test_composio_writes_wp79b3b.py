@@ -157,7 +157,8 @@ def test_the_invoice_email_is_editable_since_wp79d_1b_2(api):
     status, out = service.revise(old, {"fields": {}})
     assert status == 409 and "nothing was changed" in out["message"]
     assert _item(bridge, old).card["edit"] == {"invoice": "55",
-                                               "send_to": "billing@example.com"}
+                                               "send_to": "billing@example.com",
+                                               "invoice_number": ""}
 
 
 def test_an_edit_with_the_apps_changes_switched_off_changes_nothing(api, monkeypatch):

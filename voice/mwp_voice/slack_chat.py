@@ -119,8 +119,9 @@ SLACK_TOOLS: dict[str, dict[str, Any]] = {
         phone=dict(_STR, optional=True),
     ),
     "propose_payment": _spec(
-        "Queue recording a payment a customer already made on one unpaid QuickBooks invoice, "
-        "for the owner's approval: amount, invoice_number (if more than one), paid_on "
+        "Queue recording a payment a customer already made on one or more of their unpaid "
+        "QuickBooks invoices, for the owner's approval: amount, invoice_number (if more than "
+        "one; for one payment covering several, every number, like '1050, 1051'), paid_on "
         "(YYYY-MM-DD, empty for today), method. Nothing is recorded; no card is charged.",
         customer=dict(_STR), amount=dict(_STR), invoice_number=dict(_STR, optional=True),
         paid_on=dict(_STR, optional=True), method=dict(_STR, optional=True),
