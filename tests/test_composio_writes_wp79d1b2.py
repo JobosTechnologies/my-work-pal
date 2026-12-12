@@ -190,7 +190,7 @@ def test_a_typed_address_says_so_and_goes_there_after_the_yes(juniper):
     assert ("QuickBooks will email invoice 1050 to accounts@juniper.example, an address "
             "that isn't on Juniper Cafe's record: $300") in item.readback()
     assert ["Check", "Not on Juniper Cafe's record. Check the spelling. Only this invoice goes "
-                     "there; their record isn't changed."] in item.card["rows"]
+                     "there. Their record isn't changed."] in item.card["rows"]
     state.read_back(new)
     _yes(bridge, state, new)
     rows[0]["BillEmail"] = {"Address": "changed@example.com"}   # not compared for a typed one
@@ -264,7 +264,7 @@ def test_the_app_has_the_pick_lists_and_the_typed_address_note():
     for words in ("'quickbooks.send_invoice': [{ key: 'invoice', label: 'Invoice', type: 'select', other: ",
                   "Another address\\u2026", "/options'",
                   "\\u2019s record. Check the spelling. Only this invoice goes here, after "
-                  "your PIN; their QuickBooks record isn\\u2019t changed.",
+                  "your PIN. Their QuickBooks record isn\\u2019t changed.",
                   "That doesn\\u2019t look like an email address.",
                   "\\u2019s unpaid invoices, newest first.",
                   # The current invoice is never switched quietly when the list loads.

@@ -1392,14 +1392,22 @@ are set.
     check on December 12, over 2 invoices, oldest due first: $300 on
     invoice 1050, paying it in full; $50 on invoice 1051, leaving $30
     owed. No card is charged and nothing goes to Juniper Cafe. Record it?"
+    With 4 or more, the ones paid in full are named once ("1060, 1061 and
+    1062 paid in full, and $50 on invoice 1063, leaving $50 owed"), so a
+    call doesn't run on. The card still shows every invoice.
   - With no numbers, it covers them all only when the amount is exactly
     everything the customer owes (10 invoices or fewer). Otherwise it
     asks which, and says more than one is fine.
   - Refused, with nothing recorded:
-    - more than the named invoices have left;
+    - more than the named invoices have left ("Is another invoice part of
+      it? Tell me its number, or record the extra $20 in QuickBooks
+      yourself.");
     - money that runs out before an invoice the owner named;
     - an invoice that is paid, unknown, or numbered twice in QuickBooks;
-    - more than 10 invoices;
+    - more than 10 invoices ("One payment can cover up to 10 invoices.
+      Tell me the first 10 and what was paid on them, then the rest.");
+    - an unpaid invoice with no number among them (two would sound the
+      same in the read-back);
     - mixed currencies.
   - It is one QuickBooks payment, so it can't be half recorded. Each line
     and the total come from the same rounded amounts, so QuickBooks keeps
@@ -1416,8 +1424,13 @@ are set.
 - **Invoices found by number, directly.** A named invoice is read by its
   number for that customer (`DocNumber = … AND CustomerRef = …`), not
   looked for in a list. So a customer with more than 1,000 unpaid
-  invoices no longer hides one. A customer's unpaid invoices are read
-  newest first (`ORDERBY TxnDate DESC`).
+  invoices no longer hides one. Numbers keep the marks QuickBooks allows
+  ("2024/15", "A.7"); quotes and backslashes are dropped, so nothing leaves
+  the query's quotes. If the exact number isn't found, their unpaid
+  invoices are matched ignoring marks, as WP79d-1a did. "1050 1051" is two
+  numbers. A customer's unpaid invoices are read newest first
+  (`ORDERBY TxnDate DESC`), and with no number and more than 10 unpaid the
+  owner is asked for the numbers (no count is claimed).
 - **An invoice past the pick list.** The invoice email's Edit form has
   "Another invoice number…", which shows a box. That number is looked up
   among this customer's invoices only, and it must be unpaid.
@@ -1455,8 +1468,13 @@ only, never on the pilot.
 5. Email an invoice to a typed address. It arrives, and the customer's
    record in QuickBooks is unchanged.
 6. A payment queued before the deploy still records.
+7. A fresh one-invoice payment named by its number records. This is the
+   first real run of the new `DocNumber … AND CustomerRef …` read.
+8. Open Edit on a waiting invoice email: the list starts with the newest
+   unpaid invoice (the new `ORDERBY TxnDate DESC`).
 
-The more-than-1,000-invoices case is proven by tests only. Until the
+The more-than-1,000-invoices case is proven by tests only (a fake list of
+1,000 without the invoice; the read by number still finds it). Until the
 proof runs, report WP79d-1c-1 as not proven.
 
 **Gaps:**

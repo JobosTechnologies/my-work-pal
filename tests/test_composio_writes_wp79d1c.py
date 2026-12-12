@@ -84,7 +84,7 @@ def test_one_payment_over_two_named_invoices_is_split_oldest_due_first(juniper):
     assert item.card["rows"] == [
         ["Payment from", "Juniper Cafe"], ["Amount", "$350"],
         ["Paid", f"{_long_today(bridge)}, by check"],
-        ["Invoice 1050", "$300, paid in full"], ["Invoice 1051", "$50, $30 still owed"],
+        ["Invoice 1050", "$300, paid in full"], ["Invoice 1051", "$50 paid, $30 still owed"],
         ["Card charged", "No"]]
     _yes(bridge, state, action_id)
     assert state.execute(action_id).endswith(
@@ -104,7 +104,7 @@ def test_the_amount_of_everything_owed_pays_them_all_without_numbers(juniper):
            "invoice 1051, paying it in full." in reply
     action_id = state.pending_readback_id
     _yes(bridge, state, action_id)
-    assert state.execute(action_id).endswith("Recorded. All 2 invoices are paid in full.")
+    assert state.execute(action_id).endswith("Recorded. Both invoices are paid in full.")
 
 
 def test_another_amount_without_numbers_asks_which_and_says_more_than_one_is_fine(juniper):
@@ -116,9 +116,14 @@ def test_another_amount_without_numbers_asks_which_and_says_more_than_one_is_fin
 
 @pytest.mark.parametrize("amount,numbers,words", [
     ("400", "1050, 1051", "those invoices only have $380 left together, so I can't record $400. "
-                          "Nothing was recorded. Record $380 instead?"),
-    ("300", "1050 & 1051", "$300 pays invoice 1050 and leaves nothing for invoice 1051. Nothing "
-                           "was recorded. Tell me just the invoices it's for."),
+                          "Nothing was recorded. Is another invoice part of it? Tell me its "
+                          "number, or record the extra $20 in QuickBooks yourself."),
+    ("300", "1050 & 1051", "$300 covers invoice 1050 and leaves nothing for invoice 1051. "
+                           "Nothing was recorded. Tell me just the invoices it's for."),
+    ("300", "9999", "QuickBooks shows no invoice 9999 for Juniper Cafe. Nothing was recorded."),
+    ("300", ",".join(str(n) for n in range(2000, 2011)),
+     "One payment can cover up to 10 invoices. Tell me the first 10 and what was paid on them, "
+     "then the rest. Nothing was recorded."),
     ("300", "1050, 9999", "QuickBooks shows no invoice 9999 for Juniper Cafe. Nothing was "
                           "recorded."),
     ("300", "1050, 1050", None),     # the same invoice twice is one invoice
@@ -176,9 +181,11 @@ def test_an_edit_in_the_app_re_splits_over_the_same_invoices(juniper):
     assert status == 200, out
     new = _item(bridge, out["new_id"])
     assert [r for r in new.card["rows"] if r[0].startswith("Invoice")] == [
-        ["Invoice 1050", "$300, paid in full"], ["Invoice 1051", "$20, $60 still owed"]]
+        ["Invoice 1050", "$300, paid in full"], ["Invoice 1051", "$20 paid, $60 still owed"]]
     status, out = service.revise(out["new_id"], {"fields": {"amount": "250"}})
-    assert status == 409 and "leaves nothing for invoice 1051" in out["message"]
+    assert status == 409 and (
+        "$250 covers invoice 1050 and leaves nothing for invoice 1051. Nothing was recorded. "
+        "Reject it and ask again.") in out["message"]
 
 
 def test_a_payment_over_several_invoices_needs_the_pin_in_the_app(juniper, monkeypatch):
@@ -237,8 +244,79 @@ def test_the_owner_can_say_the_numbers_many_ways():
     assert cw._numbers("1050 and 1051") == ["1050", "1051"]
     assert cw._numbers("#1050, #1051 & 1052") == ["1050", "1051", "1052"]
     assert cw._numbers("invoices 1050; 1051") == ["1050", "1051"]
+    assert cw._numbers("1050 1051") == ["1050", "1051"]          # digits apart by a space
     assert cw._numbers("INV-7") == ["INV-7"]
+    assert cw._numbers("2024/15") == ["2024/15"]                 # marks QuickBooks allows
+    assert cw._numbers("A.7 and INV 12") == ["A.7", "INV 12"]
+    assert cw._numbers("10'50\\") == ["1050"]                   # nothing can leave the quotes
     assert cw._numbers("") == []
+
+
+def test_a_number_with_marks_is_found_and_a_loose_one_by_the_old_match(juniper):
+    bridge, state, fake, _, rows = juniper
+    rows[1]["DocNumber"] = "2024/15"
+    fake.answers["QUICKBOOKS_QUERY_INVOICES"] = _ok({"QueryResponse": {"Invoice": rows}})
+    assert "on invoice 2024/15" in state.propose_payment("Juniper", "100", "2024/15")
+    assert _numbers_asked(fake)[-1] == ("SELECT * FROM Invoice WHERE DocNumber = '2024/15' AND "
+                                        "CustomerRef = '10' MAXRESULTS 10")
+    _yes(bridge, state, state.pending_readback_id)
+    # Said "2024 15": no exact match, then found among their unpaid invoices.
+    assert "on invoice 2024/15" in state.propose_payment("Juniper", "100", "2024-15")
+
+
+def test_a_customer_with_more_than_a_thousand_unpaid_still_finds_one_by_number(juniper):
+    bridge, state, fake, _, rows = juniper
+    many = [dict(rows[1], Id=str(5000 + i), DocNumber=str(5000 + i), Balance=10)
+            for i in range(1000)]
+    target = dict(rows[1], Id="40", DocNumber="0907", Balance=25)
+
+    def answer(args):
+        q = args["query"]
+        if "DocNumber = '0907'" in q:
+            return _ok({"QueryResponse": {"Invoice": [target]}})
+        return _ok({"QueryResponse": {"Invoice": many}})      # the list stops at 1,000
+    _route(fake, "QUICKBOOKS_QUERY_INVOICES", answer)
+    reply = state.propose_payment("Juniper", "25", "0907")
+    assert "Recording $25 from Juniper Cafe on invoice 0907" in reply
+    assert len(bridge.queue_items()) == 1
+    # With no number, it never claims to have counted them all.
+    _yes(bridge, state, state.pending_readback_id)
+    assert ("Juniper Cafe has more than 10 unpaid invoices. Which ones did they pay? Tell me "
+            "the invoice numbers.") in state.propose_payment("Juniper", "99")
+
+
+def test_the_order_is_due_date_then_invoice_date_then_id():
+    def row(i, due, made):
+        return {"Id": i, "DocNumber": f"N{i}", "Balance": 10, "DueDate": due, "TxnDate": made,
+                "CustomerRef": {"value": "10"}}
+    rows = [row("9", "2026-12-20", "2026-11-02"), row("12", "2026-12-20", "2026-11-01"),
+            row("3", "2026-12-20", "2026-11-01"), row("7", "", "2026-12-01"),
+            row("5", "2026-12-25", "2026-10-01")]
+    assert [r["Id"] for r in sorted(rows, key=cw._pay_order)] == ["7", "3", "12", "9", "5"]
+
+
+def test_four_or_more_are_read_back_short_and_the_card_shows_each(juniper):
+    bridge, state, fake, _, rows = juniper
+    extra = [dict(rows[1], Id=str(60 + i), DocNumber=str(1060 + i), Balance=100,
+                  DueDate=f"2026-11-0{i + 1}") for i in range(4)]
+    fake.answers["QUICKBOOKS_QUERY_INVOICES"] = _ok({"QueryResponse": {"Invoice": rows + extra}})
+    rows.extend(extra)
+    reply = state.propose_payment("Juniper", "350", "1060, 1061, 1062, 1063")
+    assert ("over 4 invoices, oldest due first: 1060, 1061 and 1062 paid in full, and $50 on "
+            "invoice 1063, leaving $50 owed.") in reply
+    item = _item(bridge, state.pending_readback_id)
+    assert len([r for r in item.card["rows"] if r[0].startswith("Invoice")]) == 4
+    assert item.readback_spoken_in(item.readback())
+
+
+def test_an_invoice_with_no_number_is_never_split(juniper):
+    bridge, state, fake, _, rows = juniper
+    rows[2]["DocNumber"] = ""
+    fake.answers["QUICKBOOKS_QUERY_INVOICES"] = _ok({"QueryResponse": {"Invoice": rows}})
+    reply = state.propose_payment("Juniper", "380")
+    assert ("one of Juniper Cafe's unpaid invoices has no number in QuickBooks, so I can't tell "
+            "them apart when I read it back.") in reply
+    assert bridge.queue_items() == []
 
 
 # -- the invoice email: another invoice by its number --------------------------------------------
@@ -253,7 +331,8 @@ def emailing(call):
     rows[1]["BillEmail"] = {"Address": "cafe@example.com"}
     old_one = dict(rows[2], Id="40", DocNumber="0907", DueDate="2025-01-10", Balance=25,
                    BillEmail={"Address": "cafe@example.com"})
-    rows.append(old_one)
+    paid_one = dict(rows[2], Id="41", DocNumber="0001", Balance=0)
+    rows.extend([old_one, paid_one])
     _route(fake, "QUICKBOOKS_READ_INVOICE", _invoice_by_id(rows))
     fake.answers["QUICKBOOKS_QUERY_CUSTOMERS"] = _ok({"QueryResponse": {"Customer": [JUNIPER]}})
     fake.answers["QUICKBOOKS_QUERY_INVOICES"] = _ok({"QueryResponse": {"Invoice": rows}})
@@ -275,6 +354,7 @@ def test_an_invoice_past_the_list_can_be_picked_by_its_number(emailing):
 @pytest.mark.parametrize("number,words", [
     ("4444", "Juniper Cafe has no invoice 4444 in QuickBooks. Check the number."),
     ("1042", "Juniper Cafe has no invoice 1042 in QuickBooks. Check the number."),   # Acme's
+    ("0001", "Invoice 0001 is paid now. Pick another."),
 ])
 def test_an_unknown_or_someone_elses_number_changes_nothing(emailing, number, words):
     bridge, state, fake, service, old = emailing
@@ -292,7 +372,7 @@ def test_a_typed_address_is_for_this_invoice_only(emailing, monkeypatch):
     assert status == 200, out
     new = out["new_id"]
     item = _item(bridge, new)
-    assert item.readback().endswith("Only this invoice goes there; their record isn't changed. "
+    assert item.readback().endswith("Only this invoice goes there. Their record isn't changed. "
                                     "Check that address before your PIN.")
     fake.answers["QUICKBOOKS_SEND_INVOICE"] = _ok({"Invoice": {"Id": "56"}})
     monkeypatch.setattr(bridge, "make_pin_gate", lambda h: PinGate(h, audit=bridge.note_pin_audit))
@@ -320,5 +400,7 @@ def test_the_app_has_the_invoice_number_box():
     html = (ROOT / "ui" / "app" / "index.html").read_text(encoding="utf-8")
     for words in ("other: 'Another invoice number\\u2026', otherLabel: 'Invoice number'",
                   "fields.invoice_number = num;", "setNote('Type the invoice number.');",
-                  "their QuickBooks record isn\\u2019t changed."):
+                  "Their QuickBooks record isn\\u2019t changed.",
+                  "invOther.setAttribute('aria-invalid', 'true');",
+                  '.ds .mwp-edit__input[aria-invalid="true"]'):
         assert words in html
