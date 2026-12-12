@@ -618,6 +618,11 @@ class WorkerApiClient:
         """WP70a: one checked, slimmed Slack event for the worker."""
         return self._call("POST", "/internal/slack/event", body)
 
+    def support_reconnect(self, body: dict) -> tuple[int, dict]:
+        """WP81: record the owner's ask for support to reconnect a
+        Google connection in the workspace, as a reconnect card."""
+        return self._call("POST", "/internal/support/reconnect", body)
+
     def composio(self, step: str, body: dict) -> tuple[int, dict]:
         """WP78b: link, confirm, status or disconnect one business's
         Composio Google connection. The business id rides in the body."""
@@ -2491,6 +2496,25 @@ class AuthService:
             return 409, {"error": "workspace_not_wired"}
         try:
             return client.meeting_ask({"question": question.strip()[:300]})
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
+
+    def support_reconnect_for(self, owner_id: str, payload: object) -> tuple[int, dict]:
+        """(status, payload) for POST /api/support/reconnect (WP81).
+
+        The ask is the signed-in owner's own, for their own
+        workspace: only "what" (email or calendar) is taken from
+        the request, and the worker records it only while its
+        health record says that connection needs reconnecting.
+        """
+        what = payload.get("what") if isinstance(payload, dict) else None
+        if what not in ("email", "calendar"):
+            return 400, {"error": "what_needed"}
+        client = self._worker_for(self._business_or_raise(owner_id))
+        if client is None:
+            return 409, {"error": "workspace_not_wired"}
+        try:
+            return client.support_reconnect({"what": what})
         except WorkerApiUnreachable:
             return self._unreachable("workspace_not_reachable")
 

@@ -250,8 +250,15 @@ def test_the_app_ships_the_disclosure_naming_composio_before_google():
     assert "keeps no copy" in dialog and "never uses your data to train AI" in dialog
     assert "Disconnect any time in Settings." in dialog
     assert 'href="/connect/google-data/start"' in dialog
-    # The only road to the start route is through this dialog.
-    assert APP.count("/connect/google-data/start") == 1
+    # The connect road still runs only through this dialog. WP81
+    # added reconnect roads to the same start — the Settings link,
+    # the detail dialog's link, and the home row's — each gated on
+    # the bridge holding the connection and being available (the
+    # reconnecting owner passed this disclosure when they first
+    # connected). Six mentions in all: the Settings, detail-dialog
+    # and disclosure anchors, the home row's JS assignment, and
+    # two comments naming the road.
+    assert APP.count("/connect/google-data/start") == 6
 
 
 def test_the_settings_row_notice_and_dialog_ship_hidden():

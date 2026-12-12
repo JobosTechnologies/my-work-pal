@@ -1350,6 +1350,7 @@ body[data-view="customize"] .customview { display: block; }
 .app-card .brand-tile__connect { margin-top: 2px; }
 .app-status--pilot { color: var(--ink-muted); }
 .app-status--designed { color: var(--ink-subtle); font-weight: 500; }
+.app-status--warn { color: var(--amber-text); }
 .join-points { display: grid; gap: var(--space-3); }
 .join-points p { margin: 0; font: var(--text-body-sm); color: var(--ink-muted); }
 .join-points p strong { color: var(--ink); }
@@ -2371,10 +2372,15 @@ Sample Co</div>
 
         <!-- WP78b: a Google connection held by the Composio bridge,
              with its disconnect. Shown only when /api/google-data
-             says this business connects through Composio. -->
+             says this business connects through Composio. WP81: the
+             Reconnect link joins it when the last run's record says
+             the connection stopped working; the WP78b script and
+             the WP81 script between them show and hide it. -->
         <section class="settings-section" aria-label="Google" id="gdata-section" hidden>
           <h2 class="settings-h2">Google</h2>
           <p class="settings-note" id="gdata-section-note"></p>
+          <a class="mwp-btn mwp-btn--primary" href="/connect/google-data/start" id="gdata-reconnect" hidden>Reconnect Google</a>
+          <button class="mwp-btn" type="button" id="gdata-support" hidden>Email support</button>
           <button class="mwp-btn" type="button" id="gdata-disconnect">Disconnect Google</button>
           <p class="settings-saved" id="gdata-saved" role="status" tabindex="-1"></p>
         </section>
@@ -3709,6 +3715,8 @@ Sample Co</div>
             <div class="app-dialog__actions">
               <button class="mwp-btn mwp-btn--primary" type="button" data-dialog-connect>+ Connect</button>
               <span class="app-status app-status--live" data-dialog-connected hidden><span class="app-status__dot"></span><span data-dialog-connected-label>Connected</span></span>
+              <a class="mwp-btn mwp-btn--primary" href="/connect/google-data/start" data-dialog-reconnect hidden>Reconnect</a>
+              <button class="mwp-btn" type="button" data-dialog-support hidden>Email support</button>
               <button class="mwp-btn mwp-btn--ghost" type="button" data-dialog-disconnect hidden>Disconnect</button>
             </div>
             <div data-dialog-disconnect-confirm hidden>
@@ -5888,6 +5896,8 @@ Sample Co</div>
     var dlgConnectedLabel = document.querySelector('[data-dialog-connected-label]');
     var dlgNote = document.querySelector('[data-dialog-note]');
     var dlgDisconnect = document.querySelector('[data-dialog-disconnect]');
+    var dlgReconnect = document.querySelector('[data-dialog-reconnect]');
+    var dlgSupport = document.querySelector('[data-dialog-support]');
     var dlgDiscConfirm = document.querySelector('[data-dialog-disconnect-confirm]');
     var dlgDiscText = document.querySelector('[data-dialog-disconnect-text]');
     var dlgDiscYes = document.querySelector('[data-dialog-disconnect-yes]');
@@ -5985,6 +5995,32 @@ Sample Co</div>
       fillList(dlgRead, details.read, 'Nothing yet.');
       fillList(dlgChange, details.change, 'Nothing \u2014 WorkPal only reads from this app.');
       if (dlgNote) dlgNote.textContent = '';
+      // WP81: a Google card the WP81 script marked from the last
+      // run's record (data-app-reconnect) shows the true state in
+      // here too, with the way back for its road. The mark is the
+      // record's word, not this dialog's guess, and it lifts when
+      // a later run reads Google again. The bridge road (the only
+      // one /connect/google-data/start serves) gets the Reconnect
+      // link; the owner's own token is renewed by support, so it
+      // gets the ask instead — never a link that cannot run here.
+      var problem = card.getAttribute('data-app-reconnect');
+      var bridge = !!(problem && window.mwpGoogleConnectAvailable && window.mwpGoogleConnectAvailable());
+      if (dlgReconnect) dlgReconnect.hidden = !bridge;
+      if (dlgSupport) dlgSupport.hidden = !(problem && !bridge);
+      if (dlgConnected){
+        dlgConnected.classList.toggle('app-status--warn', !!problem);
+        if (problem && dlgConnectedLabel) dlgConnectedLabel.textContent = 'Reconnect needed';
+      }
+      if (problem && dlgNote){
+        var probWhat = problem === 'email' ? 'your mail' : 'your calendar';
+        dlgNote.textContent = bridge
+          ? 'The connection to Google stopped working, so WorkPal couldn\u2019t read '
+            + probWhat + ' in your last brief. Reconnect and Google will ask you to let WorkPal in again. '
+            + 'It counts as fixed once a brief can read it again.'
+          : 'The connection to Google stopped working, so WorkPal couldn\u2019t read '
+            + probWhat + ' in your last brief. Our support team reconnects it: email support '
+            + 'and we\u2019ll reconnect it within one business day.';
+      }
       lastFocus = card;
       if (backdrop) backdrop.hidden = false;
       var closeBtn = document.querySelector('[data-app-dialog-close]');
@@ -6020,6 +6056,22 @@ Sample Co</div>
         if (dlgNote) dlgNote.textContent = appName + ' isn\u2019t connected to WorkPal yet. Your email app opens with the request to our support team.';
         location.href = 'mailto:support@jobos.us?subject=' + encodeURIComponent('Please connect ' + appName + ' - WorkPal') +
           '&body=' + encodeURIComponent('I would like WorkPal to work with ' + appName + '.');
+      });
+    }
+    // WP81: the own-token road's ask, from a marked Google card.
+    // The ask is recorded in the workspace as it is made (the
+    // WP81 script's recorder), then the email app opens with the
+    // request, as the home row's Email support has always done.
+    if (dlgSupport){
+      dlgSupport.addEventListener('click', function(){
+        var kind = dlgCard ? dlgCard.getAttribute('data-app-reconnect') : null;
+        if (!kind) { dlgSupport.hidden = true; return; }
+        var what = kind === 'email' ? 'email' : 'calendar';
+        if (window.mwpSupportReconnect) window.mwpSupportReconnect(what);
+        if (dlgNote) dlgNote.textContent = 'Your email app opens with the request to our support team, and the ask is noted in WorkPal too.';
+        location.href = 'mailto:support@jobos.us?subject=' +
+          encodeURIComponent('Reconnect my ' + what + ' - WorkPal') +
+          '&body=' + encodeURIComponent('Please reconnect my ' + what + ' for WorkPal.');
       });
     }
     // WP80: Disconnect, with the confirm inside this dialog. The
@@ -6153,6 +6205,8 @@ Sample Co</div>
     var noticeClose = document.getElementById('gdata-notice-close');
     var section = document.getElementById('gdata-section');
     var sectionNote = document.getElementById('gdata-section-note');
+    var reconnectLink = document.getElementById('gdata-reconnect');
+    var supportBtn = document.getElementById('gdata-support');
     var disconnectBtn = document.getElementById('gdata-disconnect');
     var saved = document.getElementById('gdata-saved');
     if (!dialog) return;
@@ -6224,7 +6278,42 @@ Sample Co</div>
             : 'Your Gmail, Calendar and Drive connect through Composio, our connection partner.';
         }
       }
+      applyGoogleProblem();
     }
+    // WP81: the last run's record (WP53, arriving with /api/scan)
+    // can say the connection stopped working while everything here
+    // still calls it connected. The WP81 script publishes that as
+    // window.mwpGoogleProblemState; when it stands, and a Google
+    // connection exists, this section shows the true state and the
+    // way back for its road: the Reconnect link only where the
+    // bridge holds the connection and can start (the start route
+    // is the bridge's, and answers 404 without it); on the owner's
+    // own token, the Email support ask, recorded in the workspace
+    // as it is made. Nothing here clears the record or claims a
+    // fix: the words lift when a later run reads Google again and
+    // the record is overwritten. The WP81 script calls this again
+    // when its record lands after this script's own state.
+    function applyGoogleProblem(){
+      var p = window.mwpGoogleProblemState;
+      var bad = !!(p && (p.email || p.calendar) && state && state.via);
+      var bridge = !!(bad && state.via === 'composio' && state.available);
+      if (reconnectLink) reconnectLink.hidden = !bridge;
+      if (supportBtn) supportBtn.hidden = !(bad && !bridge);
+      if (!bad || !section) return;
+      section.hidden = false;
+      if (sectionNote){
+        var what = p.email && p.calendar ? 'your mail and calendar'
+          : (p.email ? 'your mail' : 'your calendar');
+        sectionNote.textContent = bridge
+          ? 'The connection to Google stopped working, so WorkPal couldn\u2019t read '
+            + what + ' in your last brief. Reconnect and Google will ask you to let WorkPal in again. '
+            + 'It counts as fixed once a brief can read ' + what + ' again.'
+          : 'The connection to Google stopped working, so WorkPal couldn\u2019t read '
+            + what + ' in your last brief. Our support team reconnects it: email support@jobos.us '
+            + 'and we\u2019ll reconnect it within one business day.';
+      }
+    }
+    window.mwpApplyGoogleProblem = applyGoogleProblem;
     // WP80: one disconnect core, two surfaces, as with the owner's
     // apps. The Settings row confirms with window.confirm; the app
     // detail dialog confirms in place and calls
@@ -6265,6 +6354,25 @@ Sample Co</div>
       if (!window.mwpGoogleDisconnectAvailable()) return Promise.resolve(false);
       return disconnectGoogle();
     };
+    // WP81: the own-token road's ask, from Settings. Recorded in
+    // the workspace as it is made, then the email app opens, as
+    // the Email support affordance has always worked.
+    if (supportBtn){
+      supportBtn.addEventListener('click', function(){
+        var p = window.mwpGoogleProblemState || {};
+        var kinds = ['email', 'calendar'].filter(function(k){ return p[k]; });
+        if (!kinds.length) { supportBtn.hidden = true; return; }
+        if (window.mwpSupportReconnect) kinds.forEach(function(k){ window.mwpSupportReconnect(k); });
+        var what = kinds.join(' or ');
+        if (saved){
+          saved.classList.remove('settings-saved--error');
+          saved.textContent = 'Your email app opens with the request to our support team, and the ask is noted in WorkPal too.';
+        }
+        location.href = 'mailto:support@jobos.us?subject=' +
+          encodeURIComponent('Reconnect my ' + what + ' - WorkPal') +
+          '&body=' + encodeURIComponent('Please reconnect my ' + what + ' for WorkPal.');
+      });
+    }
     if (disconnectBtn){
       disconnectBtn.addEventListener('click', function(){
         if (!window.confirm('Disconnect Google? WorkPal stops reading your mail, calendar and files.')) return;
@@ -6298,6 +6406,69 @@ Sample Co</div>
         state = { available: s.available, via: s.via || null, paused: !!s.paused };
         render();
       });
+    }).catch(function(){});
+  })();
+</script>
+<script>
+  // WP81: a dead Google connection shows its true state, with the
+  // way back in the moment (the owner's standing rule, 2026-12-03:
+  // never a dead end). The signal is the WP53 record the app
+  // already receives with /api/scan: the last daily run's failed
+  // mail and calendar reads. "reconnect" marks the matching
+  // Google card (Gmail for email, Calendar for calendar) with
+  // data-app-reconnect and a "Reconnect needed" pill; the detail
+  // dialog reads the mark, and the Settings Google section hears
+  // the same state through window.mwpGoogleProblemState. What the
+  // owner can then do depends on the road: a connection the
+  // Composio bridge holds reconnects through
+  // /connect/google-data/start; the owner's own token is renewed
+  // by support's re-import, so there the action is the ask —
+  // recorded here, in the workspace, as a reconnect card the
+  // operator works from (window.mwpSupportReconnect), beside the
+  // Email support link. A passing failure ("retry") marks
+  // nothing: the brief says it and tomorrow retries. Nothing here
+  // clears the record or claims a fix: the marks lift when a
+  // later run reads Google again and the record is overwritten.
+  (function(){
+    window.mwpSupportReconnect = function(what){
+      return fetch('/api/support/reconnect', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ what: what })
+      }).then(function(r){ return r.ok; }).catch(function(){ return false; });
+    };
+    function scanOnce(){
+      if (window.mwpScan) return window.mwpScan();
+      return fetch('/api/scan', { credentials: 'same-origin' }).then(function(r){
+        return r.ok ? r.json() : null;
+      }).catch(function(){ return null; });
+    }
+    fetch('/api/me', { credentials: 'same-origin' }).then(function(r){
+      return r.ok ? r.json() : null;
+    }).then(function(me){
+      if (!me || !me.email) return null; // signed out: the preview shows none of this
+      return scanOnce();
+    }).then(function(payload){
+      if (!payload || !payload.connections || !payload.connections.problems) return;
+      var problems = payload.connections.problems;
+      var state = {
+        email: problems.email === 'reconnect',
+        calendar: problems.calendar === 'reconnect'
+      };
+      window.mwpGoogleProblemState = state;
+      var tiles = { email: 'gmail', calendar: 'gcal' };
+      Object.keys(tiles).forEach(function(kind){
+        if (!state[kind]) return;
+        var tile = document.querySelector('[data-app-tile][data-app-key="' + tiles[kind] + '"]');
+        if (!tile) return;
+        tile.setAttribute('data-app-reconnect', kind);
+        var pill = tile.querySelector('.app-status');
+        if (pill){
+          pill.className = 'app-status app-status--warn';
+          pill.innerHTML = '<span class="app-status__dot"></span>Reconnect needed';
+        }
+      });
+      if (window.mwpApplyGoogleProblem) window.mwpApplyGoogleProblem();
     }).catch(function(){});
   })();
 </script>
@@ -7789,19 +7960,30 @@ Sample Co</div>
           // WP53: the last daily run could not read a connected
           // account (expired or revoked access). Only "reconnect"
           // gets a row; a passing failure retries tomorrow and is
-          // said in the brief. No self-serve reconnect yet: support
-          // renews the access, so the row is a real mailto link.
+          // said in the brief. WP81: the row shows the true state
+          // and the way back for the road this workspace is on.
+          // Where the Composio bridge holds the connection and can
+          // start, the action is the reconnect itself. On the
+          // owner's own token the reconnect is support's re-import,
+          // so the action is the ask: the Email support link, and
+          // the ask is recorded in the workspace too, where the
+          // operator works from. WP58's already-told state still
+          // shapes the own-road copy.
           var conn = scanPayload && scanPayload.connections && scanPayload.connections.problems
             ? scanPayload.connections.problems : {};
           var reconnect = ['email', 'calendar'].filter(function(k){ return conn[k] === 'reconnect'; });
           if (reconnect.length){
             var what = reconnect.join(' or ');
             var them = reconnect.length > 1 ? 'them' : 'it';
-            // WP58: when support was already told, the owner has
-            // nothing to do; the link stays for questions.
             var alerted = scanPayload.connections.support_alerted || [];
             var told = reconnect.every(function(k){ return alerted.indexOf(k) !== -1; });
-            var r = row(
+            var bridge = !!(window.mwpGoogleConnectAvailable && window.mwpGoogleConnectAvailable());
+            var r = bridge ? row(
+              'Reconnect your ' + what,
+              'Your last brief couldn’t read your ' + what + '. The connection to Google stopped working. Reconnect and Google will ask you to let WorkPal in again. It counts as fixed once a brief can read your ' + what + ' again.',
+              'Reconnect',
+              null
+            ) : row(
               told ? 'We’re reconnecting your ' + what : 'Reconnect your ' + what,
               told
                 ? 'Your last brief couldn’t read your ' + what + '. Our support team has been told and will reconnect ' + them + ' within one business day. Nothing to do on your side.'
@@ -7810,11 +7992,23 @@ Sample Co</div>
               null
             );
             var oldBtn = r.querySelector('button');
-            var link = make('a', oldBtn.className, 'Email support');
-            link.href = 'mailto:support@jobos.us?subject=' +
-              encodeURIComponent('Reconnect my ' + what + ' - WorkPal') +
-              '&body=' + encodeURIComponent('Please reconnect my ' + what + ' for WorkPal. My sign-in: ' + me.email);
-            link.setAttribute('aria-label', 'Email support to reconnect your ' + what);
+            var link = make('a', oldBtn.className, bridge ? 'Reconnect' : 'Email support');
+            if (bridge){
+              link.href = '/connect/google-data/start';
+              link.setAttribute('aria-label', 'Reconnect your ' + what);
+            } else {
+              link.href = 'mailto:support@jobos.us?subject=' +
+                encodeURIComponent('Reconnect my ' + what + ' - WorkPal') +
+                '&body=' + encodeURIComponent('Please reconnect my ' + what + ' for WorkPal. My sign-in: ' + me.email);
+              link.setAttribute('aria-label', 'Email support to reconnect your ' + what);
+              // The ask is recorded in the workspace as it is
+              // made, so the operator sees it beside the health
+              // record, not only if the email is sent.
+              link.addEventListener('click', function(){
+                if (!window.mwpSupportReconnect) return;
+                reconnect.forEach(function(k){ window.mwpSupportReconnect(k); });
+              });
+            }
             r.replaceChild(link, oldBtn);
             rows.unshift(r);
             var title = card.querySelector('.mwp-card__title');
