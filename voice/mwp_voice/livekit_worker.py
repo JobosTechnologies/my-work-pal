@@ -663,6 +663,11 @@ class _FreeAgent:
                 return await asyncio.to_thread(self._mwp_state.propose_customer, name, email, company, phone)
 
             @function_tool()
+            async def propose_billing_email(self, action_id: str) -> str:
+                """Only after the owner says yes to saving the address an invoice was just emailed to (the result offered it): action_id is that invoice email's action id. It saves that address as the customer's billing email in QuickBooks, never any other. This queues it for its own approval; it changes nothing. If the owner says no or moves on, don't call it and don't ask again."""
+                return await asyncio.to_thread(self._mwp_state.propose_billing_email, action_id)
+
+            @function_tool()
             async def propose_payment(self, customer: str, amount: str, invoice_number: str = "", paid_on: str = "", method: str = "") -> str:
                 """Propose recording a payment a customer already made on one or more of their unpaid QuickBooks invoices: amount (a number), invoice_number (if they have more than one; for one payment covering several, every number, like "1050, 1051"), paid_on (YYYY-MM-DD, empty for today), method (check, cash, card, bank transfer). This queues it for approval; it records nothing and never charges a card."""
                 return await asyncio.to_thread(self._mwp_state.propose_payment, customer, amount, invoice_number, paid_on, method)

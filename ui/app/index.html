@@ -8492,9 +8492,43 @@ Sample Co</div>
     // must never make a failure vanish (first live call, 2026-12-03).
     var outcomes = {};
     var outcomeOrder = [];
-    function keepOutcome(item, chipClass, chipText, text, support){
+    function keepOutcome(item, chipClass, chipText, text, support, offer){
       if (!outcomes[item.id]) outcomeOrder.push(item.id);
-      outcomes[item.id] = { item: item, chipClass: chipClass, chipText: chipText, text: text, support: support || null };
+      outcomes[item.id] = { item: item, chipClass: chipClass, chipText: chipText, text: text, support: support || null, offer: offer || null };
+    }
+    // WP79d-1d: after an invoice went to an address the owner typed, one
+    // offer to save it as the customer's billing email. The button only
+    // queues it: a new card waits for its own approval with the PIN.
+    function billingOffer(o, msg, foot){
+      var save = make('button', 'mwp-btn mwp-btn--primary', 'Save as billing email');
+      save.type = 'button';
+      save.addEventListener('click', function(){
+        save.disabled = true;
+        save.setAttribute('aria-busy', 'true');
+        save.textContent = 'Checking QuickBooks\u2026';
+        fetch('/api/queue/' + encodeURIComponent(o.item.id) + '/save_email', {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' }, body: '{}'
+        }).then(function(r){
+          return r.json().catch(function(){ return {}; }).then(function(d){ return { status: r.status, data: d }; });
+        }).then(function(res){
+          if (res.status === 200 && res.data.new_id){
+            delete outcomes[o.item.id];
+            outcomeOrder = outcomeOrder.filter(function(id){ return id !== o.item.id; });
+            window.mwpFocusCard = res.data.new_id;
+            refresh();
+            return;
+          }
+          save.hidden = true;
+          msg.textContent = res.data.message || 'Nothing was queued. Their record in QuickBooks is unchanged.';
+        }).catch(function(){
+          save.disabled = false;
+          save.removeAttribute('aria-busy');
+          save.textContent = 'Save as billing email';
+          msg.textContent = 'Couldn\u2019t reach WorkPal. Nothing was queued. Try again in a moment.';
+        });
+      });
+      foot.appendChild(save);
     }
     // WP64: there is no self-serve Google reconnect; support renews it.
     // The worker says whether support was already told.
@@ -8573,12 +8607,13 @@ Sample Co</div>
       head.appendChild(make('span', o.chipClass, o.chipText));
       card.appendChild(head);
       card.appendChild(make('h3', 'mwp-heading', o.item.summary));
-      var msg = make('p', 'mwp-notice mwp-notice--critical', o.text);
+      var msg = make('p', o.offer ? 'mwp-notice' : 'mwp-notice mwp-notice--critical', o.text);
       msg.setAttribute('role', 'status');
       card.appendChild(msg);
       var foot = make('div', 'mwp-panel__foot');
       if (o.support) foot.appendChild(supportLink(o.support));
-      var dismiss = make('button', 'mwp-btn mwp-btn--secondary', 'Dismiss');
+      if (o.offer === 'billing_email') billingOffer(o, msg, foot);
+      var dismiss = make('button', 'mwp-btn mwp-btn--secondary', o.offer ? 'Not now' : 'Dismiss');
       dismiss.type = 'button';
       dismiss.addEventListener('click', function(){
         delete outcomes[o.item.id];
@@ -8688,7 +8723,8 @@ Sample Co</div>
         'quickbooks.send_invoice': { approve: 'Approve and send invoice', yes: 'Yes, send it', done: 'Sent', notYet: 'Not sent.', where: 'QuickBooks', nothing: 'Nothing was sent.', pending: 'Nothing is sent' },
         'quickbooks.create_invoice': { approve: 'Approve and create invoice', yes: 'Yes, create it', done: 'Invoice created', notYet: 'Not created.', where: 'QuickBooks invoices', nothing: 'Nothing was created.', pending: 'Nothing is created or sent' },
         'quickbooks.customer_create': { approve: 'Approve and add customer', yes: 'Yes, add them', done: 'Customer added', notYet: 'Not added.', where: 'QuickBooks customers', nothing: 'Nothing was added.', pending: 'Nothing is added' },
-        'quickbooks.record_payment': { approve: 'Approve and record payment', yes: 'Yes, record it', done: 'Payment recorded', notYet: 'Not recorded.', where: 'the invoice in QuickBooks', nothing: 'Nothing was recorded.', pending: 'Nothing is recorded' }
+        'quickbooks.record_payment': { approve: 'Approve and record payment', yes: 'Yes, record it', done: 'Payment recorded', notYet: 'Not recorded.', where: 'the invoice in QuickBooks', nothing: 'Nothing was recorded.', pending: 'Nothing is recorded' },
+        'quickbooks.customer_email': { approve: 'Approve and save email', yes: 'Yes, save it', done: 'Email saved', notYet: 'Not saved.', where: 'the customer in QuickBooks', nothing: 'Nothing was changed.', pending: 'Nothing is changed' }
       };
       var isApp = item.kind === 'app' && Object.prototype.hasOwnProperty.call(APP_WORDS, item.app_action);
       if (isApp) kind = 'app';
@@ -9297,6 +9333,10 @@ Sample Co</div>
             setNote((isFile || isApp) ? res.data.execution.message : isCal
               ? ((item.guests || []).length ? 'Done. It is on your calendar, and Google sent the invite.' : 'Done. It is on your calendar.')
               : 'Sent. It is on the record in your audit log.');
+            if (res.data.offer === 'billing_email'){
+              // WP79d-1d: kept on screen after the queue refreshes, with its button.
+              keepOutcome(item, chip.className, W.done, res.data.execution.message, null, 'billing_email');
+            }
           } else if (isCal && res.data.execution && res.data.execution.message){
             var reached = ['call', 'provider'].indexOf(res.data.execution.stage) >= 0;
             chip.className = reached ? 'mwp-status mwp-status--attention' : 'mwp-status mwp-status--critical';

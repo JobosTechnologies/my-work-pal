@@ -1373,7 +1373,7 @@ reaches the customer, so it ships on its own, after WP79d-1b-1.
 | Gap | WP | Date |
 |---|---|---|
 | The invoice list shows a customer's 50 newest unpaid invoices; an older one can't be picked from it | WP79d-1c-1 (built: by number) | the week of 2026-12-28 |
-| After a send to a typed address, offer to save it as the customer's billing email (its own approval) | WP79d-1d | the week of 2027-01-04 |
+| After a send to a typed address, offer to save it as the customer's billing email (its own approval) | WP79d-1d-1 (built, dark); the save itself WP79d-1d-2 | the week of 2027-01-04 |
 
 ### WP79d-1c-1: one payment over several invoices, and invoices found by number
 
@@ -1484,7 +1484,7 @@ proof runs, report WP79d-1c-1 as not proven.
 | More than one line on an invoice (a line list in the edit form, items from QuickBooks) | WP79d-1c-2a (built, not proven) | the week of 2026-12-28 |
 | The owner setting each invoice's share of a payment by hand (today: oldest due first) | WP79d-1c-2b | the week of 2027-01-04 |
 | A payment above what the invoices owe, kept as credit (today: refused) | WP79d-1c-2b | the week of 2027-01-04 |
-| After a send to a typed address, offer "Save this as the customer's billing email in QuickBooks?" (customer, current and proposed email; its own approval; skipping changes nothing) | WP79d-1d | the week of 2027-01-04 |
+| After a send to a typed address, offer "Save this as the customer's billing email in QuickBooks?" (customer, current and proposed email; its own approval; skipping changes nothing) | WP79d-1d-1 (built, dark); the save itself WP79d-1d-2 | the week of 2027-01-04 |
 | An invoice sent from the owner's own mailbox, in their words, with the QuickBooks PDF attached; the owner's note set on an existing invoice. **Blocked:** `QUICKBOOKS_GET_INVOICE_PDF` documents its output only as `data` (a string), and `QUICKBOOKS_UPDATE_SPARSE_INVOICE` documents only an `invoice` object (Id, SyncToken, fields not listed). Both need a live check in a QuickBooks sandbox connected through Composio, which the owner arranges | WP79d-1c-3 | the week of 2027-01-11, once the sandbox is connected |
 
 ### WP79d-1c-2a: an invoice with more than one line
@@ -1597,8 +1597,92 @@ Until the proof runs, report WP79d-1c-2a as not proven.
 | A payment above what the invoices owe, kept as credit (today: refused) | WP79d-1c-2b | the week of 2027-01-04 |
 | Quantity times rate on a line, a tax code per line, and discounts (today: one amount per line, QuickBooks' own tax) | WP79d-1c-4 | the week of 2027-01-11 |
 | More than 10 lines on one invoice (today: refused, nothing made) | WP79d-1c-4 | the week of 2027-01-11 |
-| After a send to a typed address, offer "Save this as the customer's billing email in QuickBooks?" | WP79d-1d | the week of 2027-01-04 |
+| After a send to a typed address, offer "Save this as the customer's billing email in QuickBooks?" | WP79d-1d-1 (built, dark); the save itself WP79d-1d-2 | the week of 2027-01-04 |
 | An invoice sent from the owner's own mailbox with the QuickBooks PDF; the owner's note on an existing invoice. **Blocked** on a QuickBooks sandbox connected through Composio | WP79d-1c-3 | the week of 2027-01-11, once the sandbox is connected |
+
+### WP79d-1d-1: offer to save a typed invoice address as the customer's billing email
+
+The owner's decision (2026-12-12): after a successful send to an address
+they typed, offer "Save this as the customer's billing email in
+QuickBooks?", showing the customer name, current email and proposed email.
+It needs a separate approval. Skipped, the customer record is unchanged.
+
+Split by the program manager. Composio's QuickBooks toolkit (pinned
+`20261207_00`) documents **no tool that changes a customer** (only create,
+read and query). So:
+
+- **WP79d-1d-1 (this):** the offer, the item, its card and read-back, and
+  the check before the claim. **Dark:** the type has no entry in the
+  table of Composio tools, so it is never offered, proposed or run,
+  whatever `MWP_COMPOSIO_WRITES` says. Nothing in production changes.
+- **WP79d-1d-2 (the week of 2027-01-04):** the save itself, once
+  RoseDen's probe run names the exact QuickBooks tool and its shape (a
+  customer tool in a newer toolkit, the batch tool, or Composio's proxy to
+  QuickBooks' own customer update, which must be `sparse: true` with the
+  SyncToken so no other field is wiped). If none works, 1d-2 goes on hold
+  as a gap with a new date. No shape is guessed.
+
+**Do (built in 1d-1):**
+
+- **The offer.** Only after an invoice email to a typed address
+  (`on_record: false`) went out. Said once, in words, at the end of the
+  "Sent." line: "Save accounts@example.com as Juniper Cafe's billing email
+  in QuickBooks? That needs its own yes. If not, their record stays as it
+  is." Nothing is queued unasked.
+  - **In the app,** the sent card stays with **Save as billing email**
+    and **Not now**. The button only queues the item; a new card waits for
+    its own approval.
+  - **On a call or in Slack,** `propose_billing_email(action_id)` takes only
+    the sent invoice email's id, never an address. A no, or moving on,
+    queues nothing and isn't asked again.
+  - Offered once per send. Not offered if that address is already the
+    customer's email, or a save from that send is waiting or done. A
+    rejected one may be asked for again.
+- **The item** (`quickbooks.customer_email`, high risk: the PIN). Read
+  back: "Save accounts@example.com as Juniper Cafe's billing email in
+  QuickBooks? Today it's owner@example.com. New QuickBooks invoices for
+  Juniper Cafe use this address; invoices already made keep theirs.
+  Nothing goes to them. To undo it, set it back to owner@example.com.
+  Save it?" The card shows Customer, Current email, New email, Applies to,
+  and Sent to customer: No. Nothing on it is editable.
+- **What it changes (1d-2):** the customer's `PrimaryEmailAddr`, the email
+  QuickBooks puts on their new invoices. Invoices already made keep their
+  own billing email, so an invoice email queued with the old address
+  still matches its invoice.
+- **Checked before the claim:** the customer is read again; the same
+  version (SyncToken) and the same current email, or it stops: "Juniper
+  Cafe changed in QuickBooks since I read this back. Ask me again." Until
+  1d-2, the check ends with "QuickBooks customer changes aren't on yet."
+- **Registered** as a write in the guardrail's allowlist, high risk, and
+  final on failure (a failed save may have landed).
+
+**Deploy (RoseDen):** no new variables. No switch is added or changed;
+`quickbooks_customers` stays absent everywhere.
+1. Merge after PR #45 (both change `composio_writes.py`).
+2. Deploy the worker, then the web. Both carry the new `save_email`
+   route; neither can reach it while the type has no tool. Either order
+   is safe: the web's route answers through the worker, which refuses.
+3. MetaMuse confirms `MWP_COMPOSIO_WRITES` on the pilot is unchanged.
+
+**Rollback:** revert the commit and redeploy the worker and web. No item of
+this type can exist (it can't be proposed), so the queue needs nothing.
+
+**Proof:** 1d-1 is dark, so its proof is the tests and the suite delta.
+The outcome is proven in 1d-2, in the QuickBooks sandbox connected through
+Composio, recorded by MetaMuse:
+1. Send an invoice to a typed address; approve the offer with the PIN.
+   QuickBooks shows the customer's email as the new address, and every
+   other customer field unchanged (before/after JSON).
+2. A second invoice email to that customer lists the new address as on
+   the record.
+3. A skipped offer leaves the customer record byte-identical.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| The save itself (no documented QuickBooks customer update; waits on the probe) | WP79d-1d-2 | the week of 2027-01-04, once the probe names the tool |
+| Changing any other customer field (phone, address, name) | WP79d-1d-3 | the week of 2027-01-18 |
 
 
 **Deploy (RoseDen):** there are no new variables. Merge after WP79d-1b-1.

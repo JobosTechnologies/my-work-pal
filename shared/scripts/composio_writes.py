@@ -74,13 +74,22 @@ PAYMENT = "quickbooks.record_payment"
 NEW_CUSTOMER = "quickbooks.customer_create"     # WP79d-1b
 QB_RECORD_TYPES = (NEW_INVOICE, PAYMENT, NEW_CUSTOMER)
 QB_RECORDS_SWITCH = "quickbooks_records"
+# WP79d-1d: after an invoice went to an address the owner typed, saving it
+# as the customer's email in QuickBooks: its own approval, its own switch
+# name. It has no entry in TOOLS until WP79d-1d-2 names the QuickBooks
+# tool that changes a customer, so no switch can turn it on before then.
+BILLING_EMAIL = "quickbooks.customer_email"
+CUSTOMERS_SWITCH = "quickbooks_customers"
 # Each record type's own switch name, on top of its app's.
 OWN_SWITCH = {**{t: RECORDS_SWITCH for t in RECORD_TYPES},
-              **{t: QB_RECORDS_SWITCH for t in QB_RECORD_TYPES}}
-WRITE_TYPES = (OUTLOOK_DRAFT, DEAL_UPDATE, SEND_INVOICE) + RECORD_TYPES + QB_RECORD_TYPES
+              **{t: QB_RECORDS_SWITCH for t in QB_RECORD_TYPES},
+              BILLING_EMAIL: CUSTOMERS_SWITCH}
+WRITE_TYPES = ((OUTLOOK_DRAFT, DEAL_UPDATE, SEND_INVOICE) + RECORD_TYPES + QB_RECORD_TYPES
+               + (BILLING_EMAIL,))
 APP_OF = {OUTLOOK_DRAFT: "outlook", DEAL_UPDATE: "hubspot", SEND_INVOICE: "quickbooks",
           **{t: "hubspot" for t in RECORD_TYPES},
-          **{t: "quickbooks" for t in QB_RECORD_TYPES}}
+          **{t: "quickbooks" for t in QB_RECORD_TYPES},
+          BILLING_EMAIL: "quickbooks"}
 # The QuickBooks toolkit version the WP79d-1a tools were checked against.
 QB_RECORDS_VERSION = "20261207_00"
 
@@ -119,6 +128,8 @@ _KEYS = {
     PAYMENT: {"account", "invoice_id", "number", "customer_id", "customer", "amount", "balance",
               "currency", "paid_on", "method"},
     NEW_CUSTOMER: {"account", "display_name", "email", "company", "phone"},
+    BILLING_EMAIL: {"account", "customer_id", "customer", "current_email", "proposed_email",
+                    "sync_token", "source_action_id"},
 }
 
 MAX_SUBJECT = 150
@@ -166,7 +177,7 @@ def type_on(action_type: str, env: Mapping[str, str] | None = None) -> bool:
     need their own name too."""
     env = os.environ if env is None else env
     app = APP_OF.get(action_type)
-    if app is None or app not in apps_on(env):
+    if app is None or app not in apps_on(env) or action_type not in TOOLS:
         return False
     return action_type not in OWN_SWITCH or OWN_SWITCH[action_type] in _switch_names(env)
 
@@ -964,6 +975,79 @@ def _customer_by_id(root: Path, customer_id: str, env: Mapping[str, str] | None,
     return rows[0]
 
 
+_SOURCE_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
+_SYNC = re.compile(r"^\d{1,10}$")
+
+
+def _customer_now(root: Path, customer_id: str, env: Mapping[str, str] | None, http: Any,
+                  account: str | None = None) -> Mapping[str, Any]:
+    """One customer, read fresh by id (the query WP79d-1a already runs)."""
+    if not _ID.match(str(customer_id or "")):
+        raise WriteRefused("QuickBooks answered in a way I can't read.")
+    data = _read(root, "quickbooks", "QUICKBOOKS_QUERY_CUSTOMERS", reads.QUICKBOOKS_VERSION,
+                 {"query": f"SELECT * FROM Customer WHERE Id = '{customer_id}'"}, env, http,
+                 account)
+    rows = [r for r in _customer_rows(data) if str(r.get("Id")) == str(customer_id)]
+    if len(rows) != 1 or str(rows[0].get("Active", True)).lower() == "false":
+        raise WriteRefused("that customer isn't active in QuickBooks any more.")
+    return rows[0]
+
+
+def _primary_email(row: Mapping[str, Any]) -> str:
+    mail = row.get("PrimaryEmailAddr")
+    address = str(mail.get("Address") or "").strip() if isinstance(mail, Mapping) else ""
+    return address if _EMAIL.match(address) else ""
+
+
+def billing_source_problem(source: Mapping[str, Any] | None) -> str | None:
+    """WP79d-1d: may this action be the reason to save an address? Only an
+    invoice email that went out to an address the owner typed."""
+    if source is None:
+        return "I can't find that invoice email."
+    payload = source.get("payload") or {}
+    if (str(source.get("type") or "") != SEND_INVOICE or not _typed(payload)
+            or payload_problem(SEND_INVOICE, payload) is not None):
+        return "only an invoice emailed to an address you typed can be saved that way."
+    if str(source.get("state") or "") != "executed":
+        return "that invoice email hasn't gone out, so there's nothing to save yet."
+    return None
+
+
+def plan_billing_email(root: Path, source: Mapping[str, Any], *,
+                       env: Mapping[str, str] | None = None, http: Any = None) -> dict[str, Any]:
+    """WP79d-1d: save the typed address an invoice went to as that customer's
+    email in QuickBooks. The customer and their email now are read fresh;
+    nothing is stored or changed here."""
+    problem = billing_source_problem(source)
+    if problem is not None:
+        raise WriteRefused(problem)
+    sent = source["payload"]
+    account = str(sent["account"])
+    record = _record(root, "quickbooks")
+    if str(record["connected_account_id"]) != account:
+        raise WriteRefused("QuickBooks was reconnected since that invoice went out.")
+    row = _read_invoice(root, str(sent["invoice_id"]), env, http, account)
+    customer_id = _ref_value(row, "CustomerRef")
+    customer = _customer_now(root, customer_id, env, http, account)
+    name = _one_line(customer.get("DisplayName") or sent["customer"], MAX_NAME)
+    current, proposed = _primary_email(customer), str(sent["send_to"])
+    if current.lower() == proposed.lower():
+        raise WriteRefused(f"{proposed} is already {name}'s email in QuickBooks. Nothing to "
+                           "change.")
+    sync = str(customer.get("SyncToken") or "")
+    if not _SYNC.match(sync):
+        raise WriteRefused("QuickBooks answered in a way I can't read.")
+    return {"account": account, "customer_id": customer_id, "customer": name,
+            "current_email": current, "proposed_email": proposed, "sync_token": sync,
+            "source_action_id": str(source.get("id") or "")}
+
+
+def billing_offer_line(payload: Mapping[str, Any]) -> str:
+    """Said once after an invoice went to a typed address; queues nothing."""
+    return (f" Save {payload['send_to']} as {payload['customer']}'s billing email in "
+            "QuickBooks? That needs its own yes. If not, their record stays as it is.")
+
+
 MAX_LINES = 10          # lines on one invoice: each is read back
 
 
@@ -1651,6 +1735,9 @@ def summary(action_type: str, payload: Mapping[str, Any]) -> str:
                 f"{payload['customer']} in QuickBooks")
     if action_type == NEW_CUSTOMER:
         return f"Add {payload['display_name']} to QuickBooks as a customer"
+    if action_type == BILLING_EMAIL:
+        return (f"Save {payload['proposed_email']} as {payload['customer']}'s billing email in "
+                "QuickBooks")
     if action_type == PAYMENT and _split_of(payload) is not None:
         return (f"Record {_money_of(payload['amount'], payload['currency'])} from "
                 f"{payload['customer']} on {len(payload['splits'])} invoices")
@@ -1745,6 +1832,15 @@ def readback(action_type: str, payload: Mapping[str, Any]) -> str:
                     f"{', '.join(labelled)}. Nothing goes to them. Add them?")
         return (f"Add {payload['display_name']} to QuickBooks as a customer. Nothing goes to "
                 "them. Add them?")
+    if action_type == BILLING_EMAIL:
+        now = (f"Today it's {payload['current_email']}." if payload["current_email"]
+               else f"{payload['customer']} has no email in QuickBooks today.")
+        back = (f"To undo it, set it back to {payload['current_email']}."
+                if payload["current_email"] else "To undo it, remove it in QuickBooks.")
+        return (f"Save {payload['proposed_email']} as {payload['customer']}'s billing email in "
+                f"QuickBooks? {now} New QuickBooks invoices for {payload['customer']} use this "
+                f"address; invoices already made keep theirs. Nothing goes to them. {back} "
+                "Save it?")
     if action_type == PAYMENT and _split_of(payload) is not None:
         return (f"Recording {_money_of(payload['amount'], payload['currency'])} from "
                 f"{payload['customer']}, {_paid_how(payload)}, over "
@@ -1816,6 +1912,9 @@ def readback_marks(action_type: str, payload: Mapping[str, Any]) -> tuple[str, .
                 _long_day(date.fromisoformat(payload["due"])))
     if action_type == NEW_CUSTOMER:
         return tuple(x for x in (payload["display_name"], payload["email"]) if x)
+    if action_type == BILLING_EMAIL:
+        return tuple(x for x in (payload["customer"], payload["proposed_email"],
+                                 payload["current_email"]) if x)
     if action_type == PAYMENT and _split_of(payload) is not None:
         part = [s for s in payload["splits"] if _split_left(s) > 0]
         return (payload["customer"], _money_of(payload["amount"], payload["currency"])) + tuple(
@@ -1835,6 +1934,11 @@ def undo_line(action_type: str, payload: Mapping[str, Any]) -> str:
         return "delete the draft in Outlook."
     if action_type == NEW_CUSTOMER:
         return "make the customer inactive in QuickBooks (QuickBooks can't delete customers)."
+    if action_type == BILLING_EMAIL:
+        if payload["current_email"]:
+            return (f"set {payload['customer']}'s email back to {payload['current_email']} in "
+                    "QuickBooks.")
+        return f"remove the email from {payload['customer']} in QuickBooks."
     if action_type == NEW_INVOICE:
         return "void or delete the invoice in QuickBooks."
     if action_type == PAYMENT and _split_of(payload) is not None:
@@ -1894,6 +1998,13 @@ def card_fields(action_type: str, payload: Mapping[str, Any]) -> dict[str, Any]:
             ["Note the customer sees", payload["memo"]],
             ["Billing email", payload["bill_email"] or "none in QuickBooks"],
             ["Sent to customer", "No"]) if r[1]]
+    elif action_type == BILLING_EMAIL:
+        rows = [["Customer", payload["customer"]],
+                ["Current email", payload["current_email"] or "none in QuickBooks"],
+                ["New email", payload["proposed_email"]],
+                ["Applies to", f"New QuickBooks invoices for {payload['customer']} use this "
+                               "address; invoices already made keep theirs."],
+                ["Sent to customer", "No"]]
     elif action_type == NEW_CUSTOMER:
         rows = [r for r in (["New customer", payload["display_name"]],
                             ["Email", payload["email"]], ["Company", payload["company"]],
@@ -2158,6 +2269,9 @@ def done_line(action_type: str, payload: Mapping[str, Any],
     if action_type == NEW_CUSTOMER:
         return (f"{payload['display_name']} is in QuickBooks. Want me to make their invoice "
                 "now?")
+    if action_type == BILLING_EMAIL:
+        return (f"Saved. {payload['proposed_email']} is {payload['customer']}'s billing email in "
+                "QuickBooks now.")
     if action_type == PAYMENT and _split_of(payload) is not None:
         owed = [(s, Decimal(str(s["balance"])) - Decimal(str(s["amount"])))
                 for s in payload["splits"]]
@@ -2220,6 +2334,9 @@ def unconfirmed_line(action_type: str, payload: Mapping[str, Any], created: bool
     if action_type == NEW_CUSTOMER:
         return (f"I couldn't confirm {payload['display_name']} was added. Please search "
                 "QuickBooks before asking again, so there aren't two.")
+    if action_type == BILLING_EMAIL:
+        return (f"I couldn't confirm the email was saved. Please check {payload['customer']} in "
+                "QuickBooks before asking again.")
     if action_type == PAYMENT and _split_of(payload) is not None:
         return (f"I couldn't confirm the payment was recorded. Please check "
                 f"{_split_names(payload)} in QuickBooks before asking again, so it isn't "
@@ -2304,6 +2421,19 @@ def payload_problem(action_type: str, payload: Any) -> str | None:
         return None
     if action_type in QB_RECORD_TYPES:
         return _qb_record_problem(action_type, payload)
+    if action_type == BILLING_EMAIL:
+        if not _ID.match(str(payload["customer_id"])) or not str(payload["customer"]).strip() \
+                or len(str(payload["customer"])) > MAX_NAME:
+            return "it names no customer"
+        proposed, current = str(payload["proposed_email"]), str(payload["current_email"])
+        if not _EMAIL.match(proposed) or (current and not _EMAIL.match(current)):
+            return "it has no exact address"
+        if proposed.lower() == current.lower():
+            return "it changes nothing"
+        if not _SYNC.match(str(payload["sync_token"])) or \
+                not _SOURCE_ID.match(str(payload["source_action_id"])):
+            return "it can't be checked against QuickBooks"
+        return None
     if not _ID.match(str(payload["invoice_id"])) or not _EMAIL.match(str(payload["send_to"])):
         return "it names no invoice or no address"
     if "on_record" in payload and payload["on_record"] is not False:
@@ -2465,6 +2595,10 @@ class AppWriter:
         problem = payload_problem(action_type, payload)
         if problem is not None:
             return f"This can't run because {problem}."
+        if action_type not in TOOLS:
+            # WP79d-1d-1: queued, read back and approved like any other, but
+            # never run until WP79d-1d-2 names the QuickBooks tool.
+            return "QuickBooks customer changes aren't on yet."
         app = composio_apps.APPS[APP_OF[action_type]]
         if not type_on(action_type, self._env):   # the records switch counts here too
             return f"Changes in {app.label} are switched off right now."
@@ -2483,6 +2617,8 @@ class AppWriter:
                 return self._invoice_twice(payload)
             if action_type == PAYMENT:
                 return self._payment_moved(payload)
+            if action_type == BILLING_EMAIL:
+                return self._customer_moved(payload)
             if action_type == NEW_CUSTOMER:
                 if _customer_named(self._root, str(payload["display_name"]), self._env,
                                    self._http, account):
@@ -2578,6 +2714,17 @@ class AppWriter:
                     "me again.")
         return None
 
+    def _customer_moved(self, payload: Mapping[str, Any]) -> str | None:
+        """WP79d-1d: the customer must be exactly as read back: same email,
+        same version. Any change in QuickBooks since stops it."""
+        row = _customer_now(self._root, str(payload["customer_id"]), self._env, self._http,
+                            str(payload["account"]))
+        if (str(row.get("SyncToken") or "") != str(payload["sync_token"])
+                or _primary_email(row).lower() != str(payload["current_email"]).lower()):
+            return (f"{payload['customer']} changed in QuickBooks since I read this back. Ask me "
+                    "again.")
+        return None
+
     def _invoice_twice(self, payload: Mapping[str, Any]) -> str | None:
         """No double invoice: a new one for this customer and amount since the
         read-back means this one must not be made too."""
@@ -2624,7 +2771,8 @@ class AppWriter:
 
         action_type = str(action.get("type") or "")
         payload = action["payload"]
-        if action_type not in TOOLS:
+        if action_type not in TOOLS or action_type == BILLING_EMAIL:
+            # WP79d-1d-1: the customer change itself is WP79d-1d-2's.
             raise NotAttempted("not an app write WorkPal runs")
         if not confirm_action(action_type, config=self._config,
                               target=str(action.get("target") or "")):
@@ -2768,7 +2916,8 @@ def planned(action_type: str, payload: dict[str, Any]) -> Planned:
     target = {OUTLOOK_DRAFT: "to", DEAL_UPDATE: "deal_id", SEND_INVOICE: "invoice_id",
               NOTE: "deal_id", TASK: "deal_id", NEW_CONTACT: "email",
               NEW_DEAL: "dealname", NEW_INVOICE: "customer_id",
-              PAYMENT: "invoice_id", NEW_CUSTOMER: "display_name"}[action_type]
+              PAYMENT: "invoice_id", NEW_CUSTOMER: "display_name",
+              BILLING_EMAIL: "customer_id"}[action_type]
     if action_type == PAYMENT and _split_of(payload) is not None:
         target = "customer_id"
     return Planned(action_type, str(payload[target]), payload)

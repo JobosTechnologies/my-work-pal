@@ -88,6 +88,7 @@ WRITE_ACTIONS: frozenset[str] = frozenset({
     "quickbooks.create_invoice",
     "quickbooks.record_payment",
     "quickbooks.customer_create",   # WP79d-1b
+    "quickbooks.customer_email",    # WP79d-1d: its own approval, with the PIN
 })
 
 # Explicit allowlist of read-only action IDs. confirm_action() permits these
