@@ -5956,7 +5956,7 @@ Sample Co</div>
         }
         // WP79d-1a: new QuickBooks invoices and payments have their own switch too.
         if (key === 'quickbooks' && window.mwpAppRecords && window.mwpAppRecords.quickbooks){
-          details.change = [WRITE_DETAILS.quickbooks[0], "Creates invoices, after your yes. It never sends them", "Records payments your customers already made, after your yes and your PIN. It never charges a card"];
+          details.change = [WRITE_DETAILS.quickbooks[0], "Adds new customers, after your yes. Nothing goes to them", "Creates invoices, after your yes. Creating one never sends it", "Records payments your customers already made, after your yes and your PIN. It never charges a card"];
         }
       }
       var nameEl = card.querySelector('.app-card__name');
@@ -8293,7 +8293,11 @@ Sample Co</div>
       'hubspot.note': [{ key: 'body', label: 'Note', long: true }],
       'hubspot.task': [{ key: 'subject', label: 'Task' }, { key: 'due', label: 'Due date', type: 'date' }],
       'hubspot.contact_create': [{ key: 'name', label: 'Name' }, { key: 'email', label: 'Email', type: 'email' }, { key: 'company', label: 'Company' }, { key: 'phone', label: 'Phone', type: 'tel' }],
-      'hubspot.deal_create': [{ key: 'name', label: 'Deal name' }, { key: 'stage', label: 'Stage' }, { key: 'amount', label: 'Amount ($)', type: 'text' }, { key: 'close_date', label: 'Close date', type: 'date' }]
+      'hubspot.deal_create': [{ key: 'name', label: 'Deal name' }, { key: 'stage', label: 'Stage' }, { key: 'amount', label: 'Amount ($)', type: 'text' }, { key: 'close_date', label: 'Close date', type: 'date' }],
+      // WP79d-1b: QuickBooks records.
+      'quickbooks.create_invoice': [{ key: 'amount', label: 'Amount before tax ($)', type: 'text' }, { key: 'due', label: 'Due date', type: 'date' }, { key: 'description', label: 'What it\u2019s for' }, { key: 'item', label: 'Product or service' }, { key: 'note', label: 'Note the customer sees', long: true }],
+      'quickbooks.record_payment': [{ key: 'amount', label: 'Amount paid ($)', type: 'text' }, { key: 'paid_on', label: 'Date paid', type: 'date' }, { key: 'method', label: 'How they paid' }],
+      'quickbooks.customer_create': [{ key: 'name', label: 'Customer name' }, { key: 'email', label: 'Email', type: 'email' }, { key: 'company', label: 'Company' }, { key: 'phone', label: 'Phone', type: 'tel' }]
     };
 
     function buildCard(item){
@@ -8322,6 +8326,7 @@ Sample Co</div>
         'hubspot.deal_create': { approve: 'Approve and create deal', yes: 'Yes, create it', done: 'Deal created', notYet: 'Not created.', where: 'HubSpot deals', nothing: 'Nothing was created.', pending: 'Nothing is created' },
         'quickbooks.send_invoice': { approve: 'Approve and send invoice', yes: 'Yes, send it', done: 'Sent', notYet: 'Not sent.', where: 'QuickBooks', nothing: 'Nothing was sent.', pending: 'Nothing is sent' },
         'quickbooks.create_invoice': { approve: 'Approve and create invoice', yes: 'Yes, create it', done: 'Invoice created', notYet: 'Not created.', where: 'QuickBooks invoices', nothing: 'Nothing was created.', pending: 'Nothing is created or sent' },
+        'quickbooks.customer_create': { approve: 'Approve and add customer', yes: 'Yes, add them', done: 'Customer added', notYet: 'Not added.', where: 'QuickBooks customers', nothing: 'Nothing was added.', pending: 'Nothing is added' },
         'quickbooks.record_payment': { approve: 'Approve and record payment', yes: 'Yes, record it', done: 'Payment recorded', notYet: 'Not recorded.', where: 'the invoice in QuickBooks', nothing: 'Nothing was recorded.', pending: 'Nothing is recorded' }
       };
       var isApp = item.kind === 'app' && Object.prototype.hasOwnProperty.call(APP_WORDS, item.app_action);
@@ -8488,6 +8493,8 @@ Sample Co</div>
         if (item.on_deal){
           editBox.appendChild(make('p', 'mwp-meta', 'On deal: ' + item.on_deal + '. Wrong deal? Tap Reject and ask again.'));
         }
+        // WP79d-1b: an invoice stays on its customer, a payment on its invoice.
+        if (item.edit_note) editBox.appendChild(make('p', 'mwp-meta', String(item.edit_note)));
         var editInputs = {};
         EDIT_FORM[item.app_action].forEach(function(f){
           var id = 'edit-' + item.id + '-' + f.key;

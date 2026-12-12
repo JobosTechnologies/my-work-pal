@@ -51,6 +51,8 @@ MEDIUM_RISK_TYPES: set[str] = {
     "hubspot.deal_create",
     # WP79d-1a: a new invoice in the owner's QuickBooks; nothing is sent.
     "quickbooks.create_invoice",
+    # WP79d-1b: a new customer record in the owner's QuickBooks; reaches nobody.
+    "quickbooks.customer_create",
     "drive.upload",
     # WP33 writes, calibrated like drive.upload / contacts.create: they
     # change only the owner's own workspace content, reach nobody
@@ -147,6 +149,7 @@ _ACTION_EXPLANATIONS: dict[str, str] = {
     "hubspot.deal_create": "Creating a deal in the owner's HubSpot; delete the deal to undo it. It reaches nobody.",
     "quickbooks.send_invoice": "QuickBooks emails the invoice to the customer. It reaches someone outside the business and can't be unsent.",
     "quickbooks.create_invoice": "Creating an invoice in the owner's QuickBooks; nothing is sent to the customer. Void or delete it to undo it.",
+    "quickbooks.customer_create": "Adding a customer to the owner's QuickBooks; it reaches nobody. Make the customer inactive to undo it.",
     "quickbooks.record_payment": "Recording a payment changes what the customer owes in the owner's books. No card is charged; delete the payment in QuickBooks to undo it.",
     "slack.post": "Posting to Slack puts a message in front of other people and cannot be reliably unsent; deleting it later does not unnotify anyone.",
     "slack.list": "Listing Slack channels and DMs reads membership without changing anything.",

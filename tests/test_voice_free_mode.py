@@ -398,6 +398,7 @@ def test_free_agent_exposes_the_bridge_tools(tmp_path, monkeypatch):
         # WP79d-1a: QuickBooks records (queued only).
         "propose_invoice",
         "propose_payment",
+        "propose_customer",  # WP79d-1b
         # WP79c-2: the owner's own brief questions (WorkPal's own setting).
         "brief_questions",
         "check_brief_question",

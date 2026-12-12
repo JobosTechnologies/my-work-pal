@@ -1042,6 +1042,10 @@ class FreeCallState:
         return self._app_write(self._bridge.propose_invoice, customer, amount, due_date,
                                description, item, note)
 
+    def propose_customer(self, name: str, email: str = "", company: str = "",
+                         phone: str = "") -> str:
+        return self._app_write(self._bridge.propose_customer, name, email, company, phone)
+
     def propose_payment(self, customer: str, amount: str, invoice_number: str = "",
                         paid_on: str = "", method: str = "") -> str:
         return self._app_write(self._bridge.propose_payment, customer, amount, invoice_number,

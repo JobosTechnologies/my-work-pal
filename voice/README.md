@@ -1736,6 +1736,17 @@ Phase C):
 - Switch: add `quickbooks_records` to `MWP_COMPOSIO_WRITES` (with
   `quickbooks`).
 
+**WP79d-1b-1: a new QuickBooks customer; edit waiting QuickBooks items.**
+
+- Tool: `propose_customer` (name, email, company, phone). A name already
+  in QuickBooks, active or inactive, is refused before queueing and before
+  the claim. QuickBooks refusing a vendor's or employee's name is said
+  plainly ("Nothing was added").
+- A waiting invoice, payment or new customer has an Edit form in the app.
+  An invoice stays on its customer and a payment on its invoice (by id).
+- Unpaid-invoice reads take up to 1,000 (QuickBooks' most in one read).
+- Same switch: `quickbooks_records`.
+
 ## Run the proof
 
 From the repo root, with the foundation venv:

@@ -116,6 +116,9 @@ _WRITE_TOOLS = {
                                   "customer, by name: amount, due_date (YYYY-MM-DD; ask if the "
                                   "owner didn't say), what it is for, and the owner's note on it "
                                   "if they gave one (it sends nothing)"),
+    "quickbooks.customer_create": ("propose_customer adds a new customer to QuickBooks, by the "
+                                   "name as it should show there, with their email, company "
+                                   "and phone if given (it reaches nobody)"),
     "quickbooks.record_payment": ("propose_payment records a payment a customer already made on "
                                   "one unpaid QuickBooks invoice: amount, the invoice number if "
                                   "they have more than one, the day and how they paid (it never "

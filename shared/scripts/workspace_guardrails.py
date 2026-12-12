@@ -87,6 +87,7 @@ WRITE_ACTIONS: frozenset[str] = frozenset({
     # WP79d-1a: QuickBooks records.
     "quickbooks.create_invoice",
     "quickbooks.record_payment",
+    "quickbooks.customer_create",   # WP79d-1b
 })
 
 # Explicit allowlist of read-only action IDs. confirm_action() permits these
@@ -165,6 +166,7 @@ SAFE_WRITE_ACTIONS: frozenset[str] = frozenset({
     "hubspot.deal_create",
     # WP79d-1a: a new QuickBooks invoice; nothing is sent. Undo: void it.
     "quickbooks.create_invoice",
+    "quickbooks.customer_create",   # WP79d-1b: a new customer; reaches nobody
     "mail.draft",
     "calendar.create",  # creates new event, doesn't modify existing
     "drive.upload",     # uploads new file
