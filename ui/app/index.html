@@ -1601,6 +1601,10 @@ body[data-view="customize"] .customview { display: block; }
 .ds .mwp-edit__input[aria-invalid="true"] { border-color: var(--danger); border-width: 2px; }
 .ds select.mwp-edit__input { appearance: none; -webkit-appearance: none; padding-right: 40px; text-overflow: ellipsis; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' stroke='%23888' stroke-width='1.5' fill='none'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 12px center; }
 .ds textarea.mwp-edit__input { resize: vertical; min-height: 6em; }
+.ds .mwp-edit__lines { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: var(--space-8); }
+.ds .mwp-edit__lines legend { font-size: 13px; color: var(--text-muted); padding: 0; margin-top: var(--space-8); }
+.ds .mwp-edit__line { display: grid; gap: var(--space-8); padding: var(--space-12) 0; border-top: 1px solid var(--control-border); }
+.ds .mwp-edit__line-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-8); font-size: 14px; font-weight: 600; margin: 0; }
 .ds .mwp-edit__foot { display: flex; flex-wrap: wrap; gap: var(--space-8); margin-top: var(--space-16); }
 .ds .mwp-draft { margin-top: var(--space-16); padding: var(--space-16); background: var(--surface-raised); border-radius: var(--radius-control); font-size: 14px; line-height: 21px; color: var(--text); white-space: pre-line; }
 .ds .mwp-attach { display: inline-flex; align-items: center; gap: 6px; margin-top: var(--space-12); font-size: 13px; color: var(--text); }
@@ -8649,7 +8653,8 @@ Sample Co</div>
       'hubspot.contact_create': [{ key: 'name', label: 'Name' }, { key: 'email', label: 'Email', type: 'email' }, { key: 'company', label: 'Company' }, { key: 'phone', label: 'Phone', type: 'tel' }],
       'hubspot.deal_create': [{ key: 'name', label: 'Deal name' }, { key: 'stage', label: 'Stage' }, { key: 'amount', label: 'Amount ($)', type: 'text' }, { key: 'close_date', label: 'Close date', type: 'date' }],
       // WP79d-1b: QuickBooks records.
-      'quickbooks.create_invoice': [{ key: 'amount', label: 'Amount before tax ($)', type: 'text' }, { key: 'due', label: 'Due date', type: 'date' }, { key: 'description', label: 'What it\u2019s for' }, { key: 'item', label: 'Product or service' }, { key: 'note', label: 'Note the customer sees', long: true }],
+      // WP79d-1c-2a: an invoice is edited as a list of lines (up to 10).
+      'quickbooks.create_invoice': [{ key: 'lines', label: 'Lines', type: 'lines' }, { key: 'due', label: 'Due date', type: 'date' }, { key: 'note', label: 'Note the customer sees', long: true }],
       'quickbooks.record_payment': [{ key: 'amount', label: 'Amount paid ($)', type: 'text' }, { key: 'paid_on', label: 'Date paid', type: 'date' }, { key: 'method', label: 'How they paid' }],
       // WP79d-1b-2: the invoice email: pick lists, filled when Edit opens.
       'quickbooks.send_invoice': [{ key: 'invoice', label: 'Invoice', type: 'select', other: 'Another invoice number\u2026', otherLabel: 'Invoice number' }, { key: 'send_to', label: 'Send to', type: 'address' }],
@@ -8857,10 +8862,133 @@ Sample Co</div>
         // WP79d-1c: an invoice past the list, by its number.
         var invOther = null, invOtherText = '', showInvOther = null;
         var OTHER = '__other__';
+        var editLines = null;
         EDIT_FORM[item.app_action].forEach(function(f){
           var id = 'edit-' + item.id + '-' + f.key;
           var label = make('label', 'mwp-edit__label', f.label);
           label.htmlFor = id;
+          if (f.type === 'lines'){
+            // WP79d-1c-2a: each line is a product or service (read fresh from
+            // QuickBooks when Edit opens), an amount, and what it's for.
+            var MAX_LINES = 10;
+            var box = make('fieldset', 'mwp-edit__lines');
+            box.appendChild(make('legend', null, 'Lines on the invoice'));
+            var rowsBox = make('div', null);
+            box.appendChild(rowsBox);
+            var addBtn = make('button', 'mwp-btn mwp-btn--secondary', 'Add a line');
+            addBtn.type = 'button';
+            box.appendChild(addBtn);
+            editBox.appendChild(box);
+            var lineRows = [], itemChoices = null, lineSeq = 0;
+            var fillItems = function(sel, keep){
+              if (!itemChoices) return;
+              var seen = false;
+              var current = sel.options[sel.selectedIndex];
+              sel.textContent = '';
+              if (!keep){
+                var pick = make('option', null, 'Pick a product or service');
+                pick.value = '';
+                sel.appendChild(pick);
+              }
+              itemChoices.forEach(function(c){
+                var op = make('option', null, c.label);
+                op.value = c.value;
+                if (c.value === keep){ op.selected = true; seen = true; }
+                sel.appendChild(op);
+              });
+              // Never switch an item quietly: one no longer listed stays shown.
+              if (keep && !seen && current){ sel.insertBefore(current, sel.firstChild); sel.value = keep; }
+            };
+            var renumber = function(){
+              lineRows.forEach(function(r, n){
+                r.head.firstChild.textContent = 'Line ' + (n + 1);
+                r.remove.setAttribute('aria-label', 'Remove line ' + (n + 1));
+                r.remove.hidden = lineRows.length === 1;
+              });
+              addBtn.disabled = lineRows.length >= MAX_LINES;
+            };
+            var addRow = function(l, moveFocus){
+              var n = ++lineSeq;
+              var rid = id + '-' + n;
+              var wrap = make('div', 'mwp-edit__line');
+              var head = make('p', 'mwp-edit__line-head');
+              head.appendChild(make('span', null, 'Line'));
+              var remove = make('button', 'mwp-btn mwp-btn--secondary', 'Remove');
+              remove.type = 'button';
+              head.appendChild(remove);
+              wrap.appendChild(head);
+              var itemLabel = make('label', 'mwp-edit__label', 'Product or service');
+              itemLabel.htmlFor = rid + '-item';
+              var sel = make('select', 'mwp-edit__input');
+              sel.id = rid + '-item';
+              if (l.item_id){
+                var cur = make('option', null, l.item || 'Item ' + l.item_id);
+                cur.value = l.item_id;
+                sel.appendChild(cur);
+              } else {
+                var none = make('option', null, 'Pick a product or service');
+                none.value = '';
+                sel.appendChild(none);
+              }
+              fillItems(sel, l.item_id || '');
+              var amtLabel = make('label', 'mwp-edit__label', 'Amount before tax ($)');
+              amtLabel.htmlFor = rid + '-amount';
+              var amt = make('input', 'mwp-edit__input');
+              amt.id = rid + '-amount';
+              amt.type = 'text';
+              amt.setAttribute('inputmode', 'decimal');
+              amt.value = l.amount || '';
+              var whatLabel = make('label', 'mwp-edit__label', 'What it\u2019s for');
+              whatLabel.htmlFor = rid + '-what';
+              var what = make('input', 'mwp-edit__input');
+              what.id = rid + '-what';
+              what.type = 'text';
+              what.maxLength = 200;
+              what.value = l.description || '';
+              [itemLabel, sel, amtLabel, amt, whatLabel, what].forEach(function(el){ wrap.appendChild(el); });
+              rowsBox.appendChild(wrap);
+              var row = { wrap: wrap, head: head, remove: remove, sel: sel, amt: amt, what: what };
+              remove.addEventListener('click', function(){
+                if (lineRows.length === 1) return;
+                var at = lineRows.indexOf(row);
+                lineRows.splice(at, 1);
+                rowsBox.removeChild(wrap);
+                renumber();
+                (lineRows[Math.max(0, at - 1)] || {}).sel.focus();
+              });
+              lineRows.push(row);
+              renumber();
+              if (moveFocus) sel.focus();
+            };
+            var start = [];
+            try { start = JSON.parse(String(item.edit.lines || '[]')); } catch (e) { start = []; }
+            if (!start.length) start = [{}];
+            start.forEach(function(l){ addRow(l, false); });
+            addBtn.addEventListener('click', function(){ if (lineRows.length < MAX_LINES) addRow({}, true); });
+            editLines = {
+              setItems: function(list){
+                itemChoices = list;
+                lineRows.forEach(function(r){ fillItems(r.sel, r.sel.value); });
+              },
+              pickers: function(){ return lineRows.map(function(r){ return r.sel; }); },
+              value: function(){
+                return JSON.stringify(lineRows.map(function(r){
+                  var op = r.sel.options[r.sel.selectedIndex];
+                  return { item_id: r.sel.value, item: op && r.sel.value ? op.textContent : '',
+                           amount: r.amt.value.replace(/^\s+|\s+$/g, ''),
+                           description: r.what.value.replace(/^\s+|\s+$/g, '') };
+                }));
+              },
+              missing: function(){
+                for (var i = 0; i < lineRows.length; i++){
+                  if (!lineRows[i].sel.value) return lineRows[i].sel;
+                  if (!lineRows[i].amt.value.replace(/\s+/g, '')) return lineRows[i].amt;
+                }
+                return null;
+              }
+            };
+            return;
+          }
           if (f.type === 'select' || f.type === 'address'){
             var sel = make('select', 'mwp-edit__input');
             sel.id = id;
@@ -9274,14 +9402,17 @@ Sample Co</div>
         var firstInput = editBox.querySelector('input,textarea,select');
         // WP79d-1b-2: the pick lists are read fresh from the app when Edit opens.
         var optionsLoading = false;
-        var pickers = function(){ return Object.keys(editHelp).map(function(k){ return editInputs[k]; }); };
+        var pickers = function(){
+          return Object.keys(editHelp).map(function(k){ return editInputs[k]; })
+            .concat(editLines ? editLines.pickers() : []);
+        };
         var optionsFailed = function(){
           var msg = 'Couldn\u2019t get the other choices from QuickBooks. You can still save with the ones shown, or tap Cancel, then Edit, to try again.';
           if (editHelp.invoice){ editHelp.invoice.textContent = msg; editHelp.invoice.hidden = false; }
           else setNote(msg);
         };
         var loadOptions = function(){
-          var needs = EDIT_FORM[item.app_action].some(function(f){ return f.type === 'select' || f.type === 'address'; });
+          var needs = EDIT_FORM[item.app_action].some(function(f){ return f.type === 'select' || f.type === 'address' || f.type === 'lines'; });
           if (!needs || optionsLoading) return;
           optionsLoading = true;
           var settled = function(){
@@ -9300,6 +9431,7 @@ Sample Co</div>
               return;
             }
             var o = res.data.options;
+            if (editLines && o.item) editLines.setItems(o.item);
             var inv = editInputs.invoice;
             if (inv && o.invoice && o.invoice.length){
               // Never switch the invoice quietly: if the current one isn't in
@@ -9368,6 +9500,19 @@ Sample Co</div>
           ev.preventDefault();
           var fields = {};
           Object.keys(editInputs).forEach(function(k){ fields[k] = editInputs[k].value; });
+          if (editLines){
+            var gap = editLines.missing();
+            if (gap){
+              setNote(gap.tagName === 'SELECT' ? 'Pick a product or service for each line.' : 'Give each line an amount.');
+              gap.setAttribute('aria-describedby', note.id);
+              gap.setAttribute('aria-invalid', 'true');
+              gap.addEventListener('input', function(){ gap.removeAttribute('aria-invalid'); }, { once: true });
+              gap.addEventListener('change', function(){ gap.removeAttribute('aria-invalid'); }, { once: true });
+              gap.focus();
+              return;
+            }
+            fields.lines = editLines.value();
+          }
           if (fields.invoice === OTHER){
             var num = String(invOther.value || '').replace(/^\s+|\s+$/g, '');
             if (!num){

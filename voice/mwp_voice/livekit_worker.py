@@ -653,9 +653,9 @@ class _FreeAgent:
                 return await asyncio.to_thread(self._mwp_state.propose_invoice_send, customer, invoice_number)
 
             @function_tool()
-            async def propose_invoice(self, customer: str, amount: str, due_date: str = "", description: str = "", item: str = "", note: str = "") -> str:
-                """Propose a new QuickBooks invoice for one customer, by name: amount (a number), due_date (YYYY-MM-DD; ask if the owner gave none), description (what it is for), item (a QuickBooks item name, only when asked which), note (the owner's own words on the invoice, if any). This queues it for approval; it creates and sends nothing."""
-                return await asyncio.to_thread(self._mwp_state.propose_invoice, customer, amount, due_date, description, item, note)
+            async def propose_invoice(self, customer: str, amount: str, due_date: str = "", description: str = "", item: str = "", note: str = "", more_lines: list[str] | None = None) -> str:
+                """Propose a new QuickBooks invoice for one customer, by name: amount (the first line's amount, a number, not the total), due_date (YYYY-MM-DD; ask if the owner gave none), description (what the first line is for), item (a QuickBooks item name, only when asked which), note (the owner's own words on the invoice, if any), more_lines (only for an invoice with more than one line: one entry per extra line, written "amount | item | what it's for", item and what it's for may be empty; up to 10 lines in all). This queues it for approval; it creates and sends nothing."""
+                return await asyncio.to_thread(self._mwp_state.propose_invoice, customer, amount, due_date, description, item, note, more_lines)
 
             @function_tool()
             async def propose_customer(self, name: str, email: str = "", company: str = "", phone: str = "") -> str:

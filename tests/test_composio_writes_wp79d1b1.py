@@ -185,7 +185,9 @@ def test_an_edited_invoice_stays_on_its_customer_and_waits_for_its_own_yes(api):
     old = state.pending_readback_id
     assert _item(bridge, old).card["edit"] == {
         "amount": "1200", "due": DUE, "description": "the kitchen consult",
-        "note": "Thanks for your business.", "item": "Consulting"}
+        "note": "Thanks for your business.", "item": "Consulting",
+        "lines": '[{"item_id":"1","item":"Consulting","amount":"1200",'
+                 '"description":"the kitchen consult"}]'}
     assert _item(bridge, old).card["edit_note"] == ("For Acme Builders. Wrong customer? Tap "
                                                    "Reject and ask again.")
     # The customer is read by id now, never by a name match.
@@ -289,7 +291,7 @@ def test_the_prompt_and_slack_name_the_new_customer_tool():
 
 def test_the_app_can_edit_the_quickbooks_records():
     html = (ROOT / "ui" / "app" / "index.html").read_text(encoding="utf-8")
-    for words in ("'quickbooks.create_invoice': [{ key: 'amount'",
+    for words in ("'quickbooks.create_invoice': [{ key: 'lines'",     # WP79d-1c-2a
                   "'quickbooks.record_payment': [{ key: 'amount'",
                   "'quickbooks.customer_create': [{ key: 'name'",
                   "Approve and add customer", "if (item.edit_note)"):

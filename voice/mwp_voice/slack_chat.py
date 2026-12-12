@@ -104,12 +104,15 @@ SLACK_TOOLS: dict[str, dict[str, Any]] = {
     ),
     "propose_invoice": _spec(
         "Queue a new QuickBooks invoice for one customer, by name, for the owner's approval: "
-        "amount (a number), due_date (YYYY-MM-DD; ask if none), description, item (a QuickBooks "
-        "item name, only when asked which), note (the owner's words on it). Nothing is created "
-        "or sent.",
+        "amount (the first line's amount, not the total), due_date (YYYY-MM-DD; ask if none), "
+        "description (what the first line is for), item (a QuickBooks item name, only when "
+        "asked which), note (the owner's words on it), more_lines (only for more than one "
+        "line: one entry per extra line, 'amount | item | what it's for'; up to 10 lines in "
+        "all). Nothing is created or sent.",
         customer=dict(_STR), amount=dict(_STR), due_date=dict(_STR, optional=True),
         description=dict(_STR, optional=True), item=dict(_STR, optional=True),
         note=dict(_STR, optional=True),
+        more_lines={"type": "array", "items": {"type": "string"}, "optional": True},
     ),
     "propose_customer": _spec(
         "Queue a new QuickBooks customer for the owner's approval, only when the owner says "
