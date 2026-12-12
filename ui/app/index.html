@@ -1598,6 +1598,7 @@ body[data-view="customize"] .customview { display: block; }
 .ds .mwp-edit__label { font-size: 13px; color: var(--text-muted); margin-top: var(--space-8); }
 .ds .mwp-edit__input { font: inherit; font-size: 16px; width: 100%; box-sizing: border-box; min-height: 44px; padding: var(--space-12); background: var(--surface); border: 1px solid var(--control-border); border-radius: var(--radius-control); color: var(--text); }
 .ds .mwp-edit__input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.ds .mwp-edit__input[aria-invalid="true"] { border-color: var(--danger); border-width: 2px; }
 .ds select.mwp-edit__input { appearance: none; -webkit-appearance: none; padding-right: 40px; text-overflow: ellipsis; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' stroke='%23888' stroke-width='1.5' fill='none'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 12px center; }
 .ds textarea.mwp-edit__input { resize: vertical; min-height: 6em; }
 .ds .mwp-edit__foot { display: flex; flex-wrap: wrap; gap: var(--space-8); margin-top: var(--space-16); }
@@ -8651,7 +8652,7 @@ Sample Co</div>
       'quickbooks.create_invoice': [{ key: 'amount', label: 'Amount before tax ($)', type: 'text' }, { key: 'due', label: 'Due date', type: 'date' }, { key: 'description', label: 'What it\u2019s for' }, { key: 'item', label: 'Product or service' }, { key: 'note', label: 'Note the customer sees', long: true }],
       'quickbooks.record_payment': [{ key: 'amount', label: 'Amount paid ($)', type: 'text' }, { key: 'paid_on', label: 'Date paid', type: 'date' }, { key: 'method', label: 'How they paid' }],
       // WP79d-1b-2: the invoice email: pick lists, filled when Edit opens.
-      'quickbooks.send_invoice': [{ key: 'invoice', label: 'Invoice', type: 'select' }, { key: 'send_to', label: 'Send to', type: 'address' }],
+      'quickbooks.send_invoice': [{ key: 'invoice', label: 'Invoice', type: 'select', other: 'Another invoice number\u2026', otherLabel: 'Invoice number' }, { key: 'send_to', label: 'Send to', type: 'address' }],
       'quickbooks.customer_create': [{ key: 'name', label: 'Customer name' }, { key: 'email', label: 'Email', type: 'email' }, { key: 'company', label: 'Company' }, { key: 'phone', label: 'Phone', type: 'tel' }]
     };
 
@@ -8853,6 +8854,8 @@ Sample Co</div>
         var editInputs = {};
         // WP79d-1b-2: pick lists, and an address that can also be typed.
         var editHelp = {}, editOther = null, editOtherNote = null, showOther = null;
+        // WP79d-1c: an invoice past the list, by its number.
+        var invOther = null, invOtherText = '', showInvOther = null;
         var OTHER = '__other__';
         EDIT_FORM[item.app_action].forEach(function(f){
           var id = 'edit-' + item.id + '-' + f.key;
@@ -8871,6 +8874,12 @@ Sample Co</div>
               other.value = OTHER;
               sel.appendChild(other);
             }
+            if (f.other){
+              invOtherText = f.other;
+              var otherInv = make('option', null, f.other);
+              otherInv.value = OTHER;
+              sel.appendChild(otherInv);
+            }
             editInputs[f.key] = sel;
             editBox.appendChild(label);
             editBox.appendChild(sel);
@@ -8880,6 +8889,39 @@ Sample Co</div>
             sel.setAttribute('aria-describedby', help.id);
             editHelp[f.key] = help;
             editBox.appendChild(help);
+            if (f.other){
+              var invLabel = make('label', 'mwp-edit__label', f.otherLabel);
+              invLabel.htmlFor = id + '-number';
+              invLabel.hidden = true;
+              invOther = make('input', 'mwp-edit__input');
+              invOther.id = id + '-number';
+              invOther.type = 'text';
+              invOther.setAttribute('autocomplete', 'off');
+              invOther.setAttribute('autocapitalize', 'off');
+              invOther.spellcheck = false;
+              invOther.maxLength = 21;
+              invOther.setAttribute('enterkeyhint', 'done');
+              invOther.hidden = true;
+              editBox.appendChild(invLabel);
+              editBox.appendChild(invOther);
+              showInvOther = function(on, moveFocus){
+                invLabel.hidden = invOther.hidden = !on;
+                if (on && moveFocus) invOther.focus();
+              };
+              var invSel = sel;
+              var clearInvOther = function(){
+                invOther.removeAttribute('aria-invalid');
+                invOther.removeAttribute('aria-describedby');
+              };
+              invSel.addEventListener('change', function(){
+                showInvOther(invSel.value === OTHER, true);
+                if (invSel.value !== OTHER){
+                  clearInvOther();
+                  if (note.textContent === 'Type the invoice number.') setNote('');
+                }
+              });
+              invOther.addEventListener('input', clearInvOther);
+            }
             if (f.type === 'address'){
               var otherLabel = make('label', 'mwp-edit__label', 'Address to send it to');
               otherLabel.htmlFor = id + '-other';
@@ -8892,7 +8934,7 @@ Sample Co</div>
               editOther.spellcheck = false;
               editOther.hidden = true;
               var custRow = (item.rows || []).filter(function(r){ return r[0] === 'Customer'; })[0];
-              editOtherNote = make('p', 'mwp-meta', 'Not on ' + (custRow ? custRow[1] : 'the customer') + '\u2019s record. Check the spelling. The invoice goes here after your PIN.');
+              editOtherNote = make('p', 'mwp-meta', 'Not on ' + (custRow ? custRow[1] : 'the customer') + '\u2019s record. Check the spelling. Only this invoice goes here, after your PIN. Their QuickBooks record isn\u2019t changed.');
               editOtherNote.id = id + '-other-note';
               editOtherNote.hidden = true;
               editOther.setAttribute('aria-describedby', editOtherNote.id);
@@ -9266,17 +9308,26 @@ Sample Co</div>
               var kept = inv.options[inv.selectedIndex];
               inv.textContent = '';
               var found = o.invoice.some(function(c){ return c.value === keep; });
-              if (!found && kept) inv.appendChild(kept);
+              if (!found && kept && keep !== OTHER) inv.appendChild(kept);
               o.invoice.forEach(function(c){
                 var op = make('option', null, c.label);
                 op.value = c.value;
                 if (c.value === keep) op.selected = true;
                 inv.appendChild(op);
               });
+              if (invOtherText){
+                var again = make('option', null, invOtherText);
+                again.value = OTHER;
+                inv.appendChild(again);
+              }
               inv.value = keep;
+              if (showInvOther) showInvOther(inv.value === OTHER, false);
             }
             if (editHelp.invoice && o.customer){
-              editHelp.invoice.textContent = 'Only ' + o.customer + '\u2019s unpaid invoices.';
+              var pick = invOtherText ? '\u201c' + invOtherText.replace('\u2026', '') + '\u201d' : '';
+              editHelp.invoice.textContent = (o.invoice && o.invoice.length)
+                ? 'Only ' + o.customer + '\u2019s unpaid invoices, newest first.' + (pick ? ' For an older one, pick ' + pick + '.' : '')
+                : o.customer + ' has no other unpaid invoices.' + (pick ? ' Pick ' + pick + ' to type one.' : '');
               editHelp.invoice.hidden = false;
             }
             var to = editInputs.send_to;
@@ -9298,7 +9349,7 @@ Sample Co</div>
               if (showOther) showOther(to.value === OTHER, false);
             }
             if (editOtherNote && o.customer){
-              editOtherNote.textContent = 'Not on ' + o.customer + '\u2019s record. Check the spelling. The invoice goes here after your PIN.';
+              editOtherNote.textContent = 'Not on ' + o.customer + '\u2019s record. Check the spelling. Only this invoice goes here, after your PIN. Their QuickBooks record isn\u2019t changed.';
             }
           }).catch(function(){ settled(); optionsFailed(); });
         };
@@ -9317,6 +9368,18 @@ Sample Co</div>
           ev.preventDefault();
           var fields = {};
           Object.keys(editInputs).forEach(function(k){ fields[k] = editInputs[k].value; });
+          if (fields.invoice === OTHER){
+            var num = String(invOther.value || '').replace(/^\s+|\s+$/g, '');
+            if (!num){
+              setNote('Type the invoice number.');
+              invOther.setAttribute('aria-describedby', note.id);
+              invOther.setAttribute('aria-invalid', 'true');
+              invOther.focus();
+              return;
+            }
+            fields.invoice = String(item.edit.invoice || '');
+            fields.invoice_number = num;
+          }
           if (fields.send_to === OTHER){
             var typed = String(editOther.value || '').replace(/^\s+|\s+$/g, '');
             if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(typed)){
@@ -9347,6 +9410,13 @@ Sample Co</div>
               refresh();
             } else if (res.status === 409 && res.data.error === 'not_changed'){
               setNote(res.data.message || 'Couldn\u2019t make that change. Your original is still here, unchanged.');
+              if (fields.invoice_number && invOther){
+                // The number the owner typed is what was refused: say so there.
+                invOther.setAttribute('aria-describedby', note.id);
+                invOther.setAttribute('aria-invalid', 'true');
+                invOther.focus();
+                return;
+              }
               Object.keys(editInputs).forEach(function(k){
                 editInputs[k].setAttribute('aria-describedby', (editHelp[k] ? editHelp[k].id + ' ' : '') + note.id);
               });

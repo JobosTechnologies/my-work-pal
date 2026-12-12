@@ -1345,7 +1345,8 @@ class VoiceBridge:
 
     def propose_payment(self, customer: str, amount: str, invoice_number: str = "",
                         paid_on: str = "", method: str = "") -> dict[str, Any]:
-        """WP79d-1a: queue a payment on one unpaid QuickBooks invoice (no charge)."""
+        """WP79d-1a: queue a payment on one unpaid QuickBooks invoice (no charge).
+        WP79d-1c: or over several of one customer's ("1050 and 1051"), oldest due first."""
         from . import app_writes
 
         return self._quickbooks_record(app_writes.PAYMENT, app_writes.plan_payment, customer,

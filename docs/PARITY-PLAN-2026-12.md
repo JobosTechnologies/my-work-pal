@@ -745,7 +745,7 @@ never chased.
 | Deals on the owner's own pipeline stages | WP79b-2 (done) | the week of 2026-12-14 |
 | Sending from Outlook after the yes (as with Gmail) | WP73 | the week of 2026-12-21 |
 | A written note from the owner's mailbox offered beside the invoice email | WP79b-2 (done) | the week of 2026-12-14 |
-| An invoice sent from the owner's own mailbox, in their words, with the QuickBooks invoice (QuickBooks' own email has no message field) | WP79d-1c | the week of 2026-12-28 |
+| An invoice sent from the owner's own mailbox, in their words, with the QuickBooks invoice (QuickBooks' own email has no message field) | WP79d-1c-3 (blocked on a sandbox check) | the week of 2027-01-11 |
 | Create an invoice; record a payment in QuickBooks | WP79d-1a (built) | the week of 2026-12-21 |
 | A standing weekly chase of unpaid invoices | WP79e (owner-set routines) | the week of 2026-12-21 |
 | Owner questions on any schedule and more than three (today: three, in the morning brief; MyCo runs plain-language jobs on any schedule) | WP79e (owner-set routines) | the week of 2026-12-21 |
@@ -1187,8 +1187,8 @@ When it's live, with the flag on:
 |---|---|---|
 | A customer who isn't in QuickBooks yet (today: "I can't find … in QuickBooks. Nothing was made.") | WP79d-1b-1 (built) | the week of 2026-12-21 |
 | Changing a waiting invoice or payment on the card (today: reject, then ask again) | WP79d-1b-1 (built) | the week of 2026-12-21 |
-| More than one line on an invoice | WP79d-1c | the week of 2026-12-28 |
-| One payment across several invoices | WP79d-1c | the week of 2026-12-28 |
+| More than one line on an invoice | WP79d-1c-2 | the week of 2026-12-28 |
+| One payment across several invoices | WP79d-1c-1 (built) | the week of 2026-12-28 |
 | One customer with more than 100 unpaid invoices: a payment is looked up among 100 of them only, so it can hear "no unpaid invoice" (nothing is recorded) | WP79d-1b-1 (built: up to 1,000) | the week of 2026-12-21 |
 
 **Deploy (RoseDen):** there are no new variables.
@@ -1286,11 +1286,11 @@ reaches the customer, is WP79d-1b-2.
 | Gap | Package | Date |
 |---|---|---|
 | Picking another invoice or billing address on the invoice email card, with pick lists in the edit form | WP79d-1b-2 (built) | the week of 2026-12-21 |
-| More than one line on an invoice | WP79d-1c | the week of 2026-12-28 |
-| One payment across several invoices | WP79d-1c | the week of 2026-12-28 |
-| One customer with more than 1,000 unpaid invoices: a payment is looked up among 1,000 of them only (nothing is recorded) | WP79d-1c | the week of 2026-12-28 |
-| An invoice sent from the owner's own mailbox in their words, with the QuickBooks invoice attached (`QUICKBOOKS_GET_INVOICE_PDF`'s output isn't documented; our mail send has no attachments yet) | WP79d-1c | the week of 2026-12-28 |
-| The owner's note set on an existing invoice before it is emailed (`QUICKBOOKS_UPDATE_SPARSE_INVOICE`'s fields aren't documented) | WP79d-1c | the week of 2026-12-28 |
+| More than one line on an invoice | WP79d-1c-2 | the week of 2026-12-28 |
+| One payment across several invoices | WP79d-1c-1 (built) | the week of 2026-12-28 |
+| One customer with more than 1,000 unpaid invoices: a payment is looked up among 1,000 of them only (nothing is recorded) | WP79d-1c-1 (built: found by number) | the week of 2026-12-28 |
+| An invoice sent from the owner's own mailbox in their words, with the QuickBooks invoice attached (`QUICKBOOKS_GET_INVOICE_PDF`'s output isn't documented; our mail send has no attachments yet) | WP79d-1c-3 (blocked on a sandbox check) | the week of 2027-01-11 |
+| The owner's note set on an existing invoice before it is emailed (`QUICKBOOKS_UPDATE_SPARSE_INVOICE`'s fields aren't documented) | WP79d-1c-3 (blocked on a sandbox check) | the week of 2027-01-11 |
 
 **Deploy (RoseDen):** there are no new variables.
 1. RoseDen confirms which services run the worker and the web.
@@ -1372,7 +1372,121 @@ reaches the customer, so it ships on its own, after WP79d-1b-1.
 
 | Gap | WP | Date |
 |---|---|---|
-| The invoice list shows a customer's 50 newest unpaid invoices; an older one can't be picked from it | WP79d-1c | the week of 2026-12-28 |
+| The invoice list shows a customer's 50 newest unpaid invoices; an older one can't be picked from it | WP79d-1c-1 (built: by number) | the week of 2026-12-28 |
+| After a send to a typed address, offer to save it as the customer's billing email (its own approval) | WP79d-1d | the week of 2027-01-04 |
+
+### WP79d-1c-1: one payment over several invoices, and invoices found by number
+
+The parts of WP79d-1c that need no new QuickBooks tool. It is stacked on
+WP79d-1b-2. It turns no switch on: QuickBooks writes stay exactly as they
+are set.
+
+**Do:**
+
+- **One payment over several invoices.** "Juniper paid $350 for 1050 and
+  1051" is one payment in QuickBooks with a line per invoice.
+  - The money goes oldest due first. Each invoice is paid in full until
+    the money runs out, so only the last may be part paid. With no due
+    date, the invoice date counts. Ties go by invoice date, then id.
+  - Every split is read back: "Recording $350 from Juniper Cafe, paid by
+    check on December 12, over 2 invoices, oldest due first: $300 on
+    invoice 1050, paying it in full; $50 on invoice 1051, leaving $30
+    owed. No card is charged and nothing goes to Juniper Cafe. Record it?"
+    With 4 or more, the ones paid in full are named once ("1060, 1061 and
+    1062 paid in full, and $50 on invoice 1063, leaving $50 owed"), so a
+    call doesn't run on. The card still shows every invoice.
+  - With no numbers, it covers them all only when the amount is exactly
+    everything the customer owes (10 invoices or fewer). Otherwise it
+    asks which, and says more than one is fine.
+  - Refused, with nothing recorded:
+    - more than the named invoices have left ("Is another invoice part of
+      it? Tell me its number, or record the extra $20 in QuickBooks
+      yourself.");
+    - money that runs out before an invoice the owner named;
+    - an invoice that is paid, unknown, or numbered twice in QuickBooks;
+    - more than 10 invoices ("One payment can cover up to 10 invoices.
+      Tell me the first 10 and what was paid on them, then the rest.");
+    - an unpaid invoice with no number among them (two would sound the
+      same in the read-back);
+    - mixed currencies.
+  - It is one QuickBooks payment, so it can't be half recorded. Each line
+    and the total come from the same rounded amounts, so QuickBooks keeps
+    no unapproved credit. `process_payment` is still always false.
+  - **Checked before the claim:** every invoice is read again (same
+    customer, same currency, same balance). Any that moved stops it all,
+    and the owner hears which.
+  - **The card** shows one row per invoice ("Invoice 1050: $300, paid in
+    full").
+  - **Editing** in the app changes the amount, date or method and splits
+    again over the same invoices. Other invoices mean reject and ask
+    again.
+  - The PIN is needed, as for every payment.
+- **Invoices found by number, directly.** A named invoice is read by its
+  number for that customer (`DocNumber = … AND CustomerRef = …`), not
+  looked for in a list. So a customer with more than 1,000 unpaid
+  invoices no longer hides one. Numbers keep the marks QuickBooks allows
+  ("2024/15", "A.7"); quotes and backslashes are dropped, so nothing leaves
+  the query's quotes. If the exact number isn't found, their unpaid
+  invoices are matched ignoring marks, as WP79d-1a did. "1050 1051" is two
+  numbers. A customer's unpaid invoices are read newest first
+  (`ORDERBY TxnDate DESC`), and with no number and more than 10 unpaid the
+  owner is asked for the numbers (no count is claimed).
+- **An invoice past the pick list.** The invoice email's Edit form has
+  "Another invoice number…", which shows a box. That number is looked up
+  among this customer's invoices only, and it must be unpaid.
+- **A typed address is for that invoice only.** The card, the read-back
+  and the form say "Only this invoice goes there; their record isn't
+  changed." The send path never writes the customer record.
+
+**Deploy (RoseDen):** there are no new variables. Merge after WP79d-1b-2.
+1. Before planning the proof, RoseDen confirms what `MWP_COMPOSIO_WRITES`
+   is set to on the pilot. This change doesn't touch it.
+2. Deploy the worker, then the web straight after. Either order fails
+   safe: older code refuses a payment over several invoices before the
+   claim. MetaMuse checks that its card is only unapprovable in the gap,
+   not broken.
+
+**Rollback:**
+1. Remove `quickbooks_records` from `MWP_COMPOSIO_WRITES`. That stops
+   payments, new invoices and new customers. Remove `quickbooks` too if
+   the invoice-number box misbehaves (that stops invoice emails).
+2. Before redeploying older code, reject any waiting payment over several
+   invoices. Older code would refuse it anyway; this only clears the
+   queue.
+
+**Proof:** in MetaMuse's QuickBooks sandbox, with the switches on there
+only, never on the pilot.
+1. Record one payment over two invoices. QuickBooks shows **one** Payment
+   with two linked lines, no unapplied amount, and both balances down by
+   the read-back's splits.
+2. **Negative:** queue a payment over two invoices, change one balance in
+   QuickBooks after the yes, then approve. Nothing is recorded, and both
+   balances are unchanged.
+3. Edit a waiting split payment's amount in the app. The new card splits
+   again as read back.
+4. Pick an invoice older than the newest 50 by its number, and email it.
+5. Email an invoice to a typed address. It arrives, and the customer's
+   record in QuickBooks is unchanged.
+6. A payment queued before the deploy still records.
+7. A fresh one-invoice payment named by its number records. This is the
+   first real run of the new `DocNumber … AND CustomerRef …` read.
+8. Open Edit on a waiting invoice email: the list starts with the newest
+   unpaid invoice (the new `ORDERBY TxnDate DESC`).
+
+The more-than-1,000-invoices case is proven by tests only (a fake list of
+1,000 without the invoice; the read by number still finds it). Until the
+proof runs, report WP79d-1c-1 as not proven.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| More than one line on an invoice (a line list in the edit form, items from QuickBooks) | WP79d-1c-2 | the week of 2026-12-28 |
+| The owner setting each invoice's share of a payment by hand (today: oldest due first) | WP79d-1c-2 | the week of 2026-12-28 |
+| A payment above what the invoices owe, kept as credit (today: refused) | WP79d-1c-2 | the week of 2026-12-28 |
+| After a send to a typed address, offer "Save this as the customer's billing email in QuickBooks?" (customer, current and proposed email; its own approval; skipping changes nothing) | WP79d-1d | the week of 2027-01-04 |
+| An invoice sent from the owner's own mailbox, in their words, with the QuickBooks PDF attached; the owner's note set on an existing invoice. **Blocked:** `QUICKBOOKS_GET_INVOICE_PDF` documents its output only as `data` (a string), and `QUICKBOOKS_UPDATE_SPARSE_INVOICE` documents only an `invoice` object (Id, SyncToken, fields not listed). Both need a live check in a QuickBooks sandbox connected through Composio, which the owner arranges | WP79d-1c-3 | the week of 2027-01-11, once the sandbox is connected |
+
 
 **Deploy (RoseDen):** there are no new variables. Merge after WP79d-1b-1.
 1. RoseDen confirms which services run the worker and the web.

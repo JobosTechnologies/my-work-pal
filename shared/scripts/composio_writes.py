@@ -787,7 +787,6 @@ MAX_DESCRIPTION = 200
 MAX_METHOD = 40
 MAX_UNPAID = 1000        # one customer's unpaid invoices: QuickBooks' most in one read
 _BILLABLE = ("Service", "NonInventory")   # never stock items: billing those moves inventory
-_DOC_NUMBER = re.compile(r"[^A-Za-z0-9-]")
 
 
 def _quoted_list(names: list[str]) -> str:
@@ -1024,25 +1023,110 @@ def _paid_day(words: Any, today: date) -> str:
 
 def _unpaid_for(root: Path, customer_id: str, env: Mapping[str, str] | None,
                 http: Any) -> list[Mapping[str, Any]]:
-    """This one customer's unpaid invoices (found by id, not by a name match)."""
+    """This one customer's unpaid invoices (found by id, not by a name match),
+    newest first, so a pick list's first rows really are the newest."""
     data = _read(root, "quickbooks", "QUICKBOOKS_QUERY_INVOICES", reads.QUICKBOOKS_VERSION,
                  {"query": f"SELECT * FROM Invoice WHERE CustomerRef = '{customer_id}' AND "
-                           f"Balance > '0' MAXRESULTS {MAX_UNPAID}"}, env, http)
+                           f"Balance > '0' ORDERBY TxnDate DESC MAXRESULTS {MAX_UNPAID}"},
+                 env, http)
     return [r for r in _invoice_rows(data) if _ref_value(r, "CustomerRef") == customer_id
             and Decimal(_invoice_fields(r)["balance"]) > 0]
 
 
-def _paid_in_full(root: Path, number: str, customer_id: str, env: Mapping[str, str] | None,
-                  http: Any) -> bool:
-    doc = _DOC_NUMBER.sub("", str(number or ""))[:21]
-    if not doc:
-        return False
+MAX_SPLITS = 10         # invoices one payment may be spread across
+_SPLIT_KEYS = {"invoice_id", "number", "balance", "amount"}
+_SEPARATORS = re.compile(r"(?i)\s*(?:,|;|&|\+|\band\b)\s*")
+
+
+# What an invoice number may carry into a query: no quote or backslash, so
+# nothing can break out of the quoted value. QuickBooks numbers like
+# "2024/15" or "A.7" keep their marks.
+_DOC_SAFE = re.compile(r"[^A-Za-z0-9 ./_-]")
+_DIGIT_RUNS = re.compile(r"^\d+(?:\s+\d+)+$")
+
+
+def _doc(words: Any) -> str:
+    return re.sub(r"\s+", " ", _DOC_SAFE.sub("", str(words or ""))).strip()[:21]
+
+
+def _numbers(words: Any) -> list[str]:
+    """The invoice numbers the owner said: "1050", "1050 and 1051", "#1050, #1051",
+    "1050 1051" (numbers apart by spaces only when each is all digits)."""
+    text = re.sub(r"(?i)\binvoices?\b|\bnumbers?\b|#", " ", str(words or ""))
+    out: list[str] = []
+    for part in _SEPARATORS.split(text):
+        part = part.strip()
+        pieces = part.split() if _DIGIT_RUNS.match(part) else [part]
+        for piece in pieces:
+            doc = _doc(piece)
+            if doc and doc not in out:
+                out.append(doc)
+    return out
+
+
+def _invoices_numbered(root: Path, customer_id: str, doc: str, env: Mapping[str, str] | None,
+                       http: Any) -> list[Mapping[str, Any]]:
+    """This customer's invoices with this number, paid or not, read directly
+    (not looked for among a list, so no limit on how many they have)."""
+    doc = _doc(doc)
+    if not doc or not _ID.match(customer_id):
+        return []
     data = _read(root, "quickbooks", "QUICKBOOKS_QUERY_INVOICES", reads.QUICKBOOKS_VERSION,
-                 {"query": f"SELECT * FROM Invoice WHERE DocNumber = '{doc}' MAXRESULTS 10"},
-                 env, http)
-    return any(_norm(r.get("DocNumber")) == _norm(doc)
-               and _ref_value(r, "CustomerRef") == customer_id
-               and Decimal(_invoice_fields(r)["balance"]) <= 0 for r in _invoice_rows(data))
+                 {"query": f"SELECT * FROM Invoice WHERE DocNumber = '{doc}' AND "
+                           f"CustomerRef = '{customer_id}' MAXRESULTS 10"}, env, http)
+    hits = [r for r in _invoice_rows(data) if _norm(r.get("DocNumber")) == _norm(doc)
+            and _ref_value(r, "CustomerRef") == customer_id]
+    if hits:
+        return hits
+    # Said a little differently ("2024 15" for "2024/15"): look among their
+    # unpaid invoices the way WP79d-1a did, ignoring marks on both sides.
+    return [r for r in _unpaid_for(root, customer_id, env, http)
+            if _norm(r.get("DocNumber")) == _norm(doc)]
+
+
+def _pay_order(row: Mapping[str, Any]) -> tuple[str, str, int, str]:
+    """Oldest due first; no due date counts from the invoice date; then the
+    invoice date, then the id, so the order never depends on how QuickBooks
+    answered."""
+    f = _invoice_fields(row)
+    made = str(row.get("TxnDate") or "")[:10]
+    return (f["due"] or made, made, int(f["invoice_id"]) if f["invoice_id"].isdigit() else 0,
+            f["invoice_id"])
+
+
+def _covered(out: list[Mapping[str, str]]) -> str:
+    names = [s["number"] for s in out]
+    if len(names) == 1:
+        return f"invoice {names[0]}"
+    return "invoices " + ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _split(value: str, rows: list[Mapping[str, Any]], customer: str,
+           app: bool = False) -> list[dict[str, str]]:
+    """The payment spread over these invoices, oldest due first: each paid in
+    full until the money runs out, so only the last may be part paid."""
+    left = Decimal(value)
+    out: list[dict[str, str]] = []
+    for row in sorted(rows, key=_pay_order):
+        f = _invoice_fields(row)
+        if left <= 0:
+            nxt = ("Reject it and ask again." if app else
+                   "Tell me just the invoices it's for.")
+            raise WriteRefused(f"{_money_of(value, f['currency'])} covers {_covered(out)} and "
+                               f"leaves nothing for invoice {f['number']}. Nothing was "
+                               f"recorded. {nxt}")
+        take = min(Decimal(f["balance"]), left).quantize(Decimal("0.01"))
+        out.append({"invoice_id": f["invoice_id"], "number": f["number"],
+                    "balance": f["balance"], "amount": f"{take.normalize():f}"})
+        left -= take
+    if left > 0:
+        total = sum((Decimal(s["balance"]) for s in out), Decimal(0))
+        cur = _invoice_fields(rows[0])["currency"]
+        raise WriteRefused(f"those invoices only have {_money_of(total, cur)} left together, so "
+                           f"I can't record {_money_of(value, cur)}. Nothing was recorded. Is "
+                           "another invoice part of it? Tell me its number, or record the "
+                           f"extra {_money_of(left, cur)} in QuickBooks yourself.")
+    return out
 
 
 def _which_invoice(customer: str, rows: list[Mapping[str, Any]]) -> str:
@@ -1054,7 +1138,8 @@ def _which_invoice(customer: str, rows: list[Mapping[str, Any]]) -> str:
             bits.append(f"due {_long_day(date.fromisoformat(f['due']))}")
         parts.append(", ".join(bits))
     listed = parts[0] if len(parts) == 1 else "; ".join(parts[:-1]) + "; and " + parts[-1]
-    return (f"{customer} has {len(rows)} unpaid invoices: {listed}. Which one did they pay?")
+    return (f"{customer} has {len(rows)} unpaid invoices: {listed}. Which one did they pay? "
+            "If it covers more than one, tell me each number.")
 
 
 def _invoice_name(number: str) -> str:
@@ -1063,11 +1148,17 @@ def _invoice_name(number: str) -> str:
 
 def plan_payment(root: Path, customer: Any, amount: Any, number: Any = "", paid_on: Any = "",
                  method: Any = "", *, today: date, env: Mapping[str, str] | None = None,
-                 http: Any = None, invoice_id: str | None = None) -> dict[str, Any]:
-    """A payment the customer already made, recorded on one unpaid invoice.
-    Never a charge: ``process_payment`` is always false (see ``AppWriter.call``).
-    ``invoice_id``: a change made in the app stays on the same invoice."""
+                 http: Any = None, invoice_id: str | None = None,
+                 invoice_ids: list[str] | None = None) -> dict[str, Any]:
+    """A payment the customer already made, recorded on one unpaid invoice,
+    or (WP79d-1c) spread over several of the same customer's, oldest due
+    first. Never a charge: ``process_payment`` is always false (see
+    ``AppWriter.call``). ``invoice_id`` / ``invoice_ids``: a change made in
+    the app stays on the same invoice, or the same invoices."""
     record = _record(root, "quickbooks")
+    if invoice_ids is not None:
+        return _plan_split_edit(root, record, amount, paid_on, method, invoice_ids,
+                                today=today, env=env, http=http)
     if invoice_id is None and len(_norm(reads.clean_name(str(customer or "")))) < 2:
         raise WriteRefused("which customer paid? Tell me their name.")
     value = _amount(amount)
@@ -1088,21 +1179,43 @@ def plan_payment(root: Path, customer: Any, amount: Any, number: Any = "", paid_
     else:
         found = _find_customer(root, customer, env, http, nothing="recorded")
         customer_id = str(found["Id"])
-        rows = _unpaid_for(root, customer_id, env, http)
-        want_number = _norm(number)
-        if want_number:
-            rows = [r for r in rows if _norm(r.get("DocNumber")) == want_number]
-        if not rows:
-            if want_number and _paid_in_full(root, str(number), customer_id, env, http):
-                raise WriteRefused(f"Invoice {_one_line(number, 30)} is already paid in full. "
+        name = _one_line(reads._plain(found.get("DisplayName")), MAX_NAME)
+        wanted = _numbers(number)
+        if len(wanted) > MAX_SPLITS:
+            raise WriteRefused(_TOO_MANY)
+        if wanted:
+            rows = []
+            for doc in wanted:
+                hits = _invoices_numbered(root, customer_id, doc, env, http)
+                if not hits:
+                    raise WriteRefused(f"QuickBooks shows no invoice {doc} for {name}. Nothing "
+                                       "was recorded.")
+                if len(hits) > 1:
+                    raise WriteRefused(f"{name} has more than one invoice numbered {doc} in "
+                                       "QuickBooks. Nothing was recorded. Record this one in "
+                                       "QuickBooks itself.")
+                if Decimal(_invoice_fields(hits[0])["balance"]) <= 0:
+                    raise WriteRefused(f"Invoice {doc} is already paid in full. Nothing was "
+                                       "recorded.")
+                rows.append(hits[0])
+        else:
+            rows = _unpaid_for(root, customer_id, env, http)
+            if not rows:
+                raise WriteRefused("QuickBooks shows no unpaid invoice for that customer. "
                                    "Nothing was recorded.")
-            raise WriteRefused("QuickBooks shows no unpaid invoice for that customer"
-                               + (" with that number" if want_number else "")
-                               + ". Nothing was recorded.")
+            if len(rows) > 1:
+                total = sum((Decimal(_invoice_fields(r)["balance"]) for r in rows), Decimal(0))
+                if len(rows) > MAX_SPLITS:
+                    # The read stops at 1,000, so never say a count.
+                    raise WriteRefused(f"{name} has more than 10 unpaid invoices. Which ones "
+                                       "did they pay? Tell me the invoice numbers.")
+                if Decimal(value) != total:
+                    raise WriteRefused(_which_invoice(name, rows))
+                # The amount is exactly everything they owe: it pays them all.
+        if len(rows) > 1:
+            return _split_payment(record, customer_id, name, value, rows, day, how)
         fields = _invoice_fields(rows[0])
-        fields["customer"] = _one_line(reads._plain(found.get("DisplayName")), MAX_NAME)
-    if len(rows) > 1:
-        raise WriteRefused(_which_invoice(fields["customer"], rows))
+        fields["customer"] = name
     if not _ID.match(fields["invoice_id"]):
         raise WriteRefused("QuickBooks answered in a way I can't read.")
     balance = Decimal(fields["balance"])
@@ -1115,6 +1228,61 @@ def plan_payment(root: Path, customer: Any, amount: Any, number: Any = "", paid_
             "number": fields["number"], "customer_id": customer_id,
             "customer": fields["customer"], "amount": value, "balance": fields["balance"],
             "currency": fields["currency"] or "USD", "paid_on": day, "method": how}
+
+
+_TOO_MANY = ("One payment can cover up to 10 invoices. Tell me the first 10 and what was paid "
+             "on them, then the rest. Nothing was recorded.")
+
+
+def _split_payment(record: Mapping[str, Any], customer_id: str, name: str, value: str,
+                   rows: list[Mapping[str, Any]], day: str, how: str,
+                   app: bool = False) -> dict[str, Any]:
+    """WP79d-1c: one payment over several of one customer's invoices."""
+    if not 2 <= len(rows) <= MAX_SPLITS:
+        raise WriteRefused(_TOO_MANY)
+    if any(not _invoice_fields(r)["number"] for r in rows):
+        # Read back, two of them would sound the same.
+        raise WriteRefused(f"one of {name}'s unpaid invoices has no number in QuickBooks, so I "
+                           "can't tell them apart when I read it back. Record this payment in "
+                           "QuickBooks itself. Nothing was recorded.")
+    if len({str(r.get("Id")) for r in rows}) != len(rows):
+        raise WriteRefused("you named the same invoice twice. Tell me each invoice once.")
+    if any(_ref_value(r, "CustomerRef") != customer_id or
+           not _ID.match(_invoice_fields(r)["invoice_id"]) for r in rows):
+        raise WriteRefused(f"those invoices aren't all {name}'s. Nothing was recorded.")
+    currencies = {(_invoice_fields(r)["currency"] or "USD").upper() for r in rows}
+    if len(currencies) > 1:
+        raise WriteRefused("those invoices are in different currencies. Record each one on its "
+                           "own. Nothing was recorded.")
+    splits = _split(value, rows, name, app)
+    return {"account": str(record["connected_account_id"]), "customer_id": customer_id,
+            "customer": name, "amount": value, "currency": currencies.pop(),
+            "paid_on": day, "method": how, "splits": splits}
+
+
+def _plan_split_edit(root: Path, record: Mapping[str, Any], amount: Any, paid_on: Any,
+                     method: Any, invoice_ids: list[str], *, today: date,
+                     env: Mapping[str, str] | None, http: Any) -> dict[str, Any]:
+    """An app edit of a payment over several invoices: the same invoices,
+    re-read and re-split. Adding or swapping invoices means reject and ask."""
+    value = _amount(amount)
+    if not value or Decimal(value) <= 0:
+        raise WriteRefused("how much did they pay?")
+    day = _paid_day(paid_on, today)
+    how = _one_line(reads._plain(method), MAX_METHOD).lower()
+    if not all(_ID.match(str(i)) for i in invoice_ids):
+        raise WriteRefused("QuickBooks answered in a way I can't read.")
+    rows = [_read_invoice(root, str(i), env, http) for i in invoice_ids]
+    customer_id = _ref_value(rows[0], "CustomerRef")
+    if not _ID.match(customer_id):
+        raise WriteRefused("QuickBooks answered in a way I can't read.")
+    for row in rows:
+        f = _invoice_fields(row)
+        if Decimal(f["balance"]) <= 0:
+            raise WriteRefused(f"{_invoice_name(f['number'])} is already paid in full. Reject "
+                               "it and ask again.")
+    return _split_payment(record, customer_id, _invoice_fields(rows[0])["customer"], value,
+                          rows, day, how, app=True)
 
 
 _BAD_NAME = re.compile(r"[:\t\n]")    # QuickBooks refuses these in a display name
@@ -1254,8 +1422,8 @@ def edit_options(root: Path, action_type: str, payload: Mapping[str, Any], *,
 
 
 def plan_invoice_resend(root: Path, old: Mapping[str, Any], invoice_id: Any, send_to: Any, *,
-                        env: Mapping[str, str] | None = None, http: Any = None
-                        ) -> dict[str, Any]:
+                        env: Mapping[str, str] | None = None, http: Any = None,
+                        number: Any = "") -> dict[str, Any]:
     """A changed invoice email: another of the same customer's unpaid
     invoices, and/or another address. The customer is the old invoice's
     (read fresh), never one the form names. Whether the address is on the
@@ -1271,6 +1439,19 @@ def plan_invoice_resend(root: Path, old: Mapping[str, Any], invoice_id: Any, sen
     before = _read_invoice(root, str(old["invoice_id"]), env, http)
     _same_customer(before, old)
     customer_id = _ref_value(before, "CustomerRef")
+    if str(number or "").strip():
+        # WP79d-1c: an invoice past the pick list, by its number, among this
+        # customer's invoices only (read directly, so any of them).
+        doc = _doc(number)
+        hits = _invoices_numbered(root, customer_id, doc, env, http) if doc else []
+        if len(hits) != 1:
+            raise WriteRefused(f"{old['customer']} has no invoice {_one_line(number, 30)} in "
+                               "QuickBooks. Check the number." if not hits else
+                               f"{old['customer']} has more than one invoice numbered {doc}. "
+                               "Send it from QuickBooks itself.")
+        wanted = str(hits[0].get("Id") or "")
+        if not _ID.match(wanted):
+            raise WriteRefused("QuickBooks answered in a way I can't read.")
     row = before if wanted == str(old["invoice_id"]) else _read_invoice(root, wanted, env, http)
     if not _ID.match(customer_id) or _ref_value(row, "CustomerRef") != customer_id:
         raise WriteRefused(f"that invoice isn't {old['customer']}'s. Pick one of theirs.")
@@ -1297,7 +1478,48 @@ def plan_invoice_resend(root: Path, old: Mapping[str, Any], invoice_id: Any, sen
 # WP79d-1b-2: an invoice email to an address the owner typed in the app
 # carries ``on_record: False``; one to an address on the customer's record
 # keeps the WP79d-1a shape, so items queued before the deploy still run.
-_ALT_KEYS = {SEND_INVOICE: _KEYS[SEND_INVOICE] | {"on_record"}}
+_ALT_KEYS = {SEND_INVOICE: _KEYS[SEND_INVOICE] | {"on_record"},
+             # WP79d-1c: one payment over several invoices.
+             PAYMENT: {"account", "customer_id", "customer", "amount", "currency", "paid_on",
+                       "method", "splits"}}
+
+
+def _split_of(payload: Mapping[str, Any]) -> list[Mapping[str, Any]] | None:
+    """The invoices a payment is spread over, or None for one invoice."""
+    splits = payload.get("splits")
+    return splits if isinstance(splits, list) else None
+
+
+def _split_names(payload: Mapping[str, Any]) -> str:
+    names = [_invoice_name(s["number"]).lower().replace("invoice ", "") for s in payload["splits"]]
+    return "invoices " + (" and ".join(names) if len(names) < 3
+                          else ", ".join(names[:-1]) + " and " + names[-1])
+
+
+def _split_left(s: Mapping[str, Any]) -> Decimal:
+    return Decimal(str(s["balance"])) - Decimal(str(s["amount"]))
+
+
+def _split_bit(payload: Mapping[str, Any], s: Mapping[str, Any]) -> str:
+    left = _split_left(s)
+    tail = ("paying it in full" if left <= 0 else
+            f"leaving {_money_of(left, payload['currency'])} owed")
+    return (f"{_money_of(s['amount'], payload['currency'])} on "
+            f"{_invoice_name(s['number']).lower()}, {tail}")
+
+
+def _split_spoken(payload: Mapping[str, Any]) -> str:
+    """Each part; with 4 or more, the ones paid in full are named once, so a
+    call doesn't run on (the card still shows every row)."""
+    splits = payload["splits"]
+    if len(splits) < 4:
+        return "; ".join(_split_bit(payload, s) for s in splits)
+    full = [s["number"] for s in splits if _split_left(s) <= 0]
+    part = [s for s in splits if _split_left(s) > 0]
+    listed = full[0] if len(full) == 1 else ", ".join(full[:-1]) + " and " + full[-1]
+    if not part:
+        return f"{listed}, all paid in full"
+    return f"{listed} paid in full, and {_split_bit(payload, part[0])}"
 
 
 def owns(action_type: str, payload: Any) -> bool:
@@ -1330,6 +1552,9 @@ def summary(action_type: str, payload: Mapping[str, Any]) -> str:
                 f"{payload['customer']} in QuickBooks")
     if action_type == NEW_CUSTOMER:
         return f"Add {payload['display_name']} to QuickBooks as a customer"
+    if action_type == PAYMENT and _split_of(payload) is not None:
+        return (f"Record {_money_of(payload['amount'], payload['currency'])} from "
+                f"{payload['customer']} on {len(payload['splits'])} invoices")
     if action_type == PAYMENT:
         return (f"Record {_money_of(payload['amount'], payload['currency'])} from "
                 f"{payload['customer']} on {_invoice_name(payload['number']).lower()}")
@@ -1414,6 +1639,12 @@ def readback(action_type: str, payload: Mapping[str, Any]) -> str:
                     f"{', '.join(labelled)}. Nothing goes to them. Add them?")
         return (f"Add {payload['display_name']} to QuickBooks as a customer. Nothing goes to "
                 "them. Add them?")
+    if action_type == PAYMENT and _split_of(payload) is not None:
+        return (f"Recording {_money_of(payload['amount'], payload['currency'])} from "
+                f"{payload['customer']}, {_paid_how(payload)}, over "
+                f"{len(payload['splits'])} invoices, oldest due first: "
+                f"{_split_spoken(payload)}. No card is charged and nothing goes to "
+                f"{payload['customer']}. Record it?")
     if action_type == PAYMENT:
         left = _left_after(payload)
         after = (f"That leaves {_money_of(left, payload['currency'])} owed." if left > 0
@@ -1444,8 +1675,8 @@ def readback(action_type: str, payload: Mapping[str, Any]) -> str:
     where = (f"{payload['send_to']}, an address that isn't on {payload['customer']}'s record"
              if _typed(payload) else payload["send_to"])
     # No "again": an invoice picked in Edit may never have been emailed.
-    ending = ("Check that address before your PIN." if _typed(payload)
-              else "This one reaches your customer.")
+    ending = ("Only this invoice goes there. Their record isn't changed. Check that address "
+              "before your PIN." if _typed(payload) else "This one reaches your customer.")
     return (f"To confirm: QuickBooks will email {number} to {where}: "
             f"{_invoice_line(payload)}. {ending}")
 
@@ -1475,6 +1706,10 @@ def readback_marks(action_type: str, payload: Mapping[str, Any]) -> tuple[str, .
                 _long_day(date.fromisoformat(payload["due"])))
     if action_type == NEW_CUSTOMER:
         return tuple(x for x in (payload["display_name"], payload["email"]) if x)
+    if action_type == PAYMENT and _split_of(payload) is not None:
+        part = [s for s in payload["splits"] if _split_left(s) > 0]
+        return (payload["customer"], _money_of(payload["amount"], payload["currency"])) + tuple(
+            _money_of(s["amount"], payload["currency"]) for s in part)
     if action_type == PAYMENT:
         return tuple(x for x in (payload["customer"], payload["number"],
                                  _money_of(payload["amount"], payload["currency"])) if x)
@@ -1492,6 +1727,8 @@ def undo_line(action_type: str, payload: Mapping[str, Any]) -> str:
         return "make the customer inactive in QuickBooks (QuickBooks can't delete customers)."
     if action_type == NEW_INVOICE:
         return "void or delete the invoice in QuickBooks."
+    if action_type == PAYMENT and _split_of(payload) is not None:
+        return "delete the payment in QuickBooks; every invoice's balance goes back."
     if action_type == PAYMENT:
         return "delete the payment in QuickBooks; the invoice's balance goes back."
     if action_type == DEAL_UPDATE:
@@ -1541,6 +1778,18 @@ def card_fields(action_type: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         rows = [r for r in (["New customer", payload["display_name"]],
                             ["Email", payload["email"]], ["Company", payload["company"]],
                             ["Phone", payload["phone"]]) if r[1]]
+    elif action_type == PAYMENT and _split_of(payload) is not None:
+        paid = _long_day(date.fromisoformat(payload["paid_on"]))
+        rows = [["Payment from", payload["customer"]],
+                ["Amount", _money_of(payload["amount"], payload["currency"])],
+                ["Paid", f"{paid}, by {payload['method']}" if payload["method"] else paid]]
+        for s in payload["splits"]:
+            left = Decimal(str(s["balance"])) - Decimal(str(s["amount"]))
+            rows.append([_invoice_name(s["number"]) if s["number"] else "Invoice (no number)",
+                         f"{_money_of(s['amount'], payload['currency'])}" +
+                         (", paid in full" if left <= 0 else
+                          f" paid, {_money_of(left, payload['currency'])} still owed")])
+        rows.append(["Card charged", "No"])
     elif action_type == PAYMENT:
         paid = _long_day(date.fromisoformat(payload["paid_on"]))
         rows = [["Payment on invoice", payload["number"] or "has no number"],
@@ -1554,7 +1803,8 @@ def card_fields(action_type: str, payload: Mapping[str, Any]) -> dict[str, Any]:
                 ["Customer", payload["customer"]], ["Amount", _invoice_line(payload)],
                 ["Send to", payload["send_to"]]]
         if _typed(payload):
-            rows.append(["Check", f"Not on {payload['customer']}'s record. Check the spelling."])
+            rows.append(["Check", f"Not on {payload['customer']}'s record. Check the spelling. "
+                                  "Only this invoice goes there. Their record isn't changed."])
     card = {"kind": "app", "app_action": action_type, "rows": rows,
             "undo": undo_line(action_type, payload)}
     if action_type in REVISABLE:
@@ -1566,6 +1816,9 @@ def card_fields(action_type: str, payload: Mapping[str, Any]) -> dict[str, Any]:
                                  "ask again.")
         elif action_type == SEND_INVOICE:
             card["edit_labels"] = {"invoice": invoice_label(payload)}
+        elif action_type == PAYMENT and _split_of(payload) is not None:
+            card["edit_note"] = (f"Over {_split_names(payload)} for {payload['customer']}, "
+                                 "oldest due first. Other invoices? Tap Reject and ask again.")
         elif action_type == PAYMENT:
             card["edit_note"] = (f"On {_invoice_name(payload['number']).lower()} for "
                                  f"{payload['customer']}. Wrong invoice? Tap Reject and ask "
@@ -1591,7 +1844,8 @@ EDIT_FIELDS = {
     NEW_CUSTOMER: ("name", "email", "company", "phone"),
     # WP79d-1b-2: another of the same customer's unpaid invoices, and the
     # address: one on their record, or one the owner types in the app.
-    SEND_INVOICE: ("invoice", "send_to"),
+    # WP79d-1c: or an invoice past the list, by its number.
+    SEND_INVOICE: ("invoice", "send_to", "invoice_number"),
 }
 _ON_DEAL = (DEAL_UPDATE, NOTE, TASK)
 MAX_FIELD = MAX_BODY + 100
@@ -1634,7 +1888,8 @@ def edit_values(action_type: str, payload: Mapping[str, Any]) -> dict[str, str]:
         return {"name": payload["display_name"], "email": payload["email"],
                 "company": payload["company"], "phone": payload["phone"]}
     if action_type == SEND_INVOICE:
-        return {"invoice": str(payload["invoice_id"]), "send_to": payload["send_to"]}
+        return {"invoice": str(payload["invoice_id"]), "send_to": payload["send_to"],
+                "invoice_number": ""}
     return {}
 
 
@@ -1676,6 +1931,14 @@ def revise(root: Path, action_type: str, payload: Mapping[str, Any],
                                   description=f["description"], item=f["item"], memo=f["note"],
                                   today=today, env=env, http=http,
                                   customer_id=str(payload["customer_id"]))
+    elif action_type == PAYMENT and _split_of(payload) is not None:
+        new = plan_payment(root, None, f["amount"], paid_on=f["paid_on"], method=f["method"],
+                           today=today, env=env, http=http,
+                           invoice_ids=[str(s["invoice_id"]) for s in payload["splits"]])
+        new["customer"] = payload["customer"]   # the name the owner was shown
+        if new["customer_id"] != payload["customer_id"]:
+            raise WriteRefused("those invoices belong to someone else now. Reject it and ask "
+                               "again.")
     elif action_type == PAYMENT:
         new = plan_payment(root, None, f["amount"], paid_on=f["paid_on"], method=f["method"],
                            today=today, env=env, http=http,
@@ -1688,7 +1951,8 @@ def revise(root: Path, action_type: str, payload: Mapping[str, Any],
         new = plan_customer(root, f["name"], f["email"], f["company"], f["phone"], env=env,
                             http=http)
     elif action_type == SEND_INVOICE:
-        new = plan_invoice_resend(root, payload, f["invoice"], f["send_to"], env=env, http=http)
+        new = plan_invoice_resend(root, payload, f["invoice"], f["send_to"], env=env, http=http,
+                                  number=f["invoice_number"])
     else:
         new = plan_new_deal(root, f["name"], amount=f["amount"], close_date=f["close_date"],
                             stage=f["stage"], today=today, env=env, http=http)
@@ -1721,6 +1985,17 @@ def done_line(action_type: str, payload: Mapping[str, Any],
     if action_type == NEW_CUSTOMER:
         return (f"{payload['display_name']} is in QuickBooks. Want me to make their invoice "
                 "now?")
+    if action_type == PAYMENT and _split_of(payload) is not None:
+        owed = [(s, Decimal(str(s["balance"])) - Decimal(str(s["amount"])))
+                for s in payload["splits"]]
+        part = [(s, left) for s, left in owed if left > 0]
+        if part:
+            s, left = part[0]
+            return (f"Recorded over {len(owed)} invoices. {_money_of(left, payload['currency'])} "
+                    f"is still owed on {_invoice_name(s['number']).lower()}.")
+        if len(owed) == 2:
+            return "Recorded. Both invoices are paid in full."
+        return f"Recorded. All {len(owed)} invoices are paid in full."
     if action_type == PAYMENT:
         left = _left_after(payload)
         name = _invoice_name(payload["number"]).lower()
@@ -1772,6 +2047,10 @@ def unconfirmed_line(action_type: str, payload: Mapping[str, Any], created: bool
     if action_type == NEW_CUSTOMER:
         return (f"I couldn't confirm {payload['display_name']} was added. Please search "
                 "QuickBooks before asking again, so there aren't two.")
+    if action_type == PAYMENT and _split_of(payload) is not None:
+        return (f"I couldn't confirm the payment was recorded. Please check "
+                f"{_split_names(payload)} in QuickBooks before asking again, so it isn't "
+                "recorded twice.")
     if action_type == PAYMENT:
         return (f"I couldn't confirm the payment was recorded. Please check "
                 f"{_invoice_name(payload['number']).lower()} in QuickBooks before asking again, "
@@ -1902,6 +2181,8 @@ def _qb_record_problem(action_type: str, payload: Mapping[str, Any]) -> str | No
                 isinstance(s, str) and 0 < len(s) <= 30 for s in today):
             return "it can't be checked for a second invoice"
         return None
+    if _split_of(payload) is not None or "splits" in payload:
+        return _splits_problem(payload, amount)
     if not _ID.match(str(payload["invoice_id"])):
         return "it names no invoice"
     try:
@@ -1911,6 +2192,46 @@ def _qb_record_problem(action_type: str, payload: Mapping[str, Any]) -> str | No
         return "it has no balance or no date"
     if amount > balance:
         return "it is more than the invoice has left"
+    if len(str(payload["method"])) > MAX_METHOD:
+        return "its text is too long for QuickBooks"
+    return None
+
+
+def _splits_problem(payload: Mapping[str, Any], amount: Decimal) -> str | None:
+    """WP79d-1c: a payment over several invoices, checked exactly."""
+    splits = payload["splits"]
+    if not isinstance(splits, list) or not 2 <= len(splits) <= MAX_SPLITS:
+        return "it names no invoice"
+    seen: set[str] = set()
+    total = Decimal(0)
+    for s in splits:
+        if not isinstance(s, Mapping) or set(s) != _SPLIT_KEYS:
+            return "it names no invoice"
+        invoice_id = str(s["invoice_id"])
+        if not _ID.match(invoice_id) or invoice_id in seen:
+            return "it names no invoice"
+        seen.add(invoice_id)
+        if not isinstance(s["number"], str) or len(s["number"]) > 30:
+            return "it names no invoice"
+        try:
+            part, balance = Decimal(str(s["amount"])), Decimal(str(s["balance"]))
+        except InvalidOperation:
+            return "it has no balance or no date"
+        if not (part.is_finite() and balance.is_finite()):
+            return "it has no balance or no date"
+        if part <= 0 or part != part.quantize(Decimal("0.01")):
+            return "it names no amount"
+        if part > balance:
+            return "it is more than the invoice has left"
+        total += part
+    if total != amount:
+        return "its parts don't add up to the payment"
+    if not re.fullmatch(r"[A-Z]{3}", str(payload["currency"])):
+        return "it names no currency"
+    try:
+        date.fromisoformat(str(payload["paid_on"]))
+    except ValueError:
+        return "it has no balance or no date"
     if len(str(payload["method"])) > MAX_METHOD:
         return "its text is too long for QuickBooks"
     return None
@@ -2065,16 +2386,29 @@ class AppWriter:
         return None
 
     def _payment_moved(self, payload: Mapping[str, Any]) -> str | None:
-        row = _read_invoice(self._root, str(payload["invoice_id"]), self._env, self._http,
+        if _split_of(payload) is not None:
+            # Every invoice is read again; any that moved stops the whole payment.
+            for s in payload["splits"]:
+                moved = self._one_payment_moved(payload, s)
+                if moved:
+                    return moved
+            return None
+        return self._one_payment_moved(payload, payload)
+
+    def _one_payment_moved(self, payload: Mapping[str, Any],
+                           part: Mapping[str, Any]) -> str | None:
+        row = _read_invoice(self._root, str(part["invoice_id"]), self._env, self._http,
                             str(payload["account"]))
         fields = _invoice_fields(row)
-        name = _invoice_name(payload["number"])
+        name = _invoice_name(part["number"])
         if _ref_value(row, "CustomerRef") != str(payload["customer_id"]):
+            return f"{name} changed in QuickBooks since I read it back. Ask me again."
+        if fields["currency"] and fields["currency"].upper() != str(payload["currency"]).upper():
             return f"{name} changed in QuickBooks since I read it back. Ask me again."
         now = Decimal(fields["balance"])
         if now <= 0:
             return f"{name} is already paid in full."
-        if now != Decimal(str(payload["balance"])):
+        if now != Decimal(str(part["balance"])):
             return (f"{name} changed since I read it back. It now has "
                     f"{_money_of(now, payload['currency'])} left. Tell me the amount again.")
         return None
@@ -2133,11 +2467,17 @@ class AppWriter:
             if payload["phone"]:
                 arguments["PrimaryPhone"] = {"FreeFormNumber": payload["phone"]}
         elif action_type == PAYMENT:
-            amount = float(Decimal(payload["amount"]))
             note = "Recorded by WorkPal" + (f": {payload['method']}" if payload["method"] else "")
-            arguments = {"customer_id": str(payload["customer_id"]), "total_amt": amount,
-                         "lines": [{"Amount": amount, "LinkedTxn": [
-                             {"TxnId": str(payload["invoice_id"]), "TxnType": "Invoice"}]}],
+            # Each line and the total from the same rounded Decimals: a total
+            # above the lines would leave credit in QuickBooks nobody approved.
+            parts = [(str(s["invoice_id"]), Decimal(str(s["amount"])).quantize(Decimal("0.01")))
+                     for s in (_split_of(payload) or [payload])]
+            total = sum((p for _, p in parts), Decimal(0))
+            if total != Decimal(str(payload["amount"])).quantize(Decimal("0.01")):
+                raise NotAttempted("its parts don't add up to the payment")
+            arguments = {"customer_id": str(payload["customer_id"]), "total_amt": float(total),
+                         "lines": [{"Amount": float(p), "LinkedTxn": [
+                             {"TxnId": i, "TxnType": "Invoice"}]} for i, p in parts],
                          "txn_date": payload["paid_on"], "private_note": note,
                          # Never a charge through QuickBooks Payments: this
                          # records money the customer already paid.
@@ -2220,4 +2560,6 @@ def planned(action_type: str, payload: dict[str, Any]) -> Planned:
               NOTE: "deal_id", TASK: "deal_id", NEW_CONTACT: "email",
               NEW_DEAL: "dealname", NEW_INVOICE: "customer_id",
               PAYMENT: "invoice_id", NEW_CUSTOMER: "display_name"}[action_type]
+    if action_type == PAYMENT and _split_of(payload) is not None:
+        target = "customer_id"
     return Planned(action_type, str(payload[target]), payload)

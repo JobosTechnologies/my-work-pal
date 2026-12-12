@@ -387,7 +387,7 @@ def test_a_payment_looks_up_the_customer_first_and_only_their_invoices(call):
     state.propose_payment("acme", "700")
     asked = fake.executed("QUICKBOOKS_QUERY_INVOICES")[-1]["arguments"]["query"]
     assert asked == ("SELECT * FROM Invoice WHERE CustomerRef = '9' AND Balance > '0' "
-                     "MAXRESULTS 1000")      # WP79d-1b: QuickBooks' most in one read
+                     "ORDERBY TxnDate DESC MAXRESULTS 1000")      # WP79d-1b: QuickBooks' most in one read
     fake.answers["QUICKBOOKS_QUERY_CUSTOMERS"] = _ok({"QueryResponse": {}})
     assert ("I can't find Al in QuickBooks, so nothing was recorded. If they're under another "
             "name, tell me.") in state.propose_payment("Al", "700")
