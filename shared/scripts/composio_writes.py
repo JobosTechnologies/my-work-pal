@@ -1129,7 +1129,7 @@ def _customer_named(root: Path, name: str, env: Mapping[str, str] | None, http: 
     for active, which in (("", "active"), ("Active = false AND ", "inactive")):
         data = _read(root, "quickbooks", "QUICKBOOKS_QUERY_CUSTOMERS", reads.QUICKBOOKS_VERSION,
                      {"query": f"SELECT * FROM Customer WHERE {active}DisplayName LIKE "
-                               f"'%{safe}%' MAXRESULTS 100"}, env, http, account)
+                               f"'%{safe}%' MAXRESULTS 1000"}, env, http, account)
         rows = reads._find_rows(data, ("Id", "DisplayName"))
         if rows is None:
             if reads._no_rows(data):
@@ -1666,7 +1666,8 @@ def nothing_line(action_type: str) -> str:
             SEND_INVOICE: "Nothing was sent.", NOTE: "Nothing was added.",
             TASK: "Nothing was added.", NEW_CONTACT: "Nothing was added.",
             NEW_DEAL: "Nothing was created.", NEW_INVOICE: "Nothing was made.",
-            PAYMENT: "Nothing was recorded.", NEW_CUSTOMER: "Nothing was added."}.get(action_type, "Nothing was changed.")
+            PAYMENT: "Nothing was recorded.",
+            NEW_CUSTOMER: "Nothing was added."}.get(action_type, "Nothing was changed.")
 
 
 def payload_problem(action_type: str, payload: Any) -> str | None:
@@ -2017,7 +2018,7 @@ class AppWriter:
                 # Composio refused before running the tool: nothing happened.
                 raise NotAttempted(kind) from None
             if (action_type == NEW_CUSTOMER and kind == "tool_failed"
-                    and "duplicate name" in str(exc).lower()):
+                    and "duplicate name exists" in str(exc).lower()):
                 # QuickBooks' own refusal: the name is taken by a vendor or
                 # employee (or someone added since). Nothing was made.
                 return {"success": False, "error": "QuickBooks refused a duplicate name",
