@@ -70,6 +70,9 @@ BRIDGE_FILES = frozenset({
     # WP80: the Connected apps dialog tests name the bridge whose
     # disclosures and disconnects the page wires up.
     "tests/test_connected_apps_dialog_wp80.py",
+    # Call behaviour fixes (2026-12-12): the tests pin the prompt's
+    # books-lookup instruction with the apps switch on.
+    "tests/test_call_behaviour_fixes.py",
 })
 # WP78b: the web service names the bridge but must never hold its key
 # or load an SDK. In these files only those references still fail.
