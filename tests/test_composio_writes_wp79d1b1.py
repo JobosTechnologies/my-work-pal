@@ -77,8 +77,8 @@ def test_a_new_customer_is_registered_like_the_other_records():
 def test_a_new_customer_is_read_back_then_added_after_the_yes(api):
     bridge, state, fake, _ = api
     reply = _new_customer(state, fake)
-    assert ("Add Oak & Ivy to QuickBooks as a customer: dana@example.com, Oak & Ivy LLC, "
-            f"{PHONE}. Nothing goes to them. Add them?") in reply
+    assert ("Add Oak & Ivy to QuickBooks as a new customer: email dana@example.com, company "
+            f"Oak & Ivy LLC, phone {PHONE}. Nothing goes to them. Add them?") in reply
     action_id = state.pending_readback_id
     item = _item(bridge, action_id)
     assert item.risk_level == "medium"
@@ -106,16 +106,19 @@ def test_a_name_only_customer_sends_only_the_name(api):
         "display_name": "Oak & Ivy"}
 
 
-@pytest.mark.parametrize("active,inactive", [
-    ([dict(ACME, Id="12", DisplayName="Oak & Ivy")], []),
-    ([], [dict(ACME, Id="13", DisplayName="oak & ivy", Active=False)]),   # inactive counts
+@pytest.mark.parametrize("active,inactive,words", [
+    ([dict(ACME, Id="12", DisplayName="Oak & Ivy")], [],
+     "Oak & Ivy is already in QuickBooks, so I didn't add a second one. Want me to make their "
+     "invoice?"),
+    ([], [dict(ACME, Id="13", DisplayName="oak & ivy", Active=False)],   # inactive counts
+     "Oak & Ivy is already in QuickBooks but marked inactive. Turn them back on in QuickBooks, "
+     "then ask me again."),
 ])
-def test_a_name_already_in_quickbooks_is_refused_before_queueing(api, active, inactive):
+def test_a_name_already_in_quickbooks_is_refused_before_queueing(api, active, inactive, words):
     bridge, state, fake, _ = api
     _route(fake, "QUICKBOOKS_QUERY_CUSTOMERS", _customers_by_query(active, inactive))
     reply = state.propose_customer("Oak & Ivy")
-    assert reply == ("Nothing was queued. Tell the owner: Oak & Ivy is already in QuickBooks, "
-                     "so I didn't add them again.")
+    assert reply == f"Nothing was queued. Tell the owner: {words}"
     assert bridge.queue_items() == []
 
 
@@ -140,8 +143,9 @@ def test_a_name_added_since_the_read_back_is_not_added_twice(api):
     _yes(bridge, state, action_id)
     active.append(dict(ACME, Id="14", DisplayName="Oak & Ivy"))
     outcome = bridge.execute(action_id)
-    assert (outcome.ok, outcome.message) == (False, "Oak & Ivy is in QuickBooks now. Nothing "
-                                                    "was added.")
+    assert (outcome.ok, outcome.message) == (
+        False, "Oak & Ivy showed up in QuickBooks after your yes, so I didn't add a second one. "
+               "Nothing was added.")
     assert fake.executed("QUICKBOOKS_CREATE_CUSTOMER") == []
 
 
@@ -154,16 +158,17 @@ def test_quickbooks_refusing_the_name_says_so_plainly(api):
         "successful": False, "data": None,
         "error": "Duplicate Name Exists Error: The name supplied already exists."})
     outcome = bridge.execute(action_id)
-    assert outcome.message == ("QuickBooks already has someone called Oak & Ivy: a customer, "
-                               "vendor or employee, maybe an inactive one. Nothing was added. "
-                               "Tell me another name, or the name as it's written there.")
+    assert outcome.message == ("Nothing was added. QuickBooks already uses the name Oak & Ivy, "
+                               "maybe for a supplier, an employee or an old customer. Want to "
+                               "add them under a slightly different name?")
     assert bridge.action_state(action_id) == "failed"     # never retried on its own
 
 
 def test_an_invoice_for_someone_new_offers_to_add_them_first(call, monkeypatch):
     _, state, fake = call
     fake.answers["QUICKBOOKS_QUERY_CUSTOMERS"] = NONE
-    assert ("Or, if they're new, want me to add them to QuickBooks first?"
+    assert ("I can't find Oak & Ivy in QuickBooks, so nothing was made. If they're under "
+            "another name, tell me. If they're new, want me to add them first?"
             in _invoice(state, customer="Oak & Ivy"))
     monkeypatch.setenv(cw.FLAG, "quickbooks,quickbooks_records")
     assert cw.type_on(cw.NEW_CUSTOMER)

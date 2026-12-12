@@ -225,8 +225,8 @@ def test_one_item_is_used_without_asking(call):
      "your QuickBooks has no items to bill with. Add one there, then ask me again. Nothing was "
      "made."),
     ({"QUICKBOOKS_QUERY_CUSTOMERS": _ok({"QueryResponse": {}})}, {"customer": "Oak & Ivy"},
-     "I can't find Oak & Ivy in QuickBooks. Nothing was made. Tell me the name as it's written "
-     "there."),
+     "I can't find Oak & Ivy in QuickBooks, so nothing was made. If they're under another name, "
+     "tell me."),
     ({"QUICKBOOKS_QUERY_CUSTOMERS": _ok({"QueryResponse": {"Customer": [
         ACME, dict(ACME, Id="12", DisplayName="Acme Builders West")]}})}, {"customer": "acme"},
      "QuickBooks has more than one customer like that: Acme Builders or Acme Builders West. "
@@ -389,8 +389,8 @@ def test_a_payment_looks_up_the_customer_first_and_only_their_invoices(call):
     assert asked == ("SELECT * FROM Invoice WHERE CustomerRef = '9' AND Balance > '0' "
                      "MAXRESULTS 1000")      # WP79d-1b: QuickBooks' most in one read
     fake.answers["QUICKBOOKS_QUERY_CUSTOMERS"] = _ok({"QueryResponse": {}})
-    assert ("I can't find Al in QuickBooks. Nothing was recorded. Tell me the name as it's "
-            "written there.") in state.propose_payment("Al", "700")
+    assert ("I can't find Al in QuickBooks, so nothing was recorded. If they're under another "
+            "name, tell me.") in state.propose_payment("Al", "700")
 
 
 def test_a_customer_s_invoices_are_read_newest_first(call):

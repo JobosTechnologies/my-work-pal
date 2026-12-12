@@ -1247,19 +1247,25 @@ reaches the customer, is WP79d-1b-2.
   `PrimaryPhone {FreeFormNumber}`. The field names are verbatim from
   Composio's docs; the two inner shapes are QuickBooks' own, and the
   sandbox proof confirms them.
-  - Read-back: "Add Oak & Ivy to QuickBooks as a customer: dana@…,
-    Oak & Ivy LLC. Nothing goes to them. Add them?"
+  - Read-back: "Add Oak & Ivy to QuickBooks as a new customer: email
+    dana@…, company Oak & Ivy LLC. Nothing goes to them. Add them?"
   - Done: "Oak & Ivy is in QuickBooks. Want me to make their invoice
     now?"
-  - An invoice for a name WorkPal can't find also offers: "Or, if they're
-    new, want me to add them to QuickBooks first?" A payment never offers
-    this.
+  - An invoice for a name WorkPal can't find: "I can't find Oak & Ivy in
+    QuickBooks, so nothing was made. If they're under another name, tell
+    me. If they're new, want me to add them first?" A payment never offers
+    to add them.
 - **Names are unique in QuickBooks.**
-  - A customer with the same name, active or inactive, is refused before
-    queueing and again before the claim.
-  - If QuickBooks itself refuses the name (a vendor or an employee has it),
-    the owner hears: "QuickBooks already has someone called Oak & Ivy: a
-    customer, vendor or employee, maybe an inactive one. Nothing was added."
+  - A customer with the same name is refused before queueing and again
+    before the claim. Active: "…so I didn't add a second one. Want me to
+    make their invoice?" Inactive: "…but marked inactive. Turn them back
+    on in QuickBooks, then ask me again."
+  - If QuickBooks itself refuses the name (a supplier or an employee has
+    it), the owner hears: "Nothing was added. QuickBooks already uses the
+    name Oak & Ivy, maybe for a supplier, an employee or an old customer.
+    Want to add them under a slightly different name?"
+  - The note on an invoice is labelled "Note the customer sees" on the
+    card, because QuickBooks prints it on the invoice.
 - **Edit a waiting invoice, payment or new customer on the card** in the
   app, on the WP79b-3b path.
   - An invoice keeps its customer, and a payment keeps its invoice. Both are

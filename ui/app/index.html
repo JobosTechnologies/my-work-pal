@@ -5956,7 +5956,7 @@ Sample Co</div>
         }
         // WP79d-1a: new QuickBooks invoices and payments have their own switch too.
         if (key === 'quickbooks' && window.mwpAppRecords && window.mwpAppRecords.quickbooks){
-          details.change = [WRITE_DETAILS.quickbooks[0], "Adds customers and creates invoices, after your yes. It never sends them", "Records payments your customers already made, after your yes and your PIN. It never charges a card"];
+          details.change = [WRITE_DETAILS.quickbooks[0], "Adds new customers, after your yes. Nothing goes to them", "Creates invoices, after your yes. Creating one never sends it", "Records payments your customers already made, after your yes and your PIN. It never charges a card"];
         }
       }
       var nameEl = card.querySelector('.app-card__name');
@@ -8295,8 +8295,8 @@ Sample Co</div>
       'hubspot.contact_create': [{ key: 'name', label: 'Name' }, { key: 'email', label: 'Email', type: 'email' }, { key: 'company', label: 'Company' }, { key: 'phone', label: 'Phone', type: 'tel' }],
       'hubspot.deal_create': [{ key: 'name', label: 'Deal name' }, { key: 'stage', label: 'Stage' }, { key: 'amount', label: 'Amount ($)', type: 'text' }, { key: 'close_date', label: 'Close date', type: 'date' }],
       // WP79d-1b: QuickBooks records.
-      'quickbooks.create_invoice': [{ key: 'amount', label: 'Amount before tax ($)', type: 'text' }, { key: 'due', label: 'Due date', type: 'date' }, { key: 'description', label: 'Description' }, { key: 'item', label: 'QuickBooks item' }, { key: 'note', label: 'Note on the invoice', long: true }],
-      'quickbooks.record_payment': [{ key: 'amount', label: 'Amount paid ($)', type: 'text' }, { key: 'paid_on', label: 'Day they paid', type: 'date' }, { key: 'method', label: 'How they paid' }],
+      'quickbooks.create_invoice': [{ key: 'amount', label: 'Amount before tax ($)', type: 'text' }, { key: 'due', label: 'Due date', type: 'date' }, { key: 'description', label: 'What it\u2019s for' }, { key: 'item', label: 'Product or service' }, { key: 'note', label: 'Note the customer sees', long: true }],
+      'quickbooks.record_payment': [{ key: 'amount', label: 'Amount paid ($)', type: 'text' }, { key: 'paid_on', label: 'Date paid', type: 'date' }, { key: 'method', label: 'How they paid' }],
       'quickbooks.customer_create': [{ key: 'name', label: 'Customer name' }, { key: 'email', label: 'Email', type: 'email' }, { key: 'company', label: 'Company' }, { key: 'phone', label: 'Phone', type: 'tel' }]
     };
 
