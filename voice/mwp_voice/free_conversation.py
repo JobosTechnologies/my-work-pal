@@ -1037,6 +1037,16 @@ class FreeCallState:
                       "reaches your customer. A no is final.")
         return reply
 
+    def propose_invoice(self, customer: str, amount: str, due_date: str = "",
+                        description: str = "", item: str = "", note: str = "") -> str:
+        return self._app_write(self._bridge.propose_invoice, customer, amount, due_date,
+                               description, item, note)
+
+    def propose_payment(self, customer: str, amount: str, invoice_number: str = "",
+                        paid_on: str = "", method: str = "") -> str:
+        return self._app_write(self._bridge.propose_payment, customer, amount, invoice_number,
+                               paid_on, method)
+
     def propose_deal_note(self, deal: str, note: str) -> str:
         return self._app_write(self._bridge.propose_deal_note, deal, note)
 
