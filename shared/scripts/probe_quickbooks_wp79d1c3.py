@@ -12,6 +12,9 @@ What it does, in order:
 1. Reads each tool's published schema (inputs and outputs). Read only.
 2. Reads the given invoice with ``QUICKBOOKS_READ_INVOICE``. Read only.
 3. Calls ``QUICKBOOKS_GET_INVOICE_PDF`` on it. Read only.
+3b. WP79d-1d, read only: lists the QuickBooks tools that name a customer
+   (in the pinned toolkit and the newest), and with ``--customer-id``
+   reads one sandbox customer and says which email fields it has.
 4. Only with ``--write-note`` and ``--sandbox-confirmed``: sets a short
    test note ("WorkPal probe <time>") on that one sandbox invoice with
    ``QUICKBOOKS_UPDATE_SPARSE_INVOICE``, reads the invoice back, and says
@@ -50,6 +53,10 @@ VERSION = "20261207_00"          # the QuickBooks toolkit version WP79d pins
 READ = "QUICKBOOKS_READ_INVOICE"
 PDF = "QUICKBOOKS_GET_INVOICE_PDF"
 SPARSE = "QUICKBOOKS_UPDATE_SPARSE_INVOICE"
+# WP79d-1d: saving a billing email needs a customer update. The pinned
+# toolkit documents none; these read-only checks say what exists.
+READ_CUSTOMER = "QUICKBOOKS_READ_CUSTOMER"
+BATCH = "QUICKBOOKS_EXECUTE_BATCH_OPERATION"
 NOTE_FIELDS = ("CustomerMemo", "PrivateNote")
 _ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 MAX_DEPTH = 6
@@ -116,6 +123,23 @@ def _schema(client: Any, slug: str) -> dict[str, Any]:
     return keep
 
 
+def _customer_tools(client: Any) -> dict[str, Any]:
+    """QuickBooks tool slugs that name a customer, pinned and newest (names only)."""
+    out: dict[str, Any] = {}
+    for label, version in (("pinned", VERSION), ("latest", "latest")):
+        status, payload = client._call(
+            "GET", f"/tools?toolkit_slug=quickbooks&limit=500&toolkit_versions={version}")
+        items = payload.get("items") if isinstance(payload, Mapping) else None
+        if status != 200 or not isinstance(items, list):
+            out[label] = {"status": status, "error": "tool list not served"}
+            continue
+        slugs = sorted(str(i.get("slug")) for i in items if isinstance(i, Mapping))
+        out[label] = {"count": len(slugs),
+                      "customer": [s for s in slugs if "CUSTOMER" in s],
+                      "update": [s for s in slugs if "UPDATE" in s]}
+    return out
+
+
 def _run(client: Any, slug: str, account: str, user: str,
          args: Mapping[str, Any]) -> tuple[dict[str, Any], Any]:
     """One call: its report (shape only) and the data, or None on failure."""
@@ -166,6 +190,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--account", help="connected account id (instead of --root)")
     ap.add_argument("--user", default="", help="its Composio user id (with --account)")
     ap.add_argument("--invoice-id", required=True, help="one sandbox invoice id")
+    ap.add_argument("--customer-id", default="",
+                    help="WP79d-1d: one sandbox customer id (read only)")
     ap.add_argument("--write-note", action="store_true",
                     help="step 4: set a test note on that sandbox invoice")
     ap.add_argument("--sandbox-confirmed", action="store_true",
@@ -178,6 +204,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if not _ID.match(a.invoice_id):
         return stop("--invoice-id is not an id")
+    if a.customer_id and not _ID.match(a.customer_id):
+        return stop("--customer-id is not an id")
     if a.write_note and not a.sandbox_confirmed:
         return stop("--write-note needs --sandbox-confirmed (sandbox only, never the pilot)")
     if not os.environ.get("COMPOSIO_API_KEY", "").strip():
@@ -200,8 +228,20 @@ def main(argv: list[str] | None = None) -> int:
     client = ComposioClient.from_env()
     report: dict[str, Any] = {"started": True, "version": VERSION,
                               "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
-    schemas = {slug: _schema(client, slug) for slug in (READ, PDF, SPARSE)}
+    schemas = {slug: _schema(client, slug) for slug in (READ, PDF, SPARSE, READ_CUSTOMER,
+                                                          BATCH)}
     report["schemas"] = schemas
+    report["customer_tools"] = _customer_tools(client)
+    if a.customer_id:
+        report["read_customer"], cdata = _run(client, READ_CUSTOMER, account, user,
+                                              {"customer_id": a.customer_id})
+        crow = _invoice_row(cdata) if cdata is not None else None
+        if report["read_customer"]["ok"]:
+            report["read_customer"]["email_fields_present"] = (
+                {f: f in crow for f in ("PrimaryEmailAddr", "SyncToken", "sparse")}
+                if crow else "no customer row found")
+    else:
+        report["read_customer"] = {"skipped": "no --customer-id"}
 
     report["read_invoice"], data = _run(client, READ, account, user,
                                         {"invoice_id": a.invoice_id})
