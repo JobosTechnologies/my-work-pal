@@ -329,6 +329,44 @@ def resolve_voice_choice(
     return configured
 
 
+# The call-opening preference (the owner's own choice, in the
+# ``assistant`` section beside the name and voice): how a call with
+# the owner begins. "check_in" is the standing opening — a greeting
+# and a genuine how-are-you, one short exchange, then business (the
+# morning-call script's shape). "business" keeps the greeting and
+# goes straight to the brief. Neither is a script: the agent still
+# reads the situation, and a rushed owner shortens either opening.
+OPENING_STYLES = ("check_in", "business")
+DEFAULT_OPENING_STYLE = "check_in"
+
+
+def resolve_opening_style(
+    config: Mapping[str, Any] | None = None,
+) -> str:
+    """The owner's call-opening style: ``assistant.opening_style``.
+
+    One of :data:`OPENING_STYLES`; an absent key is the default (the
+    standing opening, so a workspace that never chose behaves exactly
+    as it did before the setting existed), and an unrecognised value
+    is the default too, with a warning — a typo in the config must
+    never silently change how a call opens.
+    """
+    raw = _config_text(config, "assistant", "opening_style")
+    if not raw:
+        return DEFAULT_OPENING_STYLE
+    style = raw.strip().lower()
+    if style in OPENING_STYLES:
+        return style
+    logger.warning(
+        "assistant.opening_style %r is not one of %s; the default "
+        "opening (%s) is used",
+        raw,
+        ", ".join(OPENING_STYLES),
+        DEFAULT_OPENING_STYLE,
+    )
+    return DEFAULT_OPENING_STYLE
+
+
 def resolve_conversation_mode(env: Mapping[str, str] | None = None) -> str:
     """``scripted`` or ``free``; anything unrecognised is ``scripted``."""
     env = os.environ if env is None else env

@@ -137,7 +137,9 @@ Endpoints (all require ``Authorization: Bearer <token>``):
   contributes zeros for its categories, never an error.
 * ``POST /internal/settings`` (WP31) — the app Settings' write road
   into the same config the worker reads. The body may carry the six
-  call-rule fields plus ``assistant_name`` and ``voice``. Every
+  call-rule fields plus ``assistant_name`` and ``voice``, and the
+  call-opening preference ``opening_style`` (``check_in`` or
+  ``business``, in the ``assistant`` section like the other two). Every
   given field is validated first (the call rules with
   voice_config.call_rules_errors, the same parsers resolution
   uses): one bad field refuses the whole update with a 400 naming
@@ -211,6 +213,7 @@ from .foundation_bridge import ApprovalRefused, VoiceBridge
 from .jobs import JOB_KINDS, JobsStore
 from .pin_gate import is_critical_risk
 from .voice_config import (
+    OPENING_STYLES,
     call_rules_errors,
     daily_jobs_errors,
     resolve_assistant_name,
@@ -219,6 +222,7 @@ from .voice_config import (
     resolve_daily_jobs,
     resolve_effective_pin_hash,
     resolve_email_connected,
+    resolve_opening_style,
     resolve_voice_choice,
     resolve_workspace_api_settings,
     resolve_workspace_dir,
@@ -879,6 +883,10 @@ class WorkspaceApiService:
             ),
             "assistant_name": resolve_assistant_name(self._env, config),
             "voice": resolve_voice_choice(self._env, config),
+            # The call-opening preference, resolved the same way the
+            # calls resolve it (voice_config.resolve_opening_style):
+            # the default when the owner never chose.
+            "opening_style": resolve_opening_style(config),
             # WP45: resolved live, the same way the doors resolve
             # it, so a PIN write shows here at once — and an env
             # override still reads as configured.
@@ -1059,6 +1067,20 @@ class WorkspaceApiService:
                 assistant_updates[
                     "name" if key == "assistant_name" else "voice"
                 ] = value.strip()
+        # The call-opening preference rides the same assistant
+        # section, as its own key: one of the two styles (in any
+        # case), anything else a 400 naming it, like every field here.
+        if "opening_style" in body and body["opening_style"] is not None:
+            value = body["opening_style"]
+            if (
+                not isinstance(value, str)
+                or value.strip().lower() not in OPENING_STYLES
+            ):
+                errors["opening_style"] = (
+                    "opening_style must be check_in or business"
+                )
+            else:
+                assistant_updates["opening_style"] = value.strip().lower()
         # WP49: the everyday-jobs switches ride the same update, in
         # the same all-or-nothing way: an unknown key or a
         # non-boolean value anywhere refuses the whole write.
@@ -1075,6 +1097,7 @@ class WorkspaceApiService:
             list(rule_updates)
             + (["assistant_name"] if "name" in assistant_updates else [])
             + (["voice"] if "voice" in assistant_updates else [])
+            + (["opening_style"] if "opening_style" in assistant_updates else [])
             + (["daily_jobs"] if daily_jobs_updates else [])
         )
         if not changed:

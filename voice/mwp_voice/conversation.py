@@ -60,6 +60,7 @@ from typing import Any
 from .app_voice import IN_APP_CRITICAL_LINE
 from .foundation_bridge import SpokenPreview, VoiceBridge
 from .pin_gate import PinGate, is_critical_risk
+from .voice_config import DEFAULT_OPENING_STYLE, OPENING_STYLES
 
 # -- spoken decision vocabulary -------------------------------------------
 # Deliberately small. A decision phrase must be the whole utterance or
@@ -204,6 +205,7 @@ class ConversationEngine:
         morning_call: bool = False,
         keypad_available: bool = True,
         in_app: bool = False,
+        opening_style: str = DEFAULT_OPENING_STYLE,
     ) -> None:
         self._bridge = bridge
         self.assistant_name = assistant_name
@@ -235,6 +237,15 @@ class ConversationEngine:
         # opening (greeting beat) and the brief's close (the named
         # one-thing offer); nothing about approvals changes with it.
         self._morning_call = morning_call
+        # The owner's opening preference (voice_config's
+        # assistant.opening_style, resolved by the worker): on a
+        # morning call, "business" skips the greeting beat and goes
+        # straight to the brief after a plain good morning. An
+        # unrecognised value is the default, as in resolution.
+        self._opening_style = (
+            opening_style if opening_style in OPENING_STYLES
+            else DEFAULT_OPENING_STYLE
+        )
         self.state = "new"  # new -> await_owner_confirm | await_greeting -> brief -> await_read_offer -> await_decision -> await_pin -> done
         self.transcript: list[tuple[str, str]] = []
         self.pending_say: list[str] = []
@@ -280,6 +291,14 @@ class ConversationEngine:
             result.say = [opening, f"Am I speaking with {self.owner_name}?"]
             return self._emit(result)
         if self._morning_call:
+            if self._opening_style == "business":
+                # The owner's opening preference: a plain good
+                # morning, then the brief in the same turn — no
+                # greeting beat to answer first. The brief's close
+                # (the named one-thing offer) is unchanged.
+                result.say = [f"Good morning, {self.owner_name}."]
+                result.say.extend(self._brief_and_queue())
+                return self._emit(result)
             # The morning call opens with the greeting beat; the brief
             # waits for the owner's one short answer to it.
             self.state = "await_greeting"

@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .business_registry import BusinessRecord, FileBusinessRegistry
+from .voice_config import OPENING_STYLES
 
 logger = logging.getLogger("mwp_voice.workspace_provision")
 
@@ -137,6 +138,17 @@ def _clean_body(body: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, str]
             errors["call_permission"] = "call_permission must be true or false"
         else:
             cleaned["call_permission"] = body["call_permission"]
+    if "opening_style" in body and body["opening_style"] is not None:
+        style = body["opening_style"]
+        if not isinstance(style, str):
+            errors["opening_style"] = "opening_style must be check_in or business"
+        elif style.strip():
+            if style.strip().lower() not in OPENING_STYLES:
+                errors["opening_style"] = (
+                    "opening_style must be check_in or business"
+                )
+            else:
+                cleaned["opening_style"] = style.strip().lower()
     if "pin_hash" in body and body["pin_hash"] is not None:
         pin_hash = body["pin_hash"]
         if not isinstance(pin_hash, str):
@@ -229,6 +241,8 @@ def render_company_yaml(
     assistant: dict[str, Any] = {"name": fields.get("assistant_name") or "Pal"}
     if fields.get("voice"):
         assistant["voice"] = fields["voice"]
+    if fields.get("opening_style"):
+        assistant["opening_style"] = fields["opening_style"]
     lines += ["", "assistant:"]
     lines += [f"  {k}: {_scalar(v)}" for k, v in assistant.items()]
     if fields.get("pin_hash"):
@@ -292,6 +306,8 @@ def _update_company_yaml(text: str, fields: Mapping[str, Any]) -> str:
         assistant["name"] = fields["assistant_name"]
     if fields.get("voice"):
         assistant["voice"] = fields["voice"]
+    if fields.get("opening_style"):
+        assistant["opening_style"] = fields["opening_style"]
     if assistant:
         lines = _set_section_keys(lines, "assistant", assistant)
     if fields.get("pin_hash"):

@@ -146,6 +146,7 @@ from .foundation_bridge import VoiceBridge
 from .free_conversation import FreeCallState, build_instructions
 from .pin_gate import DtmfPinBuffer
 from .voice_config import (
+    DEFAULT_OPENING_STYLE,
     OUTBOUND_TRUNK_NAME,
     OutboundConfig,
     resolve_assistant_name,
@@ -153,6 +154,7 @@ from .voice_config import (
     resolve_conversation_mode,
     resolve_effective_pin_hash,
     resolve_llm_model,
+    resolve_opening_style,
     resolve_outbound_config,
     resolve_owner_phone,
     resolve_tts,
@@ -511,6 +513,7 @@ class _FreeAgent:
         caller_verified: bool = True,
         morning_call: bool = False,
         in_app: bool = False,
+        opening_style: str = DEFAULT_OPENING_STYLE,
         end_call: Any = None,
     ) -> Any:
         from livekit.agents import Agent, function_tool
@@ -537,6 +540,7 @@ class _FreeAgent:
                         morning_call=morning_call,
                         tz=_owner_tz(state),
                         in_app=in_app,
+                        opening_style=opening_style,
                     ),
                     llm=llm,
                 )
@@ -555,9 +559,14 @@ class _FreeAgent:
                     # we rang the owner's own number, so the call opens
                     # with the greeting beat, not an identity check. The
                     # instructions carry the rest: one short exchange,
-                    # then the brief in the script's order.
+                    # then the brief in the script's order. The owner's
+                    # opening preference (opening_style) decides whether
+                    # the beat is there at all: "business" opens with a
+                    # plain good morning and the brief follows.
                     await self.session.say(
-                        f"Good morning, {owner_name}. How are you doing?",
+                        f"Good morning, {owner_name}."
+                        if opening_style == "business"
+                        else f"Good morning, {owner_name}. How are you doing?",
                         allow_interruptions=True,
                     )
                     return
@@ -1454,6 +1463,12 @@ async def _entrypoint(ctx: Any) -> None:
         business_name = os.environ.get("MWP_BUSINESS_NAME", "Sample Co")
         owner_name = os.environ.get("MWP_OWNER_NAME", "the owner")
         owner_phone = resolve_owner_phone()
+    # The owner's call-opening preference, resolved from this call's
+    # workspace config (assistant.opening_style in its company.yaml —
+    # the same file the app Settings write lands in, mirrored live),
+    # so a change in Settings is the next call's opening with no
+    # restart. Both conversation modes honour it.
+    opening_style = resolve_opening_style(config=bridge.config)
     # The PIN gate for critical approvals (WP19): built here, on the
     # worker's human-channel side, through the bridge — which wires its
     # audit road and, on a real workspace, the persistent attempt store,
@@ -1524,6 +1539,7 @@ async def _entrypoint(ctx: Any) -> None:
             caller_verified=caller_verified,
             morning_call=morning_call,
             in_app=in_app,
+            opening_style=opening_style,
             end_call=lambda: _request_end(),
         )
     else:
@@ -1538,6 +1554,7 @@ async def _entrypoint(ctx: Any) -> None:
             morning_call=morning_call,
             keypad_available=keypad_available,
             in_app=in_app,
+            opening_style=opening_style,
         )
         delivery_sink = engine
         agent = _EngineAgent.build(bridge, engine)

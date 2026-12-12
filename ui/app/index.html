@@ -2323,6 +2323,10 @@ Sample Co</div>
             <option value="allen">Allen, male, American</option>
             <option value="female-nigerian">Female, Nigerian</option>
           </select></div>
+          <div class="settings-row"><label class="settings-row__label" for="set-opening">Call opening</label><select class="settings-control" id="set-opening" data-setting="openingStyle">
+            <option value="check_in" selected>Check in first, then business</option>
+            <option value="business">Straight to business</option>
+          </select></div>
           <div class="settings-row"><label class="settings-row__label" for="set-call-time">Morning call</label><input class="settings-control" id="set-call-time" data-setting="callTime" type="time" value="08:00"></div>
           <div class="settings-row"><span class="settings-row__label">Quiet hours</span><span class="settings-row__value"><input class="settings-control settings-control--time" id="set-quiet-start" data-setting="quietStart" type="time" value="21:00" aria-label="Quiet hours begin"> to <input class="settings-control settings-control--time" id="set-quiet-end" data-setting="quietEnd" type="time" value="07:00" aria-label="Quiet hours end"></span></div>
           <div class="settings-row"><label class="settings-row__label" for="set-urgent">Urgent calls per day</label><select class="settings-control" id="set-urgent" data-setting="urgent">
@@ -6918,6 +6922,7 @@ Sample Co</div>
       var body = {
         assistant_name: fieldValue('name'),
         voice: fieldValue('voice'),
+        opening_style: fieldValue('openingStyle'),
         morning_time: fieldValue('callTime'),
         quiet_start: fieldValue('quietStart'),
         quiet_end: fieldValue('quietEnd'),
@@ -6973,6 +6978,7 @@ Sample Co</div>
         var s = payload.settings;
         applyValue('name', s.assistant_name);
         applyValue('voice', s.voice);
+        applyValue('openingStyle', s.opening_style);
         applyValue('callTime', s.morning_time);
         applyValue('quietStart', s.quiet_start);
         applyValue('quietEnd', s.quiet_end);
