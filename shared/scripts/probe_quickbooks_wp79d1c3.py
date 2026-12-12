@@ -14,7 +14,8 @@ What it does, in order:
 3. Calls ``QUICKBOOKS_GET_INVOICE_PDF`` on it. Read only.
 3b. WP79d-1d, read only: lists the QuickBooks tools that name a customer
    (in the pinned toolkit and the newest), and with ``--customer-id``
-   reads one sandbox customer and says which email fields it has.
+   reads one sandbox customer and says which email fields it has, and
+   tries two read-only GETs of it through Composio's proxy.
 4. Only with ``--write-note`` and ``--sandbox-confirmed``: sets a short
    test note ("WorkPal probe <time>") on that one sandbox invoice with
    ``QUICKBOOKS_UPDATE_SPARSE_INVOICE``, reads the invoice back, and says
@@ -140,6 +141,24 @@ def _customer_tools(client: Any) -> dict[str, Any]:
     return out
 
 
+def _proxy_reads(client: Any, account: str, customer_id: str) -> list[dict[str, Any]]:
+    """WP79d-1d, read only: can Composio's proxy reach QuickBooks' own API?
+
+    Two GETs of the customer, with the endpoint relative to the toolkit's
+    base. Only statuses and shapes are kept; a write is never tried."""
+    out = []
+    for endpoint in (f"customer/{customer_id}", f"/customer/{customer_id}"):
+        status, payload = client._call("POST", "/tools/execute/proxy", json_body={
+            "endpoint": endpoint, "method": "GET", "connected_account_id": account})
+        row: dict[str, Any] = {"endpoint_form": endpoint.replace(customer_id, "<id>"),
+                               "composio_status": status}
+        if isinstance(payload, Mapping):
+            row["upstream_status"] = payload.get("status")
+            row["data_shape"] = shape(payload.get("data"))
+        out.append(row)
+    return out
+
+
 def _run(client: Any, slug: str, account: str, user: str,
          args: Mapping[str, Any]) -> tuple[dict[str, Any], Any]:
     """One call: its report (shape only) and the data, or None on failure."""
@@ -240,6 +259,7 @@ def main(argv: list[str] | None = None) -> int:
             report["read_customer"]["email_fields_present"] = (
                 {f: f in crow for f in ("PrimaryEmailAddr", "SyncToken", "sparse")}
                 if crow else "no customer row found")
+        report["proxy_read_customer"] = _proxy_reads(client, account, a.customer_id)
     else:
         report["read_customer"] = {"skipped": "no --customer-id"}
 
