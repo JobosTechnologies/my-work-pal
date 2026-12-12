@@ -28,6 +28,11 @@ class FakeClient:
         self.invoice = dict(INVOICE)
 
     def _call(self, method, path, **kw):
+        if path.startswith("/tools?"):
+            extra = ["QUICKBOOKS_SPARSE_UPDATE_CUSTOMER"] if "latest" in path else []
+            return 200, {"items": [{"slug": s} for s in
+                                   ["QUICKBOOKS_CREATE_CUSTOMER", "QUICKBOOKS_READ_CUSTOMER",
+                                    "QUICKBOOKS_UPDATE_SPARSE_INVOICE"] + extra]}
         props = {"invoice": {"type": "object"}} if "SPARSE" in path else \
             {"invoice_id": {"type": "string"}}
         return 200, {"slug": path.split("/")[2].split("?")[0], "version": probe.VERSION,
@@ -38,6 +43,9 @@ class FakeClient:
         self.calls.append((slug, json.loads(json.dumps(args)), version))
         if slug == probe.READ:
             return {"Invoice": dict(self.invoice)}
+        if slug == probe.READ_CUSTOMER:
+            return {"Customer": {"Id": "9", "SyncToken": "2", "DisplayName": SECRET_NAME,
+                                 "PrimaryEmailAddr": {"Address": "owner-secret@example.com"}}}
         if slug == probe.PDF:
             return {"data": PDF_B64}
         if slug == probe.SPARSE:
@@ -76,6 +84,19 @@ def test_a_read_only_run_shows_shapes_and_writes_nothing(fake, capsys):
     assert out["update_sparse_invoice"] == {"skipped": "no --write-note (read-only run)"}
     assert out["schemas"][probe.SPARSE]["input_parameters"]["properties"] == {
         "invoice": {"type": "object"}}
+
+
+def test_customer_checks_are_read_only_and_name_tools_only(fake, capsys):
+    assert probe.main(["--account", "ca_sandbox01", "--invoice-id", "130",
+                       "--customer-id", "9"]) == 0
+    out = _out(capsys)
+    assert [c[0] for c in fake.calls] == [probe.READ_CUSTOMER, probe.READ, probe.PDF]
+    assert out["read_customer"]["email_fields_present"] == {
+        "PrimaryEmailAddr": True, "SyncToken": True, "sparse": False}
+    assert out["customer_tools"]["pinned"]["customer"] == [
+        "QUICKBOOKS_CREATE_CUSTOMER", "QUICKBOOKS_READ_CUSTOMER"]
+    assert "QUICKBOOKS_SPARSE_UPDATE_CUSTOMER" in out["customer_tools"]["latest"]["customer"]
+    assert set(out["schemas"]) >= {probe.READ_CUSTOMER, probe.BATCH}
 
 
 def test_the_note_needs_the_sandbox_said_out_loud(fake, capsys):
