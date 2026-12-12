@@ -745,7 +745,7 @@ never chased.
 | Deals on the owner's own pipeline stages | WP79b-2 (done) | the week of 2026-12-14 |
 | Sending from Outlook after the yes (as with Gmail) | WP73 | the week of 2026-12-21 |
 | A written note from the owner's mailbox offered beside the invoice email | WP79b-2 (done) | the week of 2026-12-14 |
-| An invoice sent from the owner's own mailbox, in their words, with the QuickBooks invoice (QuickBooks' own email has no message field) | WP79d-1b | the week of 2026-12-21 |
+| An invoice sent from the owner's own mailbox, in their words, with the QuickBooks invoice (QuickBooks' own email has no message field) | WP79d-1c | the week of 2026-12-28 |
 | Create an invoice; record a payment in QuickBooks | WP79d-1a (built) | the week of 2026-12-21 |
 | A standing weekly chase of unpaid invoices | WP79e (owner-set routines) | the week of 2026-12-21 |
 | Owner questions on any schedule and more than three (today: three, in the morning brief; MyCo runs plain-language jobs on any schedule) | WP79e (owner-set routines) | the week of 2026-12-21 |
@@ -755,7 +755,7 @@ never chased.
 | The quiet-deal follow-up says "draft" only for Outlook; for Gmail, an email that goes out after the yes | WP79b-3a (done) | the week of 2026-12-14 |
 | Same-name deals told apart by amount, stage and close date in "which one?" | WP79b-3a (done) | the week of 2026-12-14 |
 | The owner's names for HubSpot's stages, on read-backs and in the quiet-deals answer | WP79b-3a (done) | the week of 2026-12-14 |
-| Picking another invoice or billing address from the invoice card (today: reject, then ask again) | WP79d-1b | the week of 2026-12-21 |
+| Picking another invoice or billing address from the invoice card (today: reject, then ask again) | WP79d-1b-2 | the week of 2026-12-21 |
 
 **Deploy (RoseDen):**
 
@@ -1185,11 +1185,11 @@ When it's live, with the flag on:
 
 | Gap | Package | Date |
 |---|---|---|
-| A customer who isn't in QuickBooks yet (today: "I can't find … in QuickBooks. Nothing was made.") | WP79d-1b | the week of 2026-12-21 |
-| Changing a waiting invoice or payment on the card (today: reject, then ask again) | WP79d-1b | the week of 2026-12-21 |
-| More than one line on an invoice | WP79d-1b | the week of 2026-12-21 |
-| One payment across several invoices | WP79d-1b | the week of 2026-12-21 |
-| One customer with more than 100 unpaid invoices: a payment is looked up among 100 of them only, so it can hear "no unpaid invoice" (nothing is recorded) | WP79d-1b | the week of 2026-12-21 |
+| A customer who isn't in QuickBooks yet (today: "I can't find … in QuickBooks. Nothing was made.") | WP79d-1b-1 (built) | the week of 2026-12-21 |
+| Changing a waiting invoice or payment on the card (today: reject, then ask again) | WP79d-1b-1 (built) | the week of 2026-12-21 |
+| More than one line on an invoice | WP79d-1c | the week of 2026-12-28 |
+| One payment across several invoices | WP79d-1c | the week of 2026-12-28 |
+| One customer with more than 100 unpaid invoices: a payment is looked up among 100 of them only, so it can hear "no unpaid invoice" (nothing is recorded) | WP79d-1b-1 (built: up to 1,000) | the week of 2026-12-21 |
 
 **Deploy (RoseDen):** there are no new variables.
 1. Deploy the worker, then the web service. Leave `quickbooks_records`
@@ -1231,6 +1231,90 @@ When it's live, with the flag on:
 9. Void the test invoice and delete the test payment in QuickBooks.
 
 Until this runs, report WP79d-1a as not proven.
+
+### WP79d-1b-1: a new QuickBooks customer, and editing waiting QuickBooks items
+
+The program manager split WP79d-1b in two. This first part touches only
+the owner's own QuickBooks records. The invoice email card, the part that
+reaches the customer, is WP79d-1b-2.
+
+**Do:**
+
+- **Add a customer.** `quickbooks.customer_create` is medium risk and uses
+  the switch name `quickbooks_records`. Its tool is
+  `QUICKBOOKS_CREATE_CUSTOMER` at `20261207_00`, with the arguments
+  `display_name`, `PrimaryEmailAddr {Address}`, `CompanyName` and
+  `PrimaryPhone {FreeFormNumber}`. The field names are verbatim from
+  Composio's docs; the two inner shapes are QuickBooks' own, and the
+  sandbox proof confirms them.
+  - Read-back: "Add Oak & Ivy to QuickBooks as a customer: dana@…,
+    Oak & Ivy LLC. Nothing goes to them. Add them?"
+  - Done: "Oak & Ivy is in QuickBooks. Want me to make their invoice
+    now?"
+  - An invoice for a name WorkPal can't find also offers: "Or, if they're
+    new, want me to add them to QuickBooks first?" A payment never offers
+    this.
+- **Names are unique in QuickBooks.**
+  - A customer with the same name, active or inactive, is refused before
+    queueing and again before the claim.
+  - If QuickBooks itself refuses the name (a vendor or an employee has it),
+    the owner hears: "QuickBooks already has someone called Oak & Ivy: a
+    customer, vendor or employee, maybe an inactive one. Nothing was added."
+- **Edit a waiting invoice, payment or new customer on the card** in the
+  app, on the WP79b-3b path.
+  - An invoice keeps its customer, and a payment keeps its invoice. Both are
+    read by id. The edit form says "For Oak & Ivy. Wrong customer? Tap
+    Reject and ask again."
+  - The new item is planned with the same reads and checks, including
+    amount ≤ balance and the double-invoice check. It needs its own
+    read-back and yes.
+  - In this part the item is a text field, matched to the owner's
+    QuickBooks items in code. Pick lists come with WP79d-1b-2, which needs
+    live options.
+- **More unpaid invoices are read.** The unpaid-invoice reads (per
+  customer, and for the invoice email) take up to 1,000, QuickBooks' most
+  in one read.
+
+**Gaps:**
+
+| Gap | Package | Date |
+|---|---|---|
+| Picking another invoice or billing address on the invoice email card, with pick lists in the edit form | WP79d-1b-2 | the week of 2026-12-21 |
+| More than one line on an invoice | WP79d-1c | the week of 2026-12-28 |
+| One payment across several invoices | WP79d-1c | the week of 2026-12-28 |
+| One customer with more than 1,000 unpaid invoices: a payment is looked up among 1,000 of them only (nothing is recorded) | WP79d-1c | the week of 2026-12-28 |
+| An invoice sent from the owner's own mailbox in their words, with the QuickBooks invoice attached (`QUICKBOOKS_GET_INVOICE_PDF`'s output isn't documented; our mail send has no attachments yet) | WP79d-1c | the week of 2026-12-28 |
+| The owner's note set on an existing invoice before it is emailed (`QUICKBOOKS_UPDATE_SPARSE_INVOICE`'s fields aren't documented) | WP79d-1c | the week of 2026-12-28 |
+
+**Deploy (RoseDen):** there are no new variables.
+1. RoseDen confirms which services run the worker and the web.
+2. Deploy the worker, then the web straight after. MetaMuse makes no new
+   QuickBooks items in between.
+3. It is live wherever `quickbooks_records` is already on. Otherwise
+   nothing changes.
+
+**Rollback:**
+1. Remove `quickbooks_records` from `MWP_COMPOSIO_WRITES`.
+2. Before redeploying the previous code, reject any waiting "add
+   customer" items, because older code can't read them.
+3. Make any added test customer inactive by hand in QuickBooks.
+
+**Proof:** use a QuickBooks sandbox or a test customer, with the switch on.
+1. Add a test customer with an email and a phone number. QuickBooks shows
+   both on the customer, which confirms `PrimaryEmailAddr {Address}` and
+   `PrimaryPhone {FreeFormNumber}`.
+2. Ask to add a name that is already in QuickBooks: an active customer, an
+   inactive one, and a vendor.
+   - The first two are refused before the yes.
+   - The vendor is refused by QuickBooks, with the plain line.
+3. Ask for an invoice, change its amount on the card, and approve. The new
+   read-back says the new amount, and QuickBooks has that amount.
+4. Change a waiting payment to more than the balance. It is refused, and
+   the original stays.
+5. For a customer with more than 100 unpaid invoices, record a payment on
+   invoice 101 or later. It is found and recorded.
+
+Until this runs, report WP79d-1b-1 as not proven.
 
 ### WP79e: owner-set routines (week of 2026-12-21)
 

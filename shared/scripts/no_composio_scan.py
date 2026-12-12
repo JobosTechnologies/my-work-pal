@@ -63,6 +63,7 @@ BRIDGE_FILES = frozenset({
     "tests/test_composio_writes_wp79b3a.py",
     "tests/test_composio_writes_wp79b3b.py",
     "tests/test_composio_writes_wp79d1a.py",
+    "tests/test_composio_writes_wp79d1b1.py",
     # WP79c: the owner's brief questions, tested on the real app reads.
     "tests/test_brief_questions_wp79c.py",
     "tests/test_brief_questions_voice_wp79c2.py",

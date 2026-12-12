@@ -136,6 +136,7 @@ def test_the_slack_tools_are_a_fixed_allowlist_with_no_way_to_approve():
         "propose_deal_note", "propose_deal_task", "propose_new_contact", "propose_new_deal",
         # WP79d-1a: QuickBooks records, proposed only.
         "propose_invoice", "propose_payment",
+        "propose_customer",  # WP79d-1b
         # WP79c-2: the owner's own brief questions (WorkPal's own setting, not the queue).
         "brief_questions", "check_brief_question", "add_brief_question",
         "remove_brief_question",

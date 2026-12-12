@@ -1309,6 +1309,14 @@ class VoiceBridge:
                                        customer, amount, due_date, description=description,
                                        item=item, memo=note)
 
+    def propose_customer(self, name: str, email: str = "", company: str = "",
+                         phone: str = "") -> dict[str, Any]:
+        """WP79d-1b: queue a new QuickBooks customer (reaches nobody)."""
+        from . import app_writes
+
+        return self._quickbooks_record(app_writes.NEW_CUSTOMER, app_writes.plan_customer,
+                                       name, email, company, phone)
+
     def propose_payment(self, customer: str, amount: str, invoice_number: str = "",
                         paid_on: str = "", method: str = "") -> dict[str, Any]:
         """WP79d-1a: queue a payment on one unpaid QuickBooks invoice (no charge)."""
@@ -1451,6 +1459,10 @@ class VoiceBridge:
                     True, "executed", app_writes.done_line(action_type, payload, made),
                     made.get("id") or None,
                 )
+            if isinstance(result.result, dict) and result.result.get("duplicate"):
+                # WP79d-1b: QuickBooks itself refused the name; nothing was made.
+                return ExecutionOutcome(False, result.stage,
+                                        app_writes.duplicate_line(payload))
             if result.stage in ("call", "provider"):
                 # The app may have been reached: never "nothing changed".
                 made = isinstance(result.result, dict) and bool(result.result.get("created"))

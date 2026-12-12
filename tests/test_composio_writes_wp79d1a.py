@@ -125,7 +125,7 @@ def test_the_new_records_are_registered_with_their_own_switch():
     for t in cw.QB_RECORD_TYPES:
         assert t in wg.WRITE_ACTIONS and state_db.final_on_failure(t)
     assert cw.NEW_INVOICE in wg.SAFE_WRITE_ACTIONS and cw.PAYMENT in wg.DESTRUCTIVE_ACTIONS
-    assert {t: cw.TOOLS[t] for t in cw.QB_RECORD_TYPES} == {
+    assert {t: cw.TOOLS[t] for t in (cw.NEW_INVOICE, cw.PAYMENT)} == {
         "quickbooks.create_invoice": ("QUICKBOOKS_CREATE_INVOICE", "20261207_00"),
         "quickbooks.record_payment": ("QUICKBOOKS_CREATE_PAYMENT", "20261207_00")}
     env = {ca.FLAG: "1", cw.FLAG: "quickbooks"}
@@ -387,7 +387,7 @@ def test_a_payment_looks_up_the_customer_first_and_only_their_invoices(call):
     state.propose_payment("acme", "700")
     asked = fake.executed("QUICKBOOKS_QUERY_INVOICES")[-1]["arguments"]["query"]
     assert asked == ("SELECT * FROM Invoice WHERE CustomerRef = '9' AND Balance > '0' "
-                     "MAXRESULTS 100")
+                     "MAXRESULTS 1000")      # WP79d-1b: QuickBooks' most in one read
     fake.answers["QUICKBOOKS_QUERY_CUSTOMERS"] = _ok({"QueryResponse": {}})
     assert ("I can't find Al in QuickBooks. Nothing was recorded. Tell me the name as it's "
             "written there.") in state.propose_payment("Al", "700")
@@ -517,7 +517,7 @@ def test_the_app_cards_show_no_ids_and_say_no_card_is_charged(call):
     assert ["Amount", "$1,200 plus any tax"] in new["rows"]
     for card in (pay, new):
         assert "55" not in str(card["rows"]) and "'9'" not in str(card["rows"])
-        assert "edit" not in card                    # changed by cancelling and asking again
+        assert "edit" in card                        # WP79d-1b: changed on the card
 
 
 def test_the_prompt_names_the_new_tools_only_when_on():
