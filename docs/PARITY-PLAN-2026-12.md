@@ -1187,7 +1187,7 @@ When it's live, with the flag on:
 |---|---|---|
 | A customer who isn't in QuickBooks yet (today: "I can't find … in QuickBooks. Nothing was made.") | WP79d-1b-1 (built) | the week of 2026-12-21 |
 | Changing a waiting invoice or payment on the card (today: reject, then ask again) | WP79d-1b-1 (built) | the week of 2026-12-21 |
-| More than one line on an invoice | WP79d-1c-2a (built) | the week of 2026-12-28 |
+| More than one line on an invoice | WP79d-1c-2a (built, not proven) | the week of 2026-12-28 |
 | One payment across several invoices | WP79d-1c-1 (built) | the week of 2026-12-28 |
 | One customer with more than 100 unpaid invoices: a payment is looked up among 100 of them only, so it can hear "no unpaid invoice" (nothing is recorded) | WP79d-1b-1 (built: up to 1,000) | the week of 2026-12-21 |
 
@@ -1286,7 +1286,7 @@ reaches the customer, is WP79d-1b-2.
 | Gap | Package | Date |
 |---|---|---|
 | Picking another invoice or billing address on the invoice email card, with pick lists in the edit form | WP79d-1b-2 (built) | the week of 2026-12-21 |
-| More than one line on an invoice | WP79d-1c-2a (built) | the week of 2026-12-28 |
+| More than one line on an invoice | WP79d-1c-2a (built, not proven) | the week of 2026-12-28 |
 | One payment across several invoices | WP79d-1c-1 (built) | the week of 2026-12-28 |
 | One customer with more than 1,000 unpaid invoices: a payment is looked up among 1,000 of them only (nothing is recorded) | WP79d-1c-1 (built: found by number) | the week of 2026-12-28 |
 | An invoice sent from the owner's own mailbox in their words, with the QuickBooks invoice attached (`QUICKBOOKS_GET_INVOICE_PDF`'s output isn't documented; our mail send has no attachments yet) | WP79d-1c-3 (blocked on a sandbox check) | the week of 2027-01-11 |
@@ -1481,7 +1481,7 @@ proof runs, report WP79d-1c-1 as not proven.
 
 | Gap | WP | Date |
 |---|---|---|
-| More than one line on an invoice (a line list in the edit form, items from QuickBooks) | WP79d-1c-2a (built) | the week of 2026-12-28 |
+| More than one line on an invoice (a line list in the edit form, items from QuickBooks) | WP79d-1c-2a (built, not proven) | the week of 2026-12-28 |
 | The owner setting each invoice's share of a payment by hand (today: oldest due first) | WP79d-1c-2b | the week of 2027-01-04 |
 | A payment above what the invoices owe, kept as credit (today: refused) | WP79d-1c-2b | the week of 2027-01-04 |
 | After a send to a typed address, offer "Save this as the customer's billing email in QuickBooks?" (customer, current and proposed email; its own approval; skipping changes nothing) | WP79d-1d | the week of 2027-01-04 |
@@ -1489,7 +1489,8 @@ proof runs, report WP79d-1c-1 as not proven.
 
 ### WP79d-1c-2a: an invoice with more than one line
 
-Stacked on WP79d-1c-1. It turns no switch on: a new invoice is still
+WP79d-1c-1 merged in #44; this PR targets unified-main. It turns no
+switch on: a new invoice is still
 made only where `quickbooks_records` is in `MWP_COMPOSIO_WRITES`, and it
 is still made **not sent**.
 
@@ -1502,11 +1503,13 @@ is still made **not sent**.
   10 lines in all.
   - Each line's item is matched against the owner's active service
     items, as for one line. If it isn't clear: "Which QuickBooks item for
-    the $300 line: Consulting, Design or Materials?"
+    line 2, the $300 one: Consulting, Design or Materials?"
   - Refused, with nothing made: a line with no amount ("how much is line
     2?"), a line it can't read ("I didn't catch line 2. Say it as the
-    amount, the item, then what it's for."), an item not found, more than
-    10 lines.
+    amount, the item, then what it's for."), a discount or minus amount
+    ("line 2 has to be more than zero. I can't put a discount or credit on
+    an invoice yet."), an item not found, more than 10 lines ("Split it
+    into two invoices, or combine some lines.").
 - **Every line is read back,** then the total: "Invoice for Acme Builders,
   3 lines: Consulting, $1,200, for the kitchen consult; Design, $300;
   Materials, $120, for tiles. $1,620 plus any tax QuickBooks adds, due
@@ -1520,41 +1523,60 @@ is still made **not sent**.
   item's QuickBooks id; an item no longer active is refused ("the item on
   line 1 isn't active in QuickBooks any more. Pick another."). The same
   lines written another way change nothing. A page loaded before the
-  deploy can't fold a several-line invoice into one line: it hears
-  "reload the page to change this invoice."
+  deploy can't fold a several-line invoice into one line: it hears "this
+  page is out of date. Reload it to change this invoice. Nothing was
+  changed." Each line has its own screen-reader name ("Line 2, Amount
+  before tax"), the running total before tax shows under the lines, and
+  a missing piece names its line ("Line 2 needs an amount.").
+- **On the phone,** the yes only counts if the read-back named each
+  line's item and amount together, so a swapped split with the same total
+  is never accepted.
 - **In QuickBooks** it is one `QUICKBOOKS_CREATE_INVOICE` call with one
   `SalesItemLineDetail` line per line. Tax is still QuickBooks' own.
 - **Checked exactly before it runs:** 2 to 10 lines, each with exactly an
   item id, an item name, an amount and a description; amounts to the cent
   and adding up to the total. Any other shape never runs.
 
-**Deploy (RoseDen):** there are no new variables. Merge after WP79d-1c-1.
+**Deploy (RoseDen):** there are no new variables.
 1. RoseDen confirms what `MWP_COMPOSIO_WRITES` is set to on the pilot and
-   on MetaMuse's sandbox. This change doesn't touch it.
-2. Deploy the worker, then the web straight after. In the gap, older web
-   code refuses a several-line invoice before the claim; it never runs
-   half of one.
+   on MetaMuse's sandbox, before and after the deploy. This change
+   doesn't touch it.
+2. Deploy the worker, then the web straight after. The worker does all
+   the planning, editing, item lists, Slack and execution; the web only
+   serves the page and passes calls through. Either order fails safe:
+   - Worker first: an old page posts one line's fields, and the new
+     worker answers "this page is out of date".
+   - Web first: the new page posts `lines`, and the old worker refuses
+     the change. An old worker also refuses a payload with `lines`
+     before any claim, so it never runs half of one.
 
 **Rollback:**
-1. Find waiting several-line invoices: their cards show "Line 1",
-   "Line 2" rows, or run `review_queue.py list --state requested --type
-   quickbooks.create_invoice` and look for a `lines` payload.
-2. Reject them. Older code would refuse them anyway; this only clears the
-   queue so the owner isn't left with cards that can't be approved.
+1. Find several-line invoices that are waiting or approved: their cards
+   show "Line 1", "Line 2" rows. On the worker, once per owner config, run
+   `review_queue.py list --type quickbooks.create_invoice --state
+   requested` and again with `--state approved` (the list shows no
+   payload), then `review_queue.py preview --action-id <id>` on each and
+   look for `"lines"`.
+2. Reject them with the card's Reject button, or `review_queue.py
+   dismiss`. Older code would refuse them anyway (an approved one would
+   never be claimed and would stay approved); this clears the queue so
+   the owner isn't left with cards that can't run.
 3. Redeploy the older worker and web. One-line invoices run as before.
 4. To stop new invoices entirely, remove `quickbooks_records` from
    `MWP_COMPOSIO_WRITES`. Where it is already off, this step does nothing:
    no invoice was being made there.
 
-**Proof:** in MetaMuse's QuickBooks sandbox, with the switch on there only,
-never on the pilot.
+**Proof:** MetaMuse runs and records it in the QuickBooks sandbox company
+connected through Composio (connected 2026-12-12, the same one WP79d-1c-3
+uses), with the switch on there only, never on the pilot.
 1. On a call, propose a three-line invoice. The phone read-back and the
    app card name the same lines and total.
 2. Approve it in the app. The call no longer offers it (a yes on one
    channel clears it on the other).
 3. QuickBooks shows **one** invoice with three lines, their items,
-   amounts and descriptions, the total as read back plus QuickBooks' tax,
-   and it is **not sent**.
+   amounts and descriptions, the total as read back plus QuickBooks' tax.
+   Its email status in QuickBooks is **not sent** (checked in QuickBooks,
+   not on the card).
 4. Propose the same invoice in Slack; it reads back the same lines.
 5. Edit a waiting three-line invoice in the app: remove a line, change an
    item, add a line. The new card matches, and approving it makes that
@@ -1574,6 +1596,7 @@ Until the proof runs, report WP79d-1c-2a as not proven.
 | The owner setting each invoice's share of a payment by hand (today: oldest due first) | WP79d-1c-2b | the week of 2027-01-04 |
 | A payment above what the invoices owe, kept as credit (today: refused) | WP79d-1c-2b | the week of 2027-01-04 |
 | Quantity times rate on a line, a tax code per line, and discounts (today: one amount per line, QuickBooks' own tax) | WP79d-1c-4 | the week of 2027-01-11 |
+| More than 10 lines on one invoice (today: refused, nothing made) | WP79d-1c-4 | the week of 2027-01-11 |
 | After a send to a typed address, offer "Save this as the customer's billing email in QuickBooks?" | WP79d-1d | the week of 2027-01-04 |
 | An invoice sent from the owner's own mailbox with the QuickBooks PDF; the owner's note on an existing invoice. **Blocked** on a QuickBooks sandbox connected through Composio | WP79d-1c-3 | the week of 2027-01-11, once the sandbox is connected |
 

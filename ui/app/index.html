@@ -1602,9 +1602,9 @@ body[data-view="customize"] .customview { display: block; }
 .ds select.mwp-edit__input { appearance: none; -webkit-appearance: none; padding-right: 40px; text-overflow: ellipsis; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' stroke='%23888' stroke-width='1.5' fill='none'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 12px center; }
 .ds textarea.mwp-edit__input { resize: vertical; min-height: 6em; }
 .ds .mwp-edit__lines { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: var(--space-8); }
-.ds .mwp-edit__lines legend { font-size: 13px; color: var(--text-muted); padding: 0; margin-top: var(--space-8); }
+.ds .mwp-edit__lines legend { font-size: 14px; font-weight: 600; color: var(--text); padding: 0; margin-top: var(--space-8); }
 .ds .mwp-edit__line { display: grid; gap: var(--space-8); padding: var(--space-12) 0; border-top: 1px solid var(--control-border); }
-.ds .mwp-edit__line-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-8); font-size: 14px; font-weight: 600; margin: 0; }
+.ds .mwp-edit__line-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-8); font-size: 13px; color: var(--text-muted); margin: 0; }
 .ds .mwp-edit__foot { display: flex; flex-wrap: wrap; gap: var(--space-8); margin-top: var(--space-16); }
 .ds .mwp-draft { margin-top: var(--space-16); padding: var(--space-16); background: var(--surface-raised); border-radius: var(--radius-control); font-size: 14px; line-height: 21px; color: var(--text); white-space: pre-line; }
 .ds .mwp-attach { display: inline-flex; align-items: center; gap: 6px; margin-top: var(--space-12); font-size: 13px; color: var(--text); }
@@ -8873,13 +8873,32 @@ Sample Co</div>
             var MAX_LINES = 10;
             var box = make('fieldset', 'mwp-edit__lines');
             box.appendChild(make('legend', null, 'Lines on the invoice'));
+            var itemsNote = make('p', 'mwp-meta');
+            itemsNote.hidden = true;
+            box.appendChild(itemsNote);
             var rowsBox = make('div', null);
             box.appendChild(rowsBox);
+            var totalNote = make('p', 'mwp-meta');
+            totalNote.setAttribute('aria-live', 'polite');
+            box.appendChild(totalNote);
             var addBtn = make('button', 'mwp-btn mwp-btn--secondary', 'Add a line');
             addBtn.type = 'button';
             box.appendChild(addBtn);
+            var limitNote = make('p', 'mwp-meta', 'Up to 10 lines.');
+            box.appendChild(limitNote);
             editBox.appendChild(box);
             var lineRows = [], itemChoices = null, lineSeq = 0;
+            var showTotal = function(){
+              var cents = 0, ok = true;
+              lineRows.forEach(function(r){
+                var v = r.amt.value.replace(/[\s$,]/g, '');
+                if (!/^\d+(\.\d{1,2})?$/.test(v)){ ok = false; return; }
+                cents += Math.round(parseFloat(v) * 100);
+              });
+              totalNote.textContent = ok
+                ? 'Total before tax: $' + (cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                : 'Total before tax: give each line an amount to see it.';
+            };
             var fillItems = function(sel, keep){
               if (!itemChoices) return;
               var seen = false;
@@ -8905,20 +8924,29 @@ Sample Co</div>
                 r.remove.setAttribute('aria-label', 'Remove line ' + (n + 1));
                 r.remove.hidden = lineRows.length === 1;
               });
-              addBtn.disabled = lineRows.length >= MAX_LINES;
+              var full = lineRows.length >= MAX_LINES;
+              // A new line needs a product or service to pick, so Add waits for them.
+              addBtn.disabled = full || !itemChoices || !itemChoices.length;
+              limitNote.textContent = full ? 'That\u2019s the most for one invoice (10).' : 'Up to 10 lines.';
+              showTotal();
             };
             var addRow = function(l, moveFocus){
               var n = ++lineSeq;
               var rid = id + '-' + n;
               var wrap = make('div', 'mwp-edit__line');
               var head = make('p', 'mwp-edit__line-head');
-              head.appendChild(make('span', null, 'Line'));
-              var remove = make('button', 'mwp-btn mwp-btn--secondary', 'Remove');
+              var headName = make('span', null, 'Line');
+              headName.id = rid + '-n';
+              head.appendChild(headName);
+              wrap.setAttribute('role', 'group');
+              wrap.setAttribute('aria-labelledby', headName.id);
+              var remove = make('button', 'mwp-btn mwp-btn--ghost', 'Remove');
               remove.type = 'button';
               head.appendChild(remove);
               wrap.appendChild(head);
               var itemLabel = make('label', 'mwp-edit__label', 'Product or service');
               itemLabel.htmlFor = rid + '-item';
+              itemLabel.id = rid + '-item-l';
               var sel = make('select', 'mwp-edit__input');
               sel.id = rid + '-item';
               if (l.item_id){
@@ -8933,19 +8961,26 @@ Sample Co</div>
               fillItems(sel, l.item_id || '');
               var amtLabel = make('label', 'mwp-edit__label', 'Amount before tax ($)');
               amtLabel.htmlFor = rid + '-amount';
+              amtLabel.id = rid + '-amount-l';
               var amt = make('input', 'mwp-edit__input');
               amt.id = rid + '-amount';
               amt.type = 'text';
               amt.setAttribute('inputmode', 'decimal');
+              amt.setAttribute('enterkeyhint', 'next');
               amt.value = l.amount || '';
               var whatLabel = make('label', 'mwp-edit__label', 'What it\u2019s for');
               whatLabel.htmlFor = rid + '-what';
+              whatLabel.id = rid + '-what-l';
               var what = make('input', 'mwp-edit__input');
               what.id = rid + '-what';
               what.type = 'text';
               what.maxLength = 200;
               what.value = l.description || '';
               [itemLabel, sel, amtLabel, amt, whatLabel, what].forEach(function(el){ wrap.appendChild(el); });
+              sel.setAttribute('aria-labelledby', headName.id + ' ' + itemLabel.id);
+              amt.setAttribute('aria-labelledby', headName.id + ' ' + amtLabel.id);
+              what.setAttribute('aria-labelledby', headName.id + ' ' + whatLabel.id);
+              amt.addEventListener('input', showTotal);
               rowsBox.appendChild(wrap);
               var row = { wrap: wrap, head: head, remove: remove, sel: sel, amt: amt, what: what };
               remove.addEventListener('click', function(){
@@ -8954,6 +8989,7 @@ Sample Co</div>
                 lineRows.splice(at, 1);
                 rowsBox.removeChild(wrap);
                 renumber();
+                setNote('Line ' + (at + 1) + ' removed.');
                 (lineRows[Math.max(0, at - 1)] || {}).sel.focus();
               });
               lineRows.push(row);
@@ -8962,13 +8998,26 @@ Sample Co</div>
             };
             var start = [];
             try { start = JSON.parse(String(item.edit.lines || '[]')); } catch (e) { start = []; }
-            if (!start.length) start = [{}];
+            if (!start.length) start = [{ item_id: String(item.edit.item_id || ''), item: String(item.edit.item || ''),
+                                          amount: String(item.edit.amount || ''), description: String(item.edit.description || '') }];
             start.forEach(function(l){ addRow(l, false); });
             addBtn.addEventListener('click', function(){ if (lineRows.length < MAX_LINES) addRow({}, true); });
             editLines = {
               setItems: function(list){
                 itemChoices = list;
                 lineRows.forEach(function(r){ fillItems(r.sel, r.sel.value); });
+                itemsNote.textContent = 'No products or services in QuickBooks yet. Add one there, then tap Edit again.';
+                itemsNote.hidden = list.length > 0;
+                renumber();
+              },
+              failed: function(){
+                itemsNote.textContent = 'Couldn\u2019t get your products and services from QuickBooks. Lines you already have can still be saved.';
+                itemsNote.hidden = false;
+              },
+              inputs: function(){
+                var all = [];
+                lineRows.forEach(function(r){ all.push(r.sel, r.amt, r.what); });
+                return all;
               },
               pickers: function(){ return lineRows.map(function(r){ return r.sel; }); },
               value: function(){
@@ -8981,8 +9030,8 @@ Sample Co</div>
               },
               missing: function(){
                 for (var i = 0; i < lineRows.length; i++){
-                  if (!lineRows[i].sel.value) return lineRows[i].sel;
-                  if (!lineRows[i].amt.value.replace(/\s+/g, '')) return lineRows[i].amt;
+                  if (!lineRows[i].sel.value) return { el: lineRows[i].sel, text: 'Line ' + (i + 1) + ' needs a product or service.' };
+                  if (!lineRows[i].amt.value.replace(/\s+/g, '')) return { el: lineRows[i].amt, text: 'Line ' + (i + 1) + ' needs an amount.' };
                 }
                 return null;
               }
@@ -9409,6 +9458,7 @@ Sample Co</div>
         var optionsFailed = function(){
           var msg = 'Couldn\u2019t get the other choices from QuickBooks. You can still save with the ones shown, or tap Cancel, then Edit, to try again.';
           if (editHelp.invoice){ editHelp.invoice.textContent = msg; editHelp.invoice.hidden = false; }
+          else if (editLines) editLines.failed();
           else setNote(msg);
         };
         var loadOptions = function(){
@@ -9501,13 +9551,15 @@ Sample Co</div>
           var fields = {};
           Object.keys(editInputs).forEach(function(k){ fields[k] = editInputs[k].value; });
           if (editLines){
-            var gap = editLines.missing();
-            if (gap){
-              setNote(gap.tagName === 'SELECT' ? 'Pick a product or service for each line.' : 'Give each line an amount.');
+            var miss = editLines.missing();
+            if (miss){
+              var gap = miss.el;
+              var clear = function(){ gap.removeAttribute('aria-invalid'); gap.removeAttribute('aria-describedby'); };
+              setNote(miss.text);
               gap.setAttribute('aria-describedby', note.id);
               gap.setAttribute('aria-invalid', 'true');
-              gap.addEventListener('input', function(){ gap.removeAttribute('aria-invalid'); }, { once: true });
-              gap.addEventListener('change', function(){ gap.removeAttribute('aria-invalid'); }, { once: true });
+              gap.addEventListener('input', clear, { once: true });
+              gap.addEventListener('change', clear, { once: true });
               gap.focus();
               return;
             }
@@ -9565,6 +9617,7 @@ Sample Co</div>
               Object.keys(editInputs).forEach(function(k){
                 editInputs[k].setAttribute('aria-describedby', (editHelp[k] ? editHelp[k].id + ' ' : '') + note.id);
               });
+              if (editLines) editLines.inputs().forEach(function(el){ el.setAttribute('aria-describedby', note.id); });
               firstInput.focus();
             } else if (res.status === 409 && res.data.error === 'not_waiting'){
               editOpen(false);

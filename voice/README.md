@@ -1784,6 +1784,8 @@ Phase C):
 - The app's Edit form is a line list; items come from
   `POST /internal/queue/<id>/options` (read fresh) and are checked again
   by id. An older page can't edit a several-line invoice.
+- The phone yes counts only if each line's item and amount were spoken
+  together ("Consulting, $1,200").
 - Switch: `quickbooks_records`, as before. Nothing is turned on.
 
 ## Run the proof

@@ -996,10 +996,15 @@ def _invoice_lines(amount: Any, item: Any, description: Any, more_lines: Any,
     if not raw:
         raise WriteRefused("how much is the invoice for?")
     if len(raw) > MAX_LINES:
-        raise WriteRefused("an invoice here can have up to 10 lines. Nothing was made.")
+        raise WriteRefused("an invoice here can have up to 10 lines. Nothing was made. Split "
+                           "it into two invoices, or combine some lines.")
     out = []
     for n, line in enumerate(raw, start=1):
-        value = _amount(line["amount"])
+        minus = str(line["amount"]).strip().lower().startswith(("-", "minus", "less"))
+        value = "" if minus else _amount(line["amount"])
+        if (minus or (value and Decimal(value) <= 0)) and len(raw) > 1:
+            raise WriteRefused(f"line {n} has to be more than zero. I can't put a discount or "
+                               "credit on an invoice yet. Nothing was made.")
         if not value or Decimal(value) <= 0:
             raise WriteRefused("how much is the invoice for?" if len(raw) == 1 else
                                f"how much is line {n}?")
@@ -1018,14 +1023,14 @@ def _line_item(items: list[tuple[str, str]], line: Mapping[str, str], last_id: s
         hit = [x for x in items if x[0] == line["item_id"]]
         if not hit:
             raise WriteRefused(f"the item on line {n} isn't active in QuickBooks any more. Pick "
-                               "another.")
+                               "another. Nothing was changed.")
         return hit[0]
     try:
         return _pick_item(items, line["item"], last_id if n == 1 else "")
     except WriteRefused as exc:
         if count == 1:
             raise
-        where = f"for the {_money_of(line['amount'], currency)} line"
+        where = f"for line {n}, the {_money_of(line['amount'], currency)} one"
         raise WriteRefused(str(exc).replace("Which QuickBooks item", f"Which QuickBooks item "
                                             f"{where}", 1)) from None
 
@@ -1802,7 +1807,10 @@ def readback_marks(action_type: str, payload: Mapping[str, Any]) -> tuple[str, .
     if action_type == NEW_DEAL:
         return tuple(_new_deal_bits(payload)) + (payload["stage_name"],)
     if action_type == NEW_INVOICE:
-        items = ([x["item"] for x in payload["lines"]] if _lines_of(payload) is not None
+        # Each line's item and amount together, so a swapped split with the
+        # same total is never accepted on the phone.
+        items = ([f"{x['item']}, {_money_of(x['amount'], payload['currency'])}"
+                  for x in payload["lines"]] if _lines_of(payload) is not None
                  else [payload["item"]])
         return (payload["customer"], *items, _money_of(payload["amount"], payload["currency"]),
                 _long_day(date.fromisoformat(payload["due"])))
@@ -1973,20 +1981,24 @@ def _lines_json(lines: list[Mapping[str, Any]]) -> str:
                        for x in lines], separators=(",", ":"), ensure_ascii=False)
 
 
+_LINES_UNREAD = "I couldn't read those lines. Reload the page and try again. Nothing was changed."
+
+
 def _edited_lines(text: str) -> list[dict[str, str]]:
     """The app's line list, parsed and bounded; never trusted beyond its words."""
     try:
         data = json.loads(text)
     except ValueError:
-        raise WriteRefused("I didn't get the lines.") from None
+        raise WriteRefused(_LINES_UNREAD) from None
     if not isinstance(data, list) or not 1 <= len(data) <= MAX_LINES or not all(
             isinstance(x, dict) and set(x) <= {"item_id", "item", "amount", "description"}
             and all(isinstance(v, str) and len(v) <= MAX_DESCRIPTION + 100 for v in x.values())
             and (not x.get("item_id") or _ID.match(x["item_id"]))
             for x in data):
-        raise WriteRefused("I didn't get the lines." if not (isinstance(data, list)
-                                                             and len(data) > MAX_LINES)
-                           else "an invoice here can have up to 10 lines.")
+        raise WriteRefused(_LINES_UNREAD if not (isinstance(data, list)
+                                                 and len(data) > MAX_LINES)
+                           else "an invoice here can have up to 10 lines. Remove one, then "
+                                "save. Nothing was changed.")
     return [{"item_id": x.get("item_id", ""), "item": x.get("item", ""),
              "amount": x.get("amount", ""), "description": x.get("description", "")}
             for x in data]
@@ -2082,7 +2094,8 @@ def revise(root: Path, action_type: str, payload: Mapping[str, Any],
     elif action_type == NEW_INVOICE and _lines_of(payload) is not None:
         if edited is None:
             # An older page posts one line's fields: never fold the lines into one.
-            raise WriteRefused("reload the page to change this invoice.")
+            raise WriteRefused("this page is out of date. Reload it to change this invoice. "
+                               "Nothing was changed.")
         new = plan_invoice_create(root, None, "", f["due"], memo=f["note"], today=today,
                                   env=env, http=http, customer_id=str(payload["customer_id"]),
                                   lines=json.loads(now["lines"]))
@@ -2375,8 +2388,10 @@ def _lines_problem(payload: Mapping[str, Any], amount: Decimal) -> str | None:
             return "it names no item"
         if not isinstance(x["description"], str) or len(x["description"]) > MAX_DESCRIPTION:
             return "its text is too long for QuickBooks"
+        if not isinstance(x["amount"], str):
+            return "it names no amount"
         try:
-            part = Decimal(str(x["amount"]))
+            part = Decimal(x["amount"])
         except InvalidOperation:
             return "it names no amount"
         if not part.is_finite() or part <= 0 or part != part.quantize(Decimal("0.01")):

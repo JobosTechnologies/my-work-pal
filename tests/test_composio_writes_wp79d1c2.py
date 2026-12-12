@@ -85,11 +85,15 @@ def test_one_line_keeps_the_old_shape(acme):
 
 
 @pytest.mark.parametrize("more,words", [
-    (["300"], "Which QuickBooks item for the $300 line: Consulting, Design or Materials?"),
+    (["300"], "Which QuickBooks item for line 2, the $300 one: Consulting, Design or "
+              "Materials?"),
     (["| design"], "I didn't catch line 2. Say it as the amount, the item, then what it's for."),
-    (["0 | design"], "how much is line 2?"),
+    (["0 | design"], "line 2 has to be more than zero."),
+    (["-100 | design"], "line 2 has to be more than zero. I can't put a discount or credit on "
+                        "an invoice yet. Nothing was made."),
     (["300 | widgets"], "I can't find that item in QuickBooks."),          # stock isn't billed
-    (["10 | design"] * 10, "an invoice here can have up to 10 lines. Nothing was made."),
+    (["10 | design"] * 10, "an invoice here can have up to 10 lines. Nothing was made. Split "
+                           "it into two invoices, or combine some lines."),
     ("300 | design", "I didn't catch the other lines."),
 ])
 def test_odd_lines_make_nothing(acme, more, words):
@@ -120,6 +124,17 @@ LINES = {"account": "ca_quickbooks01", "customer_id": "9", "customer": "Acme Bui
                    {"item_id": "2", "item": "Design", "amount": "300", "description": "logo"}]}
 
 
+def test_a_swapped_split_with_the_same_total_is_never_heard_as_the_read_back():
+    marks = cw.readback_marks(cw.NEW_INVOICE, LINES)
+    said = ("Invoice for Acme Builders, 2 lines: Consulting, $300; Design, $1,200, for logo. "
+            "$1,500 plus any tax QuickBooks adds, due December 31.")
+    assert "Consulting, $1,200" in marks and "Design, $300" in marks
+    assert not all(m in said for m in marks)
+    right = said.replace("Consulting, $300", "Consulting, $1,200").replace(
+        "Design, $1,200", "Design, $300")
+    assert all(m in right for m in marks)
+
+
 @pytest.mark.parametrize("change", [
     {"amount": "1400"},                                               # lines don't add up
     {"lines": LINES["lines"][:1]},                                    # one line is the old shape
@@ -131,6 +146,10 @@ LINES = {"account": "ca_quickbooks01", "customer_id": "9", "customer": "Acme Bui
     {"lines": [dict(LINES["lines"][0], amount="100")] * 11 + []},
     {"lines": "1,2"},
     {"item_id": "1"},                                                 # mixed shapes
+    {"lines": [dict(LINES["lines"][0], amount=1200), LINES["lines"][1]]},  # not as written
+    # The checks every new invoice has still run with lines.
+    {"due": "x"}, {"seen": "x"}, {"bill_email": "bad"}, {"memo": "x" * 1001},
+    {"today_numbers": [1]},
 ])
 def test_an_invoice_with_lines_in_another_shape_never_runs(change):
     assert cw.owns(cw.NEW_INVOICE, LINES)
@@ -183,13 +202,14 @@ def test_the_same_lines_written_another_way_change_nothing(acme):
 
 
 @pytest.mark.parametrize("fields,words", [
-    ({"amount": "1700"}, "reload the page to change this invoice."),    # an older page
+    ({"amount": "1700"}, "this page is out of date. Reload it to change this invoice."),
     ({"lines": _lines(("4", "Widgets", "10", ""), ("1", "Consulting", "5", ""))},
-     "the item on line 1 isn't active in QuickBooks any more. Pick another."),
+     "the item on line 1 isn't active in QuickBooks any more. Pick another. Nothing was "
+     "changed."),
     ({"lines": "[{\"item_id\": \"1\", \"amount\": \"5\", \"evil\": \"x\"}]"},
-     "I didn't get the lines."),
+     "I couldn't read those lines. Reload the page and try again."),
     ({"lines": _lines(*[("1", "Consulting", "5", "")] * 11)},
-     "an invoice here can have up to 10 lines."),
+     "an invoice here can have up to 10 lines. Remove one, then save."),
     ({"lines": "x" * 8001}, "I didn't get the changes."),
 ])
 def test_odd_line_edits_change_nothing(acme, fields, words):
@@ -234,7 +254,9 @@ def test_the_app_edits_an_invoice_as_a_line_list():
     html = (ROOT / "ui" / "app" / "index.html").read_text(encoding="utf-8")
     for words in ("'quickbooks.create_invoice': [{ key: 'lines', label: 'Lines', type: 'lines' }",
                   "'Add a line'", "var MAX_LINES = 10;", "fields.lines = editLines.value();",
-                  "Pick a product or service for each line.", "Give each line an amount.",
+                  "' needs a product or service.'", "' needs an amount.'",
+                  "No products or services in QuickBooks yet.", "Total before tax: $",
+                  "editLines.failed();", "'Up to 10 lines.'",
                   "if (editLines && o.item) editLines.setItems(o.item);",
                   "f.type === 'lines'; });"):
         assert words in html
