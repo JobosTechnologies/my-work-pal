@@ -1697,8 +1697,10 @@ read and query). So:
     customer, or QuickBooks was reconnected since the send.
 - **The item** (`quickbooks.customer_email`, high risk: the PIN). Read
   back: "Change Juniper Cafe's billing email in QuickBooks from
-  owner@example.com to accounts@example.com? New invoices go there; old
-  ones keep theirs. Nothing is sent. Change it?" With no email today:
+  owner@example.com to accounts@example.com? New invoices, statements and
+  receipts go there; old invoices keep theirs. Nothing is sent. Change
+  it?" It replaces the customer's one main email (owner's call,
+  2026-12-12: replace, not add). With no email today:
   "Add accounts@example.com as Juniper Cafe's billing email in
   QuickBooks? They have none today. ... Add it?" The card shows Customer,
   Current email, New email, Applies to, and Sent to customer: No, and

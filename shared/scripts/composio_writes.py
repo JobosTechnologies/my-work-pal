@@ -1841,7 +1841,8 @@ def readback(action_type: str, payload: Mapping[str, Any]) -> str:
         return (f"Add {payload['display_name']} to QuickBooks as a customer. Nothing goes to "
                 "them. Add them?")
     if action_type == BILLING_EMAIL:
-        tail = "New invoices go there; old ones keep theirs. Nothing is sent."
+        tail = ("New invoices, statements and receipts go there; old invoices keep theirs. "
+                "Nothing is sent.")
         if payload["current_email"]:
             return (f"Change {payload['customer']}'s billing email in QuickBooks from "
                     f"{payload['current_email']} to {payload['proposed_email']}? {tail} "
@@ -2009,8 +2010,9 @@ def card_fields(action_type: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         rows = [["Customer", payload["customer"]],
                 ["Current email", payload["current_email"] or "none in QuickBooks"],
                 ["New email", payload["proposed_email"]],
-                ["Applies to", f"New QuickBooks invoices for {payload['customer']} use this "
-                               "address; invoices already made keep theirs."],
+                ["Applies to", f"New invoices, statements and receipts for "
+                               f"{payload['customer']} go to this address; invoices already "
+                               "made keep theirs."],
                 ["Sent to customer", "No"]]
     elif action_type == NEW_CUSTOMER:
         rows = [r for r in (["New customer", payload["display_name"]],

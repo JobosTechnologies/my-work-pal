@@ -84,13 +84,14 @@ def test_saving_it_is_its_own_item_showing_both_emails_with_the_pin(sent):
     assert item.risk_level == "high"
     assert item.readback() == (
         "Change Juniper Cafe's billing email in QuickBooks from owner@juniper.example to "
-        f"{TYPED}? New invoices go there; old ones keep theirs. Nothing is sent. Change it?")
+        f"{TYPED}? New invoices, statements and receipts go there; old invoices keep theirs. "
+        "Nothing is sent. Change it?")
     assert row["summary"] == "Change Juniper Cafe's billing email in QuickBooks"
     assert item.card["rows"] == [
         ["Customer", "Juniper Cafe"], ["Current email", "owner@juniper.example"],
         ["New email", TYPED],
-        ["Applies to", "New QuickBooks invoices for Juniper Cafe use this address; invoices "
-                       "already made keep theirs."],
+        ["Applies to", "New invoices, statements and receipts for Juniper Cafe go to this "
+                       "address; invoices already made keep theirs."],
         ["Sent to customer", "No"]]
     assert "edit" not in item.card                                     # nothing to change
     assert cw.readback_marks(cw.BILLING_EMAIL, row["payload"]) == (
@@ -233,7 +234,8 @@ def test_a_customer_with_no_email_reads_back_plainly(sent):
     item = _item(bridge, new)
     assert item.readback() == (
         f"Add {TYPED} as Juniper Cafe's billing email in QuickBooks? They have none today. "
-        "New invoices go there; old ones keep theirs. Nothing is sent. Add it?")
+        "New invoices, statements and receipts go there; old invoices keep theirs. Nothing is "
+        "sent. Add it?")
     assert ["Current email", "none in QuickBooks"] in item.card["rows"]
 
 
