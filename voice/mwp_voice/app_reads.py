@@ -122,7 +122,8 @@ _WRITE_TOOLS = {
     "quickbooks.customer_email": ("propose_billing_email saves the address an invoice was just "
                                   "emailed to as that customer's billing email in QuickBooks, "
                                   "only after the result offered it and the owner said yes; "
-                                  "pass that invoice email's action id. A no is final"),
+                                  "pass that invoice email's action id. If they say no, "
+                                  "don't ask again"),
     "quickbooks.record_payment": ("propose_payment records a payment a customer already made on "
                                   "one unpaid QuickBooks invoice: amount, the invoice number if "
                                   "they have more than one, the day and how they paid (it never "

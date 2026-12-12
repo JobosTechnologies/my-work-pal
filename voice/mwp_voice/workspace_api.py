@@ -1350,9 +1350,12 @@ class WorkspaceApiService:
             },
         }
         offer = getattr(self._bridge, "billing_offer", None)
-        if outcome.ok and offer is not None and offer(action_id):
-            # WP79d-1d: the app shows a "Save as billing email" button.
-            out["offer"] = "billing_email"
+        try:
+            if outcome.ok and offer is not None and offer(action_id):
+                # WP79d-1d: the app shows a "Save as billing email" button.
+                out["offer"] = "billing_email"
+        except Exception:   # noqa: BLE001 - the approved item already ran; no offer then
+            pass
         return 200, out
 
     def _critical_pin_refusal(

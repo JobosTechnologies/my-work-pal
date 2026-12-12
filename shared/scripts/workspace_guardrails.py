@@ -149,6 +149,8 @@ DESTRUCTIVE_ACTIONS: frozenset[str] = frozenset({
     "quickbooks.send_invoice",
     # WP79d-1a: a payment changes what the customer owes in the books.
     "quickbooks.record_payment",
+    # WP79d-1d: overwrites the customer's email; nothing restores it on its own.
+    "quickbooks.customer_email",
 })
 
 # Actions that create new objects but don't destroy existing ones, OR whose

@@ -1375,6 +1375,33 @@ reaches the customer, so it ships on its own, after WP79d-1b-1.
 | The invoice list shows a customer's 50 newest unpaid invoices; an older one can't be picked from it | WP79d-1c-1 (built: by number) | the week of 2026-12-28 |
 | After a send to a typed address, offer to save it as the customer's billing email (its own approval) | WP79d-1d-1 (built, dark); the save itself WP79d-1d-2 | the week of 2027-01-04 |
 
+**Deploy (RoseDen):** there are no new variables. Merge after WP79d-1b-1.
+1. RoseDen confirms which services run the worker and the web.
+2. Deploy the worker first, then the web straight after. MetaMuse makes
+   no new invoice-email items in between.
+3. It is live wherever `quickbooks` is in `MWP_COMPOSIO_WRITES`, the
+   switch the invoice email already uses.
+
+**Rollback:**
+1. Remove `quickbooks` from `MWP_COMPOSIO_WRITES`. The invoice email stops
+   entirely, and anything waiting is refused before the claim.
+2. Before redeploying the previous code, reject any waiting invoice email
+   to a typed address. Older code refuses that shape before the claim
+   ("can't run"), so nothing would go out, but the card would linger.
+
+**Proof:** use a QuickBooks sandbox or a test customer that has two unpaid
+invoices and two addresses.
+1. Open Edit on a waiting invoice email. The list shows only that
+   customer's unpaid invoices and their addresses.
+2. Pick the other invoice and approve with the PIN. QuickBooks shows that
+   invoice, not the original, as emailed.
+3. Type a test address. The note shows; the read-back says it isn't on
+   their record; approve with the PIN. The test inbox receives it.
+4. An invoice email queued before the deploy is approved and sent after
+   it.
+
+Until this runs, report WP79d-1b-2 as not proven.
+
 ### WP79d-1c-1: one payment over several invoices, and invoices found by number
 
 The parts of WP79d-1c that need no new QuickBooks tool. It is stacked on
@@ -1598,7 +1625,7 @@ Until the proof runs, report WP79d-1c-2a as not proven.
 | Quantity times rate on a line, a tax code per line, and discounts (today: one amount per line, QuickBooks' own tax) | WP79d-1c-4 | the week of 2027-01-11 |
 | More than 10 lines on one invoice (today: refused, nothing made) | WP79d-1c-4 | the week of 2027-01-11 |
 | After a send to a typed address, offer "Save this as the customer's billing email in QuickBooks?" | WP79d-1d-1 (built, dark); the save itself WP79d-1d-2 | the week of 2027-01-04 |
-| An invoice sent from the owner's own mailbox with the QuickBooks PDF; the owner's note on an existing invoice. **Blocked** on a QuickBooks sandbox connected through Composio | WP79d-1c-3 | the week of 2027-01-11, once the sandbox is connected |
+| An invoice sent from the owner's own mailbox with the QuickBooks PDF; the owner's note on an existing invoice. Unblocked: RoseDen's sandbox probe (2026-12-12) got the PDF as a short-lived download link and set the invoice's message to the customer; QuickBooks invoices have no private note, so the note is one the customer sees | WP79d-1c-3 | the week of 2027-01-11 |
 
 ### WP79d-1d-1: offer to save a typed invoice address as the customer's billing email
 
@@ -1622,6 +1649,31 @@ read and query). So:
   SyncToken so no other field is wiped). If none works, 1d-2 goes on hold
   as a gap with a new date. No shape is guessed.
 
+  **Probe result (RoseDen, 2026-12-12):** no customer update tool in the
+  pinned toolkit (124 tools) or the newest (132). The proxy answered 404 on
+  a customer read, both path forms. The batch tool
+  (`QUICKBOOKS_EXECUTE_BATCH_OPERATION`) takes a `Customer` object with
+  `operation: "update"`, so 1d-2 uses one batch item:
+  `{"bId": "...", "operation": "update", "Customer": {"Id", "SyncToken",
+  "sparse": true, "PrimaryEmailAddr": {"Address"}}}`. Its response puts
+  either `Customer` or a `Fault` per item, so a fault is read as "not
+  saved". The sandbox run in 1d-2's proof confirms this before it is
+  switched on.
+
+**Do in WP79d-1d-2:**
+
+- Add `BILLING_EMAIL` to the tools table with the batch tool, and remove
+  the `call` clause that refuses `BILLING_EMAIL` (`NotAttempted`) on
+  purpose, with a test that it runs only after the yes and PIN.
+- Read the customer before offering, and don't offer when the address is
+  already theirs.
+- Add the `quickbooks_customers` switch and the deploy and rollback steps
+  for it.
+- After a failed save (final, may have landed): the card says to check the
+  customer in QuickBooks; asking again re-reads the customer, so a save
+  that did land is refused as "already their email" and nothing is
+  queued twice.
+
 **Do (built in 1d-1):**
 
 - **The offer.** Only after an invoice email to a typed address
@@ -1635,26 +1687,36 @@ read and query). So:
   - **On a call or in Slack,** `propose_billing_email(action_id)` takes only
     the sent invoice email's id, never an address. A no, or moving on,
     queues nothing and isn't asked again.
-  - Offered once per send. Not offered if that address is already the
-    customer's email, or a save from that send is waiting or done. A
-    rejected one may be asked for again.
+  - Offered once per send, and not if a save from that send is waiting
+    or done. A rejected one may be asked for again. If the address is
+    already the customer's email, asking is refused and nothing is
+    queued ("... is already Juniper Cafe's email in QuickBooks. Nothing to
+    change."); 1d-2 reads the customer before offering, so that offer is
+    never made.
+  - Refused, nothing queued, if the invoice now belongs to another
+    customer, or QuickBooks was reconnected since the send.
 - **The item** (`quickbooks.customer_email`, high risk: the PIN). Read
-  back: "Save accounts@example.com as Juniper Cafe's billing email in
-  QuickBooks? Today it's owner@example.com. New QuickBooks invoices for
-  Juniper Cafe use this address; invoices already made keep theirs.
-  Nothing goes to them. To undo it, set it back to owner@example.com.
-  Save it?" The card shows Customer, Current email, New email, Applies to,
-  and Sent to customer: No. Nothing on it is editable.
+  back: "Change Juniper Cafe's billing email in QuickBooks from
+  owner@example.com to accounts@example.com? New invoices go there; old
+  ones keep theirs. Nothing is sent. Change it?" With no email today:
+  "Add accounts@example.com as Juniper Cafe's billing email in
+  QuickBooks? They have none today. ... Add it?" The card shows Customer,
+  Current email, New email, Applies to, and Sent to customer: No, and
+  says how to undo it. Nothing on it is editable.
 - **What it changes (1d-2):** the customer's `PrimaryEmailAddr`, the email
   QuickBooks puts on their new invoices. Invoices already made keep their
   own billing email, so an invoice email queued with the old address
   still matches its invoice.
 - **Checked before the claim:** the customer is read again; the same
   version (SyncToken) and the same current email, or it stops: "Juniper
-  Cafe changed in QuickBooks since I read this back. Ask me again." Until
-  1d-2, the check ends with "QuickBooks customer changes aren't on yet."
-- **Registered** as a write in the guardrail's allowlist, high risk, and
-  final on failure (a failed save may have landed).
+  Cafe changed in QuickBooks since I read this back. Ask me again."
+  Until 1d-2, the check refuses first, with "Changing QuickBooks customers
+  isn't on yet. Nothing was changed."
+- **Registered** as a write in the guardrail's allowlist and its
+  destructive list (it overwrites a value), high risk, and final on
+  failure (a failed save may have landed).
+- **The offer never fails a send.** If checking for the offer errors, the
+  invoice email still reports as sent, with no offer.
 
 **Deploy (RoseDen):** no new variables. No switch is added or changed;
 `quickbooks_customers` stays absent everywhere.
@@ -1681,36 +1743,8 @@ Composio, recorded by MetaMuse:
 
 | Gap | WP | Date |
 |---|---|---|
-| The save itself (no documented QuickBooks customer update; waits on the probe) | WP79d-1d-2 | the week of 2027-01-04, once the probe names the tool |
+| The save itself (no customer update tool; 1d-2 uses the batch tool, proven in the sandbox first) | WP79d-1d-2 | the week of 2027-01-04 |
 | Changing any other customer field (phone, address, name) | WP79d-1d-3 | the week of 2027-01-18 |
-
-
-**Deploy (RoseDen):** there are no new variables. Merge after WP79d-1b-1.
-1. RoseDen confirms which services run the worker and the web.
-2. Deploy the worker first, then the web straight after. MetaMuse makes
-   no new invoice-email items in between.
-3. It is live wherever `quickbooks` is in `MWP_COMPOSIO_WRITES`, the
-   switch the invoice email already uses.
-
-**Rollback:**
-1. Remove `quickbooks` from `MWP_COMPOSIO_WRITES`. The invoice email stops
-   entirely, and anything waiting is refused before the claim.
-2. Before redeploying the previous code, reject any waiting invoice email
-   to a typed address. Older code refuses that shape before the claim
-   ("can't run"), so nothing would go out, but the card would linger.
-
-**Proof:** use a QuickBooks sandbox or a test customer that has two unpaid
-invoices and two addresses.
-1. Open Edit on a waiting invoice email. The list shows only that
-   customer's unpaid invoices and their addresses.
-2. Pick the other invoice and approve with the PIN. QuickBooks shows that
-   invoice, not the original, as emailed.
-3. Type a test address. The note shows; the read-back says it isn't on
-   their record; approve with the PIN. The test inbox receives it.
-4. An invoice email queued before the deploy is approved and sent after
-   it.
-
-Until this runs, report WP79d-1b-2 as not proven.
 
 ### WP79e: owner-set routines (week of 2026-12-21)
 

@@ -1007,7 +1007,7 @@ def billing_source_problem(source: Mapping[str, Any] | None) -> str | None:
     payload = source.get("payload") or {}
     if (str(source.get("type") or "") != SEND_INVOICE or not _typed(payload)
             or payload_problem(SEND_INVOICE, payload) is not None):
-        return "only an invoice emailed to an address you typed can be saved that way."
+        return "I can only save an address you typed when sending an invoice."
     if str(source.get("state") or "") != "executed":
         return "that invoice email hasn't gone out, so there's nothing to save yet."
     return None
@@ -1025,9 +1025,17 @@ def plan_billing_email(root: Path, source: Mapping[str, Any], *,
     account = str(sent["account"])
     record = _record(root, "quickbooks")
     if str(record["connected_account_id"]) != account:
-        raise WriteRefused("QuickBooks was reconnected since that invoice went out.")
+        raise WriteRefused("QuickBooks was reconnected since that invoice went out, so I "
+                           "won't change the customer.")
     row = _read_invoice(root, str(sent["invoice_id"]), env, http, account)
     customer_id = _ref_value(row, "CustomerRef")
+    ref = row.get("CustomerRef")
+    on_invoice = str(ref.get("name") or "").strip() if isinstance(ref, Mapping) else ""
+    if on_invoice and on_invoice.lower() != str(sent["customer"]).strip().lower():
+        # code review: the invoice moved to another customer since it went out.
+        raise WriteRefused(f"that invoice belongs to {_one_line(on_invoice, MAX_NAME)} in "
+                           "QuickBooks now, not the customer it was sent for. Nothing was "
+                           "changed.")
     customer = _customer_now(root, customer_id, env, http, account)
     name = _one_line(customer.get("DisplayName") or sent["customer"], MAX_NAME)
     current, proposed = _primary_email(customer), str(sent["send_to"])
@@ -1736,8 +1744,8 @@ def summary(action_type: str, payload: Mapping[str, Any]) -> str:
     if action_type == NEW_CUSTOMER:
         return f"Add {payload['display_name']} to QuickBooks as a customer"
     if action_type == BILLING_EMAIL:
-        return (f"Save {payload['proposed_email']} as {payload['customer']}'s billing email in "
-                "QuickBooks")
+        verb = "Change" if payload["current_email"] else "Add"
+        return f"{verb} {payload['customer']}'s billing email in QuickBooks"
     if action_type == PAYMENT and _split_of(payload) is not None:
         return (f"Record {_money_of(payload['amount'], payload['currency'])} from "
                 f"{payload['customer']} on {len(payload['splits'])} invoices")
@@ -1833,14 +1841,13 @@ def readback(action_type: str, payload: Mapping[str, Any]) -> str:
         return (f"Add {payload['display_name']} to QuickBooks as a customer. Nothing goes to "
                 "them. Add them?")
     if action_type == BILLING_EMAIL:
-        now = (f"Today it's {payload['current_email']}." if payload["current_email"]
-               else f"{payload['customer']} has no email in QuickBooks today.")
-        back = (f"To undo it, set it back to {payload['current_email']}."
-                if payload["current_email"] else "To undo it, remove it in QuickBooks.")
-        return (f"Save {payload['proposed_email']} as {payload['customer']}'s billing email in "
-                f"QuickBooks? {now} New QuickBooks invoices for {payload['customer']} use this "
-                f"address; invoices already made keep theirs. Nothing goes to them. {back} "
-                "Save it?")
+        tail = "New invoices go there; old ones keep theirs. Nothing is sent."
+        if payload["current_email"]:
+            return (f"Change {payload['customer']}'s billing email in QuickBooks from "
+                    f"{payload['current_email']} to {payload['proposed_email']}? {tail} "
+                    "Change it?")
+        return (f"Add {payload['proposed_email']} as {payload['customer']}'s billing email in "
+                f"QuickBooks? They have none today. {tail} Add it?")
     if action_type == PAYMENT and _split_of(payload) is not None:
         return (f"Recording {_money_of(payload['amount'], payload['currency'])} from "
                 f"{payload['customer']}, {_paid_how(payload)}, over "
@@ -2270,8 +2277,8 @@ def done_line(action_type: str, payload: Mapping[str, Any],
         return (f"{payload['display_name']} is in QuickBooks. Want me to make their invoice "
                 "now?")
     if action_type == BILLING_EMAIL:
-        return (f"Saved. {payload['proposed_email']} is {payload['customer']}'s billing email in "
-                "QuickBooks now.")
+        return (f"Done. {payload['customer']}'s billing email in QuickBooks is "
+                f"{payload['proposed_email']} now.")
     if action_type == PAYMENT and _split_of(payload) is not None:
         owed = [(s, Decimal(str(s["balance"])) - Decimal(str(s["amount"])))
                 for s in payload["splits"]]
@@ -2598,7 +2605,7 @@ class AppWriter:
         if action_type not in TOOLS:
             # WP79d-1d-1: queued, read back and approved like any other, but
             # never run until WP79d-1d-2 names the QuickBooks tool.
-            return "QuickBooks customer changes aren't on yet."
+            return "Changing QuickBooks customers isn't on yet. Nothing was changed."
         app = composio_apps.APPS[APP_OF[action_type]]
         if not type_on(action_type, self._env):   # the records switch counts here too
             return f"Changes in {app.label} are switched off right now."

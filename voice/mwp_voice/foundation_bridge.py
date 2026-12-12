@@ -35,6 +35,7 @@ from __future__ import annotations
 import json
 import logging
 import sys
+import threading
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -296,6 +297,9 @@ class ApprovalGateway:
         if not approved:
             raise ApprovalRefused(f"foundation refused approval of {action_id}")
         return approved
+
+
+_BILLING_LOCK = threading.Lock()   # WP79d-1d: one billing-email item per invoice email
 
 
 class VoiceBridge:
@@ -1336,12 +1340,17 @@ class VoiceBridge:
 
         from . import app_writes
 
-        if not app_writes.available(self._root, app_writes.BILLING_EMAIL):
+        try:
+            if not app_writes.available(self._root, app_writes.BILLING_EMAIL):
+                return False
+            source = state_db.get_pending_action(self._config, action_id)
+            if app_writes.billing_source_problem(source) is not None:
+                return False
+            return not self._billing_saves(action_id)
+        except Exception:   # noqa: BLE001 - the invoice already went; never fail it here
+            logging.getLogger("mwp_voice.foundation_bridge").warning(
+                "billing offer check failed for %s", action_id)
             return False
-        source = state_db.get_pending_action(self._config, action_id)
-        if app_writes.billing_source_problem(source) is not None:
-            return False
-        return not self._billing_saves(action_id)
 
     def propose_billing_email(self, action_id: str) -> dict[str, Any]:
         """WP79d-1d: queue saving the typed address an invoice email went to
@@ -1357,10 +1366,14 @@ class VoiceBridge:
         problem = app_writes.billing_source_problem(source)
         if problem is not None:
             raise app_writes.WriteRefused(problem)
-        if self._billing_saves(str(source["id"])):
-            raise app_writes.WriteRefused("that address is already waiting or saved for them.")
         payload = app_writes.plan_billing_email(self._root, source)
-        return self._queue_app_write(app_writes.BILLING_EMAIL, payload)
+        with _BILLING_LOCK:
+            # code review: the "already queued?" check and the queueing are
+            # one step, so two taps can't queue two changes.
+            if self._billing_saves(str(source["id"])):
+                raise app_writes.WriteRefused("that change is already waiting for your approval, "
+                                              "or done.")
+            return self._queue_app_write(app_writes.BILLING_EMAIL, payload)
 
     def _quickbooks_record(self, action_type: str, plan: Any, *args: Any, **kwargs: Any
                            ) -> dict[str, Any]:

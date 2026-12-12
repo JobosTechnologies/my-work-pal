@@ -1615,6 +1615,7 @@ body[data-view="customize"] .customview { display: block; }
 .ds .mwp-notice--critical .mwp-icon { color: var(--critical); }
 .ds .mwp-notice--positive { background: var(--positive-surface); }
 .ds .mwp-notice--positive .mwp-icon { color: var(--positive); }
+.ds [data-outcome] .mwp-btn { min-height: 44px; }
 .ds .mwp-history { margin: var(--space-16) 0 0; padding: var(--space-12) 0 0; border-top: 1px solid var(--border); list-style: none; font-size: 12px; line-height: 18px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .ds .mwp-number { margin: var(--space-8) 0 0; font: 400 28px/34px var(--font-serif); letter-spacing: -0.01em; color: var(--text); font-variant-numeric: tabular-nums; }
 .ds .mwp-facts { display: grid; grid-template-columns: auto 1fr; gap: 6px var(--space-16); margin: var(--space-16) 0 0; font-size: 13px; line-height: 18px; }
@@ -8494,18 +8495,45 @@ Sample Co</div>
     var outcomeOrder = [];
     function keepOutcome(item, chipClass, chipText, text, support, offer){
       if (!outcomes[item.id]) outcomeOrder.push(item.id);
-      outcomes[item.id] = { item: item, chipClass: chipClass, chipText: chipText, text: text, support: support || null, offer: offer || null };
+      outcomes[item.id] = { item: item, chipClass: chipClass, chipText: chipText, text: text, support: support || null, offer: offer || null, focus: !!offer };
     }
     // WP79d-1d: after an invoice went to an address the owner typed, one
     // offer to save it as the customer's billing email. The button only
     // queues it: a new card waits for its own approval with the PIN.
-    function billingOffer(o, msg, foot){
+    // UI review: o.pending and o.refused live on the kept outcome, so a
+    // queue refresh mid-request redraws the same state, not a fresh button.
+    function billingOffer(o, card, msg, foot, dismiss){
+      if (o.refused){
+        msg.textContent = o.refused;
+        return;
+      }
+      var metaId = 'offer-meta-' + o.item.id;
+      var meta = make('p', 'mwp-meta', 'This only adds a card to your queue. Nothing changes in QuickBooks until you approve it with your PIN.');
+      meta.id = metaId;
+      card.insertBefore(meta, foot);
       var save = make('button', 'mwp-btn mwp-btn--primary', 'Save as billing email');
       save.type = 'button';
+      save.setAttribute('aria-describedby', metaId);
+      function busy(on){
+        save.disabled = on;
+        dismiss.disabled = on;
+        if (on){ save.setAttribute('aria-busy', 'true'); save.textContent = 'Checking QuickBooks\u2026'; }
+        else { save.removeAttribute('aria-busy'); save.textContent = 'Save as billing email'; }
+      }
+      function refused(text){
+        o.pending = false;
+        o.refused = text;
+        busy(false);
+        save.hidden = true;
+        meta.hidden = true;
+        msg.textContent = text;
+        dismiss.textContent = 'Dismiss';
+        dismiss.focus();
+      }
+      busy(!!o.pending);
       save.addEventListener('click', function(){
-        save.disabled = true;
-        save.setAttribute('aria-busy', 'true');
-        save.textContent = 'Checking QuickBooks\u2026';
+        o.pending = true;
+        busy(true);
         fetch('/api/queue/' + encodeURIComponent(o.item.id) + '/save_email', {
           method: 'POST', credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' }, body: '{}'
@@ -8519,13 +8547,14 @@ Sample Co</div>
             refresh();
             return;
           }
-          save.hidden = true;
-          msg.textContent = res.data.message || 'Nothing was queued. Their record in QuickBooks is unchanged.';
+          if (res.status === 401){
+            refused('You\u2019ve been signed out. Sign in again, then check your queue. Nothing was queued.');
+            return;
+          }
+          refused(res.data.message || 'Nothing was queued. Their record in QuickBooks is unchanged.');
         }).catch(function(){
-          save.disabled = false;
-          save.removeAttribute('aria-busy');
-          save.textContent = 'Save as billing email';
-          msg.textContent = 'Couldn\u2019t reach WorkPal. Nothing was queued. Try again in a moment.';
+          refused('WorkPal couldn\u2019t confirm that just now. Check your queue before trying again.');
+          refresh();
         });
       });
       foot.appendChild(save);
@@ -8600,28 +8629,36 @@ Sample Co</div>
       return card;
     }
     function outcomeCard(o){
-      var card = make('article', 'mwp-panel mwp-panel--attention');
+      // WP79d-1d: a done item with an offer is good news, not a warning.
+      var card = make('article', o.offer ? 'mwp-panel' : 'mwp-panel mwp-panel--attention');
       card.setAttribute('data-outcome', o.item.id);
       card.setAttribute('aria-label', o.chipText + ': ' + o.item.summary);
       var head = make('div', 'mwp-panel__head');
       head.appendChild(make('span', o.chipClass, o.chipText));
       card.appendChild(head);
-      card.appendChild(make('h3', 'mwp-heading', o.item.summary));
-      var msg = make('p', o.offer ? 'mwp-notice' : 'mwp-notice mwp-notice--critical', o.text);
+      var title = make('h3', 'mwp-heading', o.item.summary);
+      card.appendChild(title);
+      var msg = make('p', o.offer ? 'mwp-notice mwp-notice--positive' : 'mwp-notice mwp-notice--critical', o.text);
       msg.setAttribute('role', 'status');
       card.appendChild(msg);
       var foot = make('div', 'mwp-panel__foot');
+      card.appendChild(foot);
       if (o.support) foot.appendChild(supportLink(o.support));
-      if (o.offer === 'billing_email') billingOffer(o, msg, foot);
-      var dismiss = make('button', 'mwp-btn mwp-btn--secondary', o.offer ? 'Not now' : 'Dismiss');
+      var dismiss = make('button', 'mwp-btn mwp-btn--secondary', o.offer && !o.refused ? 'Not now' : 'Dismiss');
       dismiss.type = 'button';
       dismiss.addEventListener('click', function(){
         delete outcomes[o.item.id];
         outcomeOrder = outcomeOrder.filter(function(id){ return id !== o.item.id; });
         refresh();
       });
+      if (o.offer === 'billing_email') billingOffer(o, card, msg, foot, dismiss);
       foot.appendChild(dismiss);
-      card.appendChild(foot);
+      if (o.focus){
+        // UI review: after approving, focus lands on what happened.
+        o.focus = false;
+        title.tabIndex = -1;
+        setTimeout(function(){ title.focus(); }, 0);
+      }
       return card;
     }
     // WP46: the standing Needs you section at the top of the home

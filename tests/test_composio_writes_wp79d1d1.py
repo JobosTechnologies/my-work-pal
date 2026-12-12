@@ -83,10 +83,9 @@ def test_saving_it_is_its_own_item_showing_both_emails_with_the_pin(sent):
     item = _item(bridge, new)
     assert item.risk_level == "high"
     assert item.readback() == (
-        f"Save {TYPED} as Juniper Cafe's billing email in QuickBooks? Today it's "
-        "owner@juniper.example. New QuickBooks invoices for Juniper Cafe use this address; "
-        "invoices already made keep theirs. Nothing goes to them. To undo it, set it back to "
-        "owner@juniper.example. Save it?")
+        "Change Juniper Cafe's billing email in QuickBooks from owner@juniper.example to "
+        f"{TYPED}? New invoices go there; old ones keep theirs. Nothing is sent. Change it?")
+    assert row["summary"] == "Change Juniper Cafe's billing email in QuickBooks"
     assert item.card["rows"] == [
         ["Customer", "Juniper Cafe"], ["Current email", "owner@juniper.example"],
         ["New email", TYPED],
@@ -104,8 +103,58 @@ def test_it_is_offered_once_per_send(sent):
     assert bridge.billing_offer(sent_id)
     _save(bridge, sent_id)
     assert not bridge.billing_offer(sent_id)
-    with pytest.raises(cw.WriteRefused, match="already waiting or saved for them"):
+    with pytest.raises(cw.WriteRefused, match="already waiting for your approval, or done"):
         bridge.propose_billing_email(sent_id)
+
+
+def test_two_taps_at_once_queue_one_change(sent):
+    import threading
+
+    bridge, *_ = sent
+    sent_id, results = sent[4], []
+
+    def tap():
+        try:
+            results.append(bridge.propose_billing_email(sent_id)["id"])
+        except cw.WriteRefused:
+            results.append(None)
+
+    taps = [threading.Thread(target=tap) for _ in range(4)]
+    for t in taps:
+        t.start()
+    for t in taps:
+        t.join()
+    assert len([r for r in results if r]) == 1
+    assert len([a for a in state_db.list_pending_actions(bridge._config)
+                if a["type"] == cw.BILLING_EMAIL]) == 1
+
+
+def test_an_error_checking_the_offer_never_fails_the_send(juniper, monkeypatch):
+    bridge, state, fake, service, old, _ = juniper
+    monkeypatch.setenv(cw.FLAG, SWITCHED)
+    monkeypatch.setitem(cw.TOOLS, cw.BILLING_EMAIL, ("QUICKBOOKS_WP79D1D2_TOOL", "x"))
+
+    def broken(*a, **k):
+        raise RuntimeError("store unreadable")
+
+    monkeypatch.setattr(bridge, "_billing_saves", broken)
+    status, out = service.revise(old, {"fields": {"send_to": TYPED}})
+    new = out["new_id"]
+    state.read_back(new)
+    _yes(bridge, state, new)
+    assert state.execute(new).endswith(f"emailed invoice 1050 to {TYPED}.")   # sent, no offer
+    assert not bridge.billing_offer(new)
+
+
+def test_an_invoice_now_on_another_customer_is_refused(sent, juniper):
+    bridge, state, fake, _, sent_id, _, _ = sent
+    rows = juniper[5]
+    for r in rows:
+        r["CustomerRef"] = {"value": "10", "name": "Acme Corp"}
+    with pytest.raises(cw.WriteRefused, match="belongs to Acme Corp in QuickBooks now"):
+        bridge.propose_billing_email(sent_id)
+    assert [a for a in state_db.list_pending_actions(bridge._config)
+            if a["type"] == cw.BILLING_EMAIL] == []
 
 
 def test_a_rejected_save_can_be_asked_again(sent):
@@ -153,14 +202,14 @@ def test_dark_without_its_tool_whatever_the_switch_says(juniper, monkeypatch):
                "source_action_id": new}
     writer = cw.AppWriter(bridge._root, bridge._config)
     assert writer.check({"type": cw.BILLING_EMAIL, "payload": payload}) == (
-        "QuickBooks customer changes aren't on yet.")
+        "Changing QuickBooks customers isn't on yet. Nothing was changed.")
 
 
 def test_only_a_sent_typed_invoice_email_can_be_saved(juniper, monkeypatch):
     bridge, state, fake, service, old, _ = juniper
     monkeypatch.setenv(cw.FLAG, SWITCHED)
     monkeypatch.setitem(cw.TOOLS, cw.BILLING_EMAIL, ("QUICKBOOKS_WP79D1D2_TOOL", "x"))
-    with pytest.raises(cw.WriteRefused, match="only an invoice emailed to an address you typed"):
+    with pytest.raises(cw.WriteRefused, match="I can only save an address you typed"):
         bridge.propose_billing_email(old)                      # on the record
     status, out = service.revise(old, {"fields": {"send_to": TYPED}})
     with pytest.raises(cw.WriteRefused, match="hasn't gone out"):
@@ -182,8 +231,9 @@ def test_a_customer_with_no_email_reads_back_plainly(sent):
     customer.pop("PrimaryEmailAddr")
     new, _ = _save(bridge, sent_id)
     item = _item(bridge, new)
-    assert "Juniper Cafe has no email in QuickBooks today." in item.readback()
-    assert "To undo it, remove it in QuickBooks." in item.readback()
+    assert item.readback() == (
+        f"Add {TYPED} as Juniper Cafe's billing email in QuickBooks? They have none today. "
+        "New invoices go there; old ones keep theirs. Nothing is sent. Add it?")
     assert ["Current email", "none in QuickBooks"] in item.card["rows"]
 
 
@@ -223,7 +273,7 @@ def test_the_app_approve_says_offer_and_the_button_queues_it(juniper, monkeypatc
     assert _item(bridge, out["new_id"]).risk_level == "high"
     status, again = pinned.save_email(new)
     assert status == 409 and again["message"] == (
-        "Nothing was queued: that address is already waiting or saved for them.")
+        "Nothing was queued: that change is already waiting for your approval, or done.")
 
 
 def test_the_web_and_worker_roads_carry_save_email():
@@ -267,7 +317,13 @@ def test_the_call_and_slack_take_only_the_sent_items_id():
 
 def test_the_app_has_the_offer_button_and_the_cards_words():
     html = (ROOT / "ui" / "app" / "index.html").read_text(encoding="utf-8")
-    for words in ("'Save as billing email'", "'/save_email'", "o.offer ? 'Not now' : 'Dismiss'",
+    for words in ("'Save as billing email'", "'/save_email'",
+                  "o.offer && !o.refused ? 'Not now' : 'Dismiss'",
+                  "o.offer ? 'mwp-panel' : 'mwp-panel mwp-panel--attention'",
+                  "save.setAttribute('aria-describedby', metaId);",
+                  "busy(!!o.pending);", "if (res.status === 401){",
+                  "WorkPal couldn\\u2019t confirm that just now. Check your queue before trying again.",
+                  ".ds [data-outcome] .mwp-btn { min-height: 44px; }",
                   "if (res.data.offer === 'billing_email'){",
                   "'quickbooks.customer_email': { approve: 'Approve and save email'"):
         assert words in html
@@ -279,4 +335,5 @@ def test_registered_with_the_pin_and_the_guardrail():
 
     assert cw.BILLING_EMAIL in action_risk.HIGH_RISK_TYPES
     assert cw.BILLING_EMAIL in workspace_guardrails.WRITE_ACTIONS
+    assert cw.BILLING_EMAIL in workspace_guardrails.DESTRUCTIVE_ACTIONS
     assert state_db.final_on_failure(cw.BILLING_EMAIL)
