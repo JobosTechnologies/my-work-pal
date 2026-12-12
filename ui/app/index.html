@@ -1912,58 +1912,6 @@ body[data-view="customize"] .customview { display: block; }
           </button>
         </div>
 
-        <!-- WP78b: the required disclosure. It names Composio before
-             the owner reaches Google's screen (docs/PARITY-PLAN-2026-12.md).
-             No compliance claims. Wording: product review 2026-12-04;
-             the retention line assumes Composio zero retention, which
-             the owner chose to buy before the bridge goes live. -->
-        <div class="app-dialog-backdrop" id="gdata-dialog" hidden>
-          <div class="app-dialog" role="dialog" aria-modal="true" aria-labelledby="gdata-dialog-title" aria-describedby="gdata-dialog-desc">
-            <button class="app-dialog__close" type="button" data-gdata-close aria-label="Close">
-              <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-            </button>
-            <h2 class="app-dialog__name" id="gdata-dialog-title" tabindex="-1">Connect Google</h2>
-            <div id="gdata-dialog-desc">
-            <p class="app-dialog__use" id="gdata-dialog-body">For now, WorkPal connects to Google through Composio, a partner that holds the connection for us. Google&rsquo;s next screen will say &ldquo;Composio&rdquo;. That&rsquo;s expected. Leave every box ticked so WorkPal can help.</p>
-            <h3 class="app-dialog__list-title">Your data</h3>
-            <ul class="app-dialog__list">
-              <li>WorkPal reads your mail, calendar and files. It never sends or changes anything without your yes.</li>
-              <li>Composio passes WorkPal&rsquo;s requests to Google and keeps no copy. It never uses your data to train AI.</li>
-              <li>When Google approves WorkPal directly, you&rsquo;ll reconnect once and Composio steps out.</li>
-              <li>Disconnect any time in Settings.</li>
-            </ul>
-            </div>
-            <div class="app-dialog__actions">
-              <a class="mwp-btn mwp-btn--primary" href="/connect/google-data/start" data-gdata-continue>Continue to Google</a>
-              <button class="mwp-btn mwp-btn--ghost" type="button" data-gdata-close>Not now</button>
-            </div>
-          </div>
-        </div>
-
-        <!-- WP79a: the owner connects their own apps (QuickBooks first)
-             through Composio, the long-term home for these connections
-             (owner decision 2026-12-04). The notice names Composio before
-             the app's own screen. No compliance claims. The retention
-             line holds only with Composio zero retention covering these
-             apps, which goes live with the switch. -->
-        <div class="app-dialog-backdrop" id="capp-dialog" hidden>
-          <div class="app-dialog" role="dialog" aria-modal="true" aria-labelledby="capp-dialog-title" aria-describedby="capp-dialog-desc">
-            <button class="app-dialog__close" type="button" data-capp-close aria-label="Close">
-              <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-            </button>
-            <h2 class="app-dialog__name" id="capp-dialog-title" tabindex="-1">Connect</h2>
-            <div id="capp-dialog-desc">
-            <p class="app-dialog__use" id="capp-dialog-body"></p>
-            <h3 class="app-dialog__list-title">Your data</h3>
-            <ul class="app-dialog__list" id="capp-dialog-list"></ul>
-            </div>
-            <div class="app-dialog__actions">
-              <a class="mwp-btn mwp-btn--primary" href="#" id="capp-continue">Continue</a>
-              <button class="mwp-btn mwp-btn--ghost" type="button" data-capp-close>Not now</button>
-            </div>
-          </div>
-        </div>
-
         <!-- WP47: starter jobs. Ships hidden; the WP47 script
              reveals it only for a signed-in owner. A chip opens
              the brief card in place, showing the brief the job
@@ -3756,6 +3704,14 @@ Sample Co</div>
             <div class="app-dialog__actions">
               <button class="mwp-btn mwp-btn--primary" type="button" data-dialog-connect>+ Connect</button>
               <span class="app-status app-status--live" data-dialog-connected hidden><span class="app-status__dot"></span><span data-dialog-connected-label>Connected</span></span>
+              <button class="mwp-btn mwp-btn--ghost" type="button" data-dialog-disconnect hidden>Disconnect</button>
+            </div>
+            <div data-dialog-disconnect-confirm hidden>
+              <p class="apps-note" data-dialog-disconnect-text></p>
+              <div class="app-dialog__actions">
+                <button class="mwp-btn mwp-btn--primary" type="button" data-dialog-disconnect-yes>Disconnect</button>
+                <button class="mwp-btn mwp-btn--ghost" type="button" data-dialog-disconnect-no>Keep connected</button>
+              </div>
             </div>
             <h3 class="app-dialog__list-title">What WorkPal can read</h3>
             <ul class="app-dialog__list" data-dialog-read></ul>
@@ -5926,8 +5882,29 @@ Sample Co</div>
     var dlgConnected = document.querySelector('[data-dialog-connected]');
     var dlgConnectedLabel = document.querySelector('[data-dialog-connected-label]');
     var dlgNote = document.querySelector('[data-dialog-note]');
+    var dlgDisconnect = document.querySelector('[data-dialog-disconnect]');
+    var dlgDiscConfirm = document.querySelector('[data-dialog-disconnect-confirm]');
+    var dlgDiscText = document.querySelector('[data-dialog-disconnect-text]');
+    var dlgDiscYes = document.querySelector('[data-dialog-disconnect-yes]');
+    var dlgDiscNo = document.querySelector('[data-dialog-disconnect-no]');
     var lastFocus = null;
+    var dlgCard = null;
+    var dlgKey = null;
     var GOOGLE_KEYS = { gmail: true, gcal: true, gdrive: true };
+    // WP80: which disconnect road a connected app in this dialog has.
+    // A Composio app disconnects through /api/apps/disconnect; the
+    // Google cards only when Composio holds that connection (the
+    // bridge never touches the owner's own Google token). No road,
+    // no button: the dialog never offers a disconnect that cannot run.
+    function disconnectRoute(key){
+      if (window.mwpAppDisconnectAvailable && window.mwpAppDisconnectAvailable(key)) return 'app';
+      if (GOOGLE_KEYS[key] && window.mwpGoogleDisconnectAvailable && window.mwpGoogleDisconnectAvailable()) return 'google';
+      return null;
+    }
+    function disconnectStops(key, route){
+      if (route === 'app' && window.mwpAppStops) return window.mwpAppStops(key);
+      return 'WorkPal stops reading your mail, calendar and files. Nothing in Google is deleted or changed.';
+    }
 
     function fillList(ul, items, emptyLine){
       if (!ul) return;
@@ -5970,10 +5947,21 @@ Sample Co</div>
         dlgMark.setAttribute('data-dialog-mark', '');
       }
       var connected = card.getAttribute('data-app-connected');
+      dlgCard = card;
+      dlgKey = key;
       if (dlgConnect) dlgConnect.hidden = !!connected;
       if (dlgConnected){
         dlgConnected.hidden = !connected;
         if (connected && dlgConnectedLabel) dlgConnectedLabel.textContent = connected;
+      }
+      // WP80: Disconnect sits next to the Connected pill, and only
+      // when a disconnect road exists for this app. The confirm
+      // starts closed every time the dialog opens.
+      if (dlgDiscConfirm) dlgDiscConfirm.hidden = true;
+      if (dlgDisconnect){
+        var route = connected ? disconnectRoute(key) : null;
+        dlgDisconnect.hidden = !route;
+        if (route) dlgDisconnect.textContent = 'Disconnect ' + (nameEl ? nameEl.textContent : '');
       }
       if (dlgConnect){
         // WP64: nothing connects from here yet, so the button never
@@ -6029,6 +6017,53 @@ Sample Co</div>
           '&body=' + encodeURIComponent('I would like WorkPal to work with ' + appName + '.');
       });
     }
+    // WP80: Disconnect, with the confirm inside this dialog. The
+    // confirm names what stops; nothing in the app itself is deleted
+    // or changed, and the owner can connect again any time. On
+    // success the dialog re-reads the card, which the connect
+    // scripts have already moved back to Available.
+    if (dlgDisconnect){
+      dlgDisconnect.addEventListener('click', function(){
+        var route = disconnectRoute(dlgKey);
+        if (!route) { dlgDisconnect.hidden = true; return; }
+        var appName = dlgDisconnect.textContent.replace(/^Disconnect /, '');
+        if (dlgDiscText) dlgDiscText.textContent = 'Disconnect ' + appName + '? ' +
+          disconnectStops(dlgKey, route) + ' You can connect again any time.';
+        if (dlgDiscYes) dlgDiscYes.textContent = 'Disconnect ' + appName;
+        if (dlgDiscConfirm) dlgDiscConfirm.hidden = false;
+        if (dlgDiscNo) dlgDiscNo.focus();
+      });
+    }
+    if (dlgDiscNo){
+      dlgDiscNo.addEventListener('click', function(){
+        if (dlgDiscConfirm) dlgDiscConfirm.hidden = true;
+        if (dlgDisconnect) dlgDisconnect.focus();
+      });
+    }
+    if (dlgDiscYes){
+      dlgDiscYes.addEventListener('click', function(){
+        var route = disconnectRoute(dlgKey);
+        var card = dlgCard;
+        if (!route || !card) { if (dlgDiscConfirm) dlgDiscConfirm.hidden = true; return; }
+        var appName = dlgDiscYes.textContent.replace(/^Disconnect /, '');
+        var stops = disconnectStops(dlgKey, route);
+        dlgDiscYes.disabled = true;
+        dlgDiscNo.disabled = true;
+        dlgDiscYes.textContent = 'Disconnecting\u2026';
+        var done = route === 'app' ? window.mwpAppDisconnect(dlgKey) : window.mwpGoogleDisconnect();
+        Promise.resolve(done).then(function(removed){
+          dlgDiscYes.disabled = false;
+          dlgDiscNo.disabled = false;
+          if (dlgDiscConfirm) dlgDiscConfirm.hidden = true;
+          if (removed){
+            openAppDialog(card);
+            if (dlgNote) dlgNote.textContent = appName + ' is disconnected. ' + stops;
+          } else if (dlgNote){
+            dlgNote.textContent = appName + ' couldn\u2019t be disconnected just now. Nothing changed. Try again, or email support@jobos.us.';
+          }
+        });
+      });
+    }
     var dlgClose = document.querySelector('[data-app-dialog-close]');
     if (dlgClose) dlgClose.addEventListener('click', closeAppDialog);
     if (backdrop){
@@ -6041,6 +6076,65 @@ Sample Co</div>
     applyApps();
   })();
 </script>
+  <!-- The two connect disclosures (WP78b Google, WP79a owner apps) live
+       here, as direct children of <body>, NOT inside any view: they are
+       opened from Connected apps, and a dialog inside .homeview is
+       display:none whenever another view is showing (that is what made
+       "Connect QuickBooks" look dead). They must stay before the
+       WP78b/WP79a scripts below, which look them up by id. -->
+        <!-- WP78b: the required disclosure. It names Composio before
+             the owner reaches Google's screen (docs/PARITY-PLAN-2026-12.md).
+             No compliance claims. Wording: product review 2026-12-04;
+             the retention line assumes Composio zero retention, which
+             the owner chose to buy before the bridge goes live. -->
+        <div class="app-dialog-backdrop" id="gdata-dialog" hidden>
+          <div class="app-dialog" role="dialog" aria-modal="true" aria-labelledby="gdata-dialog-title" aria-describedby="gdata-dialog-desc">
+            <button class="app-dialog__close" type="button" data-gdata-close aria-label="Close">
+              <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            </button>
+            <h2 class="app-dialog__name" id="gdata-dialog-title" tabindex="-1">Connect Google</h2>
+            <div id="gdata-dialog-desc">
+            <p class="app-dialog__use" id="gdata-dialog-body">For now, WorkPal connects to Google through Composio, a partner that holds the connection for us. Google&rsquo;s next screen will say &ldquo;Composio&rdquo;. That&rsquo;s expected. Leave every box ticked so WorkPal can help.</p>
+            <h3 class="app-dialog__list-title">Your data</h3>
+            <ul class="app-dialog__list">
+              <li>WorkPal reads your mail, calendar and files. It never sends or changes anything without your yes.</li>
+              <li>Composio passes WorkPal&rsquo;s requests to Google and keeps no copy. It never uses your data to train AI.</li>
+              <li>When Google approves WorkPal directly, you&rsquo;ll reconnect once and Composio steps out.</li>
+              <li>Disconnect any time in Settings.</li>
+            </ul>
+            </div>
+            <div class="app-dialog__actions">
+              <a class="mwp-btn mwp-btn--primary" href="/connect/google-data/start" data-gdata-continue>Continue to Google</a>
+              <button class="mwp-btn mwp-btn--ghost" type="button" data-gdata-close>Not now</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- WP79a: the owner connects their own apps (QuickBooks first)
+             through Composio, the long-term home for these connections
+             (owner decision 2026-12-04). The notice names Composio before
+             the app's own screen. No compliance claims. The retention
+             line holds only with Composio zero retention covering these
+             apps, which goes live with the switch. -->
+        <div class="app-dialog-backdrop" id="capp-dialog" hidden>
+          <div class="app-dialog" role="dialog" aria-modal="true" aria-labelledby="capp-dialog-title" aria-describedby="capp-dialog-desc">
+            <button class="app-dialog__close" type="button" data-capp-close aria-label="Close">
+              <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            </button>
+            <h2 class="app-dialog__name" id="capp-dialog-title" tabindex="-1">Connect</h2>
+            <div id="capp-dialog-desc">
+            <p class="app-dialog__use" id="capp-dialog-body"></p>
+            <h3 class="app-dialog__list-title">Your data</h3>
+            <ul class="app-dialog__list" id="capp-dialog-list"></ul>
+            </div>
+            <div class="app-dialog__actions">
+              <a class="mwp-btn mwp-btn--primary" href="#" id="capp-continue">Continue</a>
+              <button class="mwp-btn mwp-btn--ghost" type="button" data-capp-close>Not now</button>
+            </div>
+          </div>
+        </div>
+
+
 <script>
   // WP78b: Google data through the Composio bridge. Everything here
   // follows /api/google-data: the card shows only when a connect can
@@ -6126,33 +6220,66 @@ Sample Co</div>
         }
       }
     }
+    // WP80: one disconnect core, two surfaces, as with the owner's
+    // apps. The Settings row confirms with window.confirm; the app
+    // detail dialog confirms in place and calls
+    // window.mwpGoogleDisconnect. The Google cards in Connected
+    // apps are unmarked here too, so both places agree afterwards.
+    function unmarkGoogleCards(){
+      ['gmail', 'gcal', 'gdrive'].forEach(function(key){
+        var card = document.querySelector('[data-app-tile][data-app-key="' + key + '"]');
+        if (!card) return;
+        card.removeAttribute('data-app-connected');
+        card.classList.remove('app-card--connected');
+        var pill = card.querySelector('.app-status');
+        if (pill){
+          pill.className = 'app-status app-status--off';
+          pill.innerHTML = '<span class="app-status__dot"></span>Available';
+        }
+      });
+    }
+    function disconnectGoogle(){
+      if (!state) return Promise.resolve(false);
+      return fetch('/api/google-data/disconnect', { method: 'POST', credentials: 'same-origin' })
+        .then(function(r){ return r.ok ? r.json() : null; })
+        .catch(function(){ return null; })
+        .then(function(res){
+          if (!(res && res.removed)) return false;
+          state.via = null;
+          state.paused = false;
+          justDisconnected = true;
+          render();
+          unmarkGoogleCards();
+          return true;
+        });
+    }
+    window.mwpGoogleDisconnectAvailable = function(){
+      return !!(state && state.via === 'composio');
+    };
+    window.mwpGoogleDisconnect = function(){
+      if (!window.mwpGoogleDisconnectAvailable()) return Promise.resolve(false);
+      return disconnectGoogle();
+    };
     if (disconnectBtn){
       disconnectBtn.addEventListener('click', function(){
         if (!window.confirm('Disconnect Google? WorkPal stops reading your mail, calendar and files.')) return;
         disconnectBtn.disabled = true;
         disconnectBtn.textContent = 'Disconnecting…';
         if (saved){ saved.textContent = ''; saved.classList.remove('settings-saved--error'); }
-        fetch('/api/google-data/disconnect', { method: 'POST', credentials: 'same-origin' })
-          .then(function(r){ return r.ok ? r.json() : null; })
-          .catch(function(){ return null; })
-          .then(function(res){
-            disconnectBtn.disabled = false;
-            disconnectBtn.textContent = 'Disconnect Google';
-            if (res && res.removed){
-              state.via = null;
-              state.paused = false;
-              justDisconnected = true;
-              render();
-              if (sectionNote) sectionNote.textContent = '';
-              if (saved){
-                saved.textContent = 'Google is disconnected. WorkPal no longer reads your mail, calendar or files.';
-                saved.focus();
-              }
-            } else if (saved){
-              saved.classList.add('settings-saved--error');
-              saved.textContent = 'Google couldn’t be disconnected just now. Nothing changed. Try again, or email support@jobos.us.';
+        disconnectGoogle().then(function(removed){
+          disconnectBtn.disabled = false;
+          disconnectBtn.textContent = 'Disconnect Google';
+          if (removed){
+            if (sectionNote) sectionNote.textContent = '';
+            if (saved){
+              saved.textContent = 'Google is disconnected. WorkPal no longer reads your mail, calendar or files.';
+              saved.focus();
             }
-          });
+          } else if (saved){
+            saved.classList.add('settings-saved--error');
+            saved.textContent = 'Google couldn’t be disconnected just now. Nothing changed. Try again, or email support@jobos.us.';
+          }
+        });
       });
     }
     fetch('/api/me', { credentials: 'same-origin' }).then(function(r){
@@ -6367,34 +6494,59 @@ Sample Co</div>
       if (window.__mwpAppsApply) window.__mwpAppsApply();
     }
 
+    // WP80: one disconnect core, two surfaces. The Settings row
+    // confirms with window.confirm; the app detail dialog confirms
+    // in place and calls window.mwpAppDisconnect. Both end here:
+    // the POST, then the state follows what the worker removed.
+    function postDisconnect(key){
+      return fetch('/api/apps/disconnect', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ app: key })
+      }).then(function(r){ return r.ok ? r.json() : null; })
+        .catch(function(){ return null; })
+        .then(function(res){ return !!(res && res.removed); });
+    }
+    function applyDisconnected(key){
+      state[key].connected = false;
+      state[key].paused = false;
+    }
+    window.mwpAppDisconnectAvailable = function(key){
+      var s = state && state[key];
+      return !!(APPS[key] && s && s.connected);
+    };
+    window.mwpAppStops = function(key){
+      return APPS[key] ? APPS[key].stops : '';
+    };
+    window.mwpAppDisconnect = function(key){
+      if (!window.mwpAppDisconnectAvailable(key)) return Promise.resolve(false);
+      return postDisconnect(key).then(function(removed){
+        if (removed){ applyDisconnected(key); render(); }
+        return removed;
+      });
+    };
+
     function disconnect(key, btn){
       var app = APPS[key];
       if (!window.confirm('Disconnect ' + app.name + '? ' + app.stops)) return;
       btn.disabled = true;
       btn.textContent = 'Disconnecting…';
       if (saved){ saved.textContent = ''; saved.classList.remove('settings-saved--error'); }
-      fetch('/api/apps/disconnect', {
-        method: 'POST', credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ app: key })
-      }).then(function(r){ return r.ok ? r.json() : null; })
-        .catch(function(){ return null; })
-        .then(function(res){
-          if (res && res.removed){
-            state[key].connected = false;
-            state[key].paused = false;
-            if (saved) saved.textContent = app.name + ' is disconnected. ' + app.stops;
-            render();
-            if (saved) saved.focus();
-          } else {
-            btn.disabled = false;
-            btn.textContent = 'Disconnect ' + app.name;
-            if (saved){
-              saved.classList.add('settings-saved--error');
-              saved.textContent = app.name + ' couldn’t be disconnected just now. Nothing changed. Try again, or email support@jobos.us.';
-            }
+      postDisconnect(key).then(function(removed){
+        if (removed){
+          applyDisconnected(key);
+          if (saved) saved.textContent = app.name + ' is disconnected. ' + app.stops;
+          render();
+          if (saved) saved.focus();
+        } else {
+          btn.disabled = false;
+          btn.textContent = 'Disconnect ' + app.name;
+          if (saved){
+            saved.classList.add('settings-saved--error');
+            saved.textContent = app.name + ' couldn’t be disconnected just now. Nothing changed. Try again, or email support@jobos.us.';
           }
-        });
+        }
+      });
     }
 
     fetch('/api/me', { credentials: 'same-origin' }).then(function(r){
