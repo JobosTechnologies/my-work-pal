@@ -32,6 +32,7 @@ import serve_web  # noqa: E402
 import web_auth  # noqa: E402
 from _worker_pin import pin_pilot  # noqa: E402
 from web_auth import AuthService, WebAuthConfig, WorkerApiUnreachable  # noqa: E402
+from _pin_assertions import pin_appears  # noqa: E402
 
 GOOGLE_PROFILE = {"sub": "google-sub-1", "email": "ada@example.com", "name": "Ada Lovelace"}
 MS_PROFILE = {"id": "ms-id-1", "mail": "grace@example.com", "displayName": "Grace Hopper"}
@@ -284,7 +285,7 @@ def test_mapped_change_forwards_the_current_pin_for_the_worker_to_judge(server):
     assert web_auth.verify_pin_hash(body["pin_hash"], NEWER)
     # Neither PIN is kept on the record.
     record = json.dumps(server.business(cookie))
-    assert PIN not in record and NEWER not in record
+    assert not pin_appears(PIN, record) and not pin_appears(NEWER, record)
 
 
 @pytest.mark.parametrize(

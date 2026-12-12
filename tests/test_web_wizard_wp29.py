@@ -33,6 +33,7 @@ if str(ROOT) not in sys.path:
 import serve_web  # noqa: E402
 import web_auth  # noqa: E402
 from web_auth import AuthService, WebAuthConfig  # noqa: E402
+from _pin_assertions import pin_appears  # noqa: E402
 
 GOOGLE_PROFILE = {"sub": "google-sub-1", "email": "ada@example.com", "name": "Ada Lovelace"}
 MS_PROFILE = {"id": "ms-id-1", "mail": "grace@example.com", "displayName": "Grace Hopper"}
@@ -285,9 +286,9 @@ def test_pin_is_stored_only_as_a_worker_verifiable_hash(server):
         "PUT", "/api/wizard", cookie=cookie,
         body='{"voice": "Male · British"}'.encode("utf-8"),
     )
-    assert PIN not in raw_put
+    assert not pin_appears(PIN, raw_put)
     _, _, raw_get = server.request("GET", "/api/wizard", cookie=cookie)
-    assert PIN not in raw_get
+    assert not pin_appears(PIN, raw_get)
     assert "pin_hash" not in raw_get
 
     owner = server.service.store.get_owner("google", "google-sub-1")

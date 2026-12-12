@@ -37,6 +37,7 @@ from mwp_voice.pin_gate import (  # noqa: E402
 )
 from mwp_voice.voice_config import resolve_effective_pin_hash  # noqa: E402
 from mwp_voice.workspace_api import WorkspaceApiService  # noqa: E402
+from _pin_assertions import pin_appears  # noqa: E402
 
 PIN = "135790"
 PIN_HASH = hash_pin(PIN)
@@ -191,7 +192,7 @@ def test_pin_digits_never_reach_the_stores(bridge, tmp_path):
         path = tmp_path / name
         if path.exists():
             text = path.read_text(encoding="utf-8")
-            assert PIN not in text and WRONG not in text
+            assert not pin_appears(PIN, text) and not pin_appears(WRONG, text)
 
 
 # -- changing the PIN ---------------------------------------------------------------
