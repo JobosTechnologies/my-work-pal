@@ -74,6 +74,9 @@ BRIDGE_FILES = frozenset({
     # Call behaviour fixes (2026-12-12): the tests pin the prompt's
     # books-lookup instruction with the apps switch on.
     "tests/test_call_behaviour_fixes.py",
+    # WP81: the Google reconnect tests name the bridge whose road
+    # the reconnect actions are gated on.
+    "tests/test_google_reconnect_wp81.py",
 })
 # WP78b: the web service names the bridge but must never hold its key
 # or load an SDK. In these files only those references still fail.

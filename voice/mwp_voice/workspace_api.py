@@ -109,6 +109,11 @@ Endpoints (all require ``Authorization: Bearer <token>``):
   and forwarded by the web service. Off (404) unless
   MWP_SLACK_EVENTS=1; answered at once, the reply runs in the
   background (slack_events.py).
+* ``POST /internal/support/reconnect`` (WP81) — ``{"what":
+  "email"|"calendar"}``: the owner asked support to reconnect a
+  Google connection the WP53 health record says needs it. Recorded
+  as a reconnect card in the workspace (connect_cards); refused
+  (409) when the record does not back the ask.
 * ``POST /internal/jobs`` (WP47) — start a starter job: the body
   carries ``{"kind": ...}``, one of jobs.JOB_KINDS. The job is
   recorded pending in the workspace's jobs store and the daily
@@ -775,6 +780,33 @@ class WorkspaceApiService:
             "connections": self._connection_health(),
             "owner_brief": self._owner_brief_view(),
         }
+
+    def support_reconnect(self, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """WP81: the owner asked support to reconnect Google.
+
+        Recorded as a reconnect card in the workspace (connect_cards),
+        where the operator works from, beside the WP53 health record
+        that already names the break. Only a connection the health
+        record currently says needs reconnecting can be recorded:
+        this road writes nothing the record does not back, and it
+        never touches the token itself — support re-imports it.
+        """
+        what = body.get("what")
+        if what not in ("email", "calendar"):
+            return 400, {"error": "what_needed"}
+        from . import connect_cards, core_five
+
+        health = core_five.read_connection_health(self._bridge.root)
+        problems = health.get("problems") if isinstance(health, Mapping) else None
+        if not isinstance(problems, Mapping) or problems.get(what) != core_five.RECONNECT:
+            return 409, {"error": "not_recorded"}
+        told = what in core_five.recorded_support_alerts(self._bridge.root)
+        notice = connect_cards.add_notice(
+            self._bridge.root, "reconnect", what=what, support_told=told
+        )
+        if notice is None:
+            return 502, {"error": "not_recorded"}
+        return 200, {"recorded": what, "support_told": told}
 
     def _owner_brief_view(self) -> dict[str, Any] | None:
         """WP57b: the last owner brief as the app card shows it, or None.
@@ -1629,6 +1661,11 @@ def make_handler(service: WorkspaceApiService, token: str) -> type[BaseHTTPReque
                         status, payload = service.meeting_chat(body)
                 elif method == "GET" and path == "/internal/scan":
                     status, payload = service.scan()
+                elif method == "POST" and path == "/internal/support/reconnect":
+                    if body is None:
+                        status, payload = 400, {"error": "bad_json"}
+                    else:
+                        status, payload = service.support_reconnect(body)
                 elif method == "GET" and path == "/internal/jobs":
                     status, payload = service.list_jobs()
                 elif method == "GET" and path == "/internal/usage":
