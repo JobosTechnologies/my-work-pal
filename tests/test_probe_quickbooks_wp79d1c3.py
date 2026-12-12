@@ -28,6 +28,13 @@ class FakeClient:
         self.invoice = dict(INVOICE)
 
     def _call(self, method, path, **kw):
+        if path == "/tools/execute/proxy":
+            body = kw["json_body"]
+            assert body["method"] == "GET"
+            self.calls.append(("PROXY", body["endpoint"], None))
+            return 200, {"status": 200, "data": {"Customer": {
+                "Id": "9", "DisplayName": SECRET_NAME,
+                "PrimaryEmailAddr": {"Address": "owner-secret@example.com"}}}}
         if path.startswith("/tools?"):
             extra = ["QUICKBOOKS_SPARSE_UPDATE_CUSTOMER"] if "latest" in path else []
             return 200, {"items": [{"slug": s} for s in
@@ -90,7 +97,11 @@ def test_customer_checks_are_read_only_and_name_tools_only(fake, capsys):
     assert probe.main(["--account", "ca_sandbox01", "--invoice-id", "130",
                        "--customer-id", "9"]) == 0
     out = _out(capsys)
-    assert [c[0] for c in fake.calls] == [probe.READ_CUSTOMER, probe.READ, probe.PDF]
+    assert [c[0] for c in fake.calls] == [probe.READ_CUSTOMER, "PROXY", "PROXY", probe.READ,
+                                          probe.PDF]
+    assert [p["endpoint_form"] for p in out["proxy_read_customer"]] == [
+        "customer/<id>", "/customer/<id>"]
+    assert out["proxy_read_customer"][0]["upstream_status"] == 200
     assert out["read_customer"]["email_fields_present"] == {
         "PrimaryEmailAddr": True, "SyncToken": True, "sparse": False}
     assert out["customer_tools"]["pinned"]["customer"] == [
