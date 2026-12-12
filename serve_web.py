@@ -22,6 +22,7 @@ handful of routes before the file server sees them:
     POST /recall/chat?token=                         the notes bot's chat webhook (WP71)
     GET  /api/scan                                   the latest daily scan (WP30)
     POST /api/queue/<id>/approve, /api/queue/<id>/reject
+    POST /api/queue/<id>/options   the Edit form's pick lists, read fresh (WP79d-1b-2)
     GET  /api/settings                               the worker's settings (WP31)
     PUT  /api/settings                               save settings (WP31)
     PUT  /api/settings/pin                           set/change the call PIN (WP45)
@@ -95,7 +96,7 @@ _AUTH_CALLBACKS = {
     "/auth/google/callback": "google",
     "/auth/microsoft/callback": "microsoft",
 }
-_QUEUE_ACTION = re.compile(r"^/api/queue/([^/]+)/(approve|reject|revise)$")
+_QUEUE_ACTION = re.compile(r"^/api/queue/([^/]+)/(approve|reject|revise|options)$")
 
 # WP41: the setup wizard lives in the landing page's hash routes;
 # step 1 is its door. The app document is the one page the
@@ -502,6 +503,9 @@ class Handler(SimpleHTTPRequestHandler):
                     self._send_json(error[0], error[1])
                     return
                 status, result = self._auth.revise_for(owner_id, action_id, payload)
+            elif action == "options":
+                # WP79d-1b-2: the Edit form's pick lists, read fresh (no body needed).
+                status, result = self._auth.edit_options_for(owner_id, action_id)
             else:
                 status, result = self._auth.reject_for(owner_id, action_id)
         except AuthError as exc:

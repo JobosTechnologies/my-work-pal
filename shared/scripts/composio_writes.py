@@ -1188,12 +1188,128 @@ def _created_invoice(data: Any) -> dict[str, str]:
     return out
 
 
+# -- WP79d-1b-2: another invoice or address on the invoice email card -------------------------
+
+MAX_OPTIONS = 50
+
+
+def invoice_label(f: Mapping[str, Any]) -> str:
+    """"1042 · $1,200 · due Dec 1": an unpaid invoice in a pick list."""
+    bits = [str(f.get("number") or "") or "No number",
+            _money_of(f["balance"], str(f.get("currency") or ""))]
+    if f.get("due"):
+        d = date.fromisoformat(str(f["due"]))
+        bits.append(f"due {d.strftime('%b')} {d.day}")
+    return " · ".join(bits)
+
+
+def _record_addresses(root: Path, row: Mapping[str, Any], env: Mapping[str, str] | None,
+                      http: Any, account: str | None = None) -> list[str]:
+    """The addresses on the customer's record for this invoice: its billing
+    email, then the customer's own email (read fresh)."""
+    out = [a for a in (_bill_email(row),) if a]
+    customer_id = _ref_value(row, "CustomerRef")
+    if _ID.match(customer_id):
+        data = _read(root, "quickbooks", "QUICKBOOKS_QUERY_CUSTOMERS", reads.QUICKBOOKS_VERSION,
+                     {"query": f"SELECT * FROM Customer WHERE Id = '{customer_id}'"}, env, http,
+                     account)
+        for r in _customer_rows(data):
+            mail = r.get("PrimaryEmailAddr") if str(r.get("Id")) == customer_id else None
+            address = str(mail.get("Address") or "").strip() if isinstance(mail, Mapping) else ""
+            if _EMAIL.match(address) and address.lower() not in {a.lower() for a in out}:
+                out.append(address)
+    return out
+
+
+def _same_customer(row: Mapping[str, Any], old: Mapping[str, Any]) -> None:
+    """The invoice must still be on the customer the owner saw. If it was
+    moved to another customer in QuickBooks, don't offer that one's
+    invoices and addresses under the old name."""
+    now = _invoice_fields(row)["customer"]
+    if now != str(old["customer"]):
+        raise WriteRefused(f"that invoice is on {now} in QuickBooks now, not {old['customer']}. "
+                           "Reject it and ask again.")
+
+
+def edit_options(root: Path, action_type: str, payload: Mapping[str, Any], *,
+                 env: Mapping[str, str] | None = None, http: Any = None) -> dict[str, Any]:
+    """What the Edit form's pick lists offer, read fresh when the owner opens
+    it: this customer's unpaid invoices and the addresses on their record.
+    Read only; nothing is stored."""
+    if action_type != SEND_INVOICE:
+        return {}
+    row = _read_invoice(root, str(payload["invoice_id"]), env, http, str(payload["account"]))
+    customer_id = _ref_value(row, "CustomerRef")
+    if not _ID.match(customer_id):
+        raise WriteRefused("QuickBooks answered in a way I can't read.")
+    _same_customer(row, payload)
+    unpaid = _unpaid_for(root, customer_id, env, http)
+    invoices = []
+    for r in unpaid[:MAX_OPTIONS]:
+        f = _invoice_fields(r)
+        if _ID.match(f["invoice_id"]):
+            invoices.append({"value": f["invoice_id"], "label": invoice_label(f)})
+    return {"customer": payload["customer"], "invoice": invoices,
+            "send_to": _record_addresses(root, row, env, http, str(payload["account"]))}
+
+
+def plan_invoice_resend(root: Path, old: Mapping[str, Any], invoice_id: Any, send_to: Any, *,
+                        env: Mapping[str, str] | None = None, http: Any = None
+                        ) -> dict[str, Any]:
+    """A changed invoice email: another of the same customer's unpaid
+    invoices, and/or another address. The customer is the old invoice's
+    (read fresh), never one the form names. Whether the address is on the
+    customer's record is worked out here from a fresh read, never taken
+    from the form."""
+    record = _record(root, "quickbooks")
+    if str(record["connected_account_id"]) != str(old["account"]):
+        raise WriteRefused("QuickBooks was reconnected since this was set up. Reject it and ask "
+                           "again.")
+    wanted = str(invoice_id or "").strip() or str(old["invoice_id"])
+    if not _ID.match(wanted):
+        raise WriteRefused("I didn't get the invoice.")
+    before = _read_invoice(root, str(old["invoice_id"]), env, http)
+    _same_customer(before, old)
+    customer_id = _ref_value(before, "CustomerRef")
+    row = before if wanted == str(old["invoice_id"]) else _read_invoice(root, wanted, env, http)
+    if not _ID.match(customer_id) or _ref_value(row, "CustomerRef") != customer_id:
+        raise WriteRefused(f"that invoice isn't {old['customer']}'s. Pick one of theirs.")
+    fields = _invoice_fields(row)
+    if Decimal(fields["balance"]) <= 0:
+        raise WriteRefused(f"{_invoice_name(fields['number'])} is paid now. Pick another.")
+    on_record = _record_addresses(root, row, env, http)
+    address = str(send_to or "").strip() or (on_record[0] if on_record else "")
+    if not address:
+        raise WriteRefused("that invoice has no billing email in QuickBooks. Pick Another "
+                           "address and type it.")
+    if not _EMAIL.match(address):
+        raise WriteRefused("that doesn't look like an email address.")
+    new = {"account": str(record["connected_account_id"]), **fields,
+           "customer": old["customer"], "send_to": address}
+    if address.lower() not in {a.lower() for a in on_record}:
+        new["on_record"] = False
+    return new
+
+
 # -- what the owner hears and sees ----------------------------------------------------------
+
+
+# WP79d-1b-2: an invoice email to an address the owner typed in the app
+# carries ``on_record: False``; one to an address on the customer's record
+# keeps the WP79d-1a shape, so items queued before the deploy still run.
+_ALT_KEYS = {SEND_INVOICE: _KEYS[SEND_INVOICE] | {"on_record"}}
 
 
 def owns(action_type: str, payload: Any) -> bool:
     keys = _KEYS.get(action_type)
-    return keys is not None and isinstance(payload, Mapping) and set(payload) == keys
+    if keys is None or not isinstance(payload, Mapping):
+        return False
+    return set(payload) == keys or set(payload) == _ALT_KEYS.get(action_type)
+
+
+def _typed(payload: Mapping[str, Any]) -> bool:
+    """Is this invoice email going to an address the owner typed (not on record)?"""
+    return payload.get("on_record", True) is False
 
 
 def summary(action_type: str, payload: Mapping[str, Any]) -> str:
@@ -1325,8 +1441,13 @@ def readback(action_type: str, payload: Mapping[str, Any]) -> str:
         return (f"To confirm: I'll change the {payload['deal_name']} deal in HubSpot: "
                 f"{_changes_text(payload)}.")
     number = f"invoice {payload['number']}" if payload["number"] else "the invoice"
-    return (f"To confirm: QuickBooks will email {number} again to {payload['send_to']}: "
-            f"{_invoice_line(payload)}. This one reaches your customer.")
+    where = (f"{payload['send_to']}, an address that isn't on {payload['customer']}'s record"
+             if _typed(payload) else payload["send_to"])
+    # No "again": an invoice picked in Edit may never have been emailed.
+    ending = ("Check that address before your PIN." if _typed(payload)
+              else "This one reaches your customer.")
+    return (f"To confirm: QuickBooks will email {number} to {where}: "
+            f"{_invoice_line(payload)}. {ending}")
 
 
 def readback_marks(action_type: str, payload: Mapping[str, Any]) -> tuple[str, ...]:
@@ -1431,7 +1552,9 @@ def card_fields(action_type: str, payload: Mapping[str, Any]) -> dict[str, Any]:
     else:
         rows = [["QuickBooks invoice", payload["number"] or "has no number"],
                 ["Customer", payload["customer"]], ["Amount", _invoice_line(payload)],
-                ["Emailed to", payload["send_to"]]]
+                ["Send to", payload["send_to"]]]
+        if _typed(payload):
+            rows.append(["Check", f"Not on {payload['customer']}'s record. Check the spelling."])
     card = {"kind": "app", "app_action": action_type, "rows": rows,
             "undo": undo_line(action_type, payload)}
     if action_type in REVISABLE:
@@ -1441,6 +1564,8 @@ def card_fields(action_type: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         elif action_type == NEW_INVOICE:
             card["edit_note"] = (f"For {payload['customer']}. Wrong customer? Tap Reject and "
                                  "ask again.")
+        elif action_type == SEND_INVOICE:
+            card["edit_labels"] = {"invoice": invoice_label(payload)}
         elif action_type == PAYMENT:
             card["edit_note"] = (f"On {_invoice_name(payload['number']).lower()} for "
                                  f"{payload['customer']}. Wrong invoice? Tap Reject and ask "
@@ -1451,7 +1576,7 @@ def card_fields(action_type: str, payload: Mapping[str, Any]) -> dict[str, Any]:
 # -- WP79b-3b: changing a waiting item in the app, before the yes ----------------------------
 
 REVISABLE = (OUTLOOK_DRAFT, DEAL_UPDATE, NOTE, TASK, NEW_CONTACT, NEW_DEAL,
-             NEW_INVOICE, PAYMENT, NEW_CUSTOMER)
+             NEW_INVOICE, PAYMENT, NEW_CUSTOMER, SEND_INVOICE)
 EDIT_FIELDS = {
     OUTLOOK_DRAFT: ("to", "subject", "body"),
     DEAL_UPDATE: ("stage", "amount", "close_date"),
@@ -1464,6 +1589,9 @@ EDIT_FIELDS = {
     NEW_INVOICE: ("amount", "due", "description", "note", "item"),
     PAYMENT: ("amount", "paid_on", "method"),
     NEW_CUSTOMER: ("name", "email", "company", "phone"),
+    # WP79d-1b-2: another of the same customer's unpaid invoices, and the
+    # address: one on their record, or one the owner types in the app.
+    SEND_INVOICE: ("invoice", "send_to"),
 }
 _ON_DEAL = (DEAL_UPDATE, NOTE, TASK)
 MAX_FIELD = MAX_BODY + 100
@@ -1505,6 +1633,8 @@ def edit_values(action_type: str, payload: Mapping[str, Any]) -> dict[str, str]:
     if action_type == NEW_CUSTOMER:
         return {"name": payload["display_name"], "email": payload["email"],
                 "company": payload["company"], "phone": payload["phone"]}
+    if action_type == SEND_INVOICE:
+        return {"invoice": str(payload["invoice_id"]), "send_to": payload["send_to"]}
     return {}
 
 
@@ -1557,6 +1687,8 @@ def revise(root: Path, action_type: str, payload: Mapping[str, Any],
     elif action_type == NEW_CUSTOMER:
         new = plan_customer(root, f["name"], f["email"], f["company"], f["phone"], env=env,
                             http=http)
+    elif action_type == SEND_INVOICE:
+        new = plan_invoice_resend(root, payload, f["invoice"], f["send_to"], env=env, http=http)
     else:
         new = plan_new_deal(root, f["name"], amount=f["amount"], close_date=f["close_date"],
                             stage=f["stage"], today=today, env=env, http=http)
@@ -1722,6 +1854,8 @@ def payload_problem(action_type: str, payload: Any) -> str | None:
         return _qb_record_problem(action_type, payload)
     if not _ID.match(str(payload["invoice_id"])) or not _EMAIL.match(str(payload["send_to"])):
         return "it names no invoice or no address"
+    if "on_record" in payload and payload["on_record"] is not False:
+        return "it names no address"
     return None
 
 
@@ -1905,8 +2039,15 @@ class AppWriter:
             then = reads.say_money(Decimal(str(payload["balance"])), payload["currency"] or "USD")
             return (f"{number} now has {now} left to pay, not the {then} I read back. Ask me "
                     f"again to send it for {now}.")
-        address = _bill_email(row)
-        if address.lower() != str(payload["send_to"]).lower():
+        if _typed(payload):
+            return None      # the owner's own typed choice, approved with the PIN
+        send_to = str(payload["send_to"]).lower()
+        if send_to == _bill_email(row).lower():
+            return None
+        # Picked from the customer's own email in the app: read it fresh.
+        on_record = {a.lower() for a in _record_addresses(
+            self._root, row, self._env, self._http, str(payload["account"]))}
+        if send_to not in on_record:
             return (f"{number}'s billing email changed in QuickBooks since you approved this. Ask "
                     "me again.")
         return None

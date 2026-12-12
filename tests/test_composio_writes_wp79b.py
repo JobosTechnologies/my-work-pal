@@ -113,6 +113,9 @@ def fake(monkeypatch):
                 for i, (sid, label) in enumerate(cw.STAGES.items())]}]}),
         "QUICKBOOKS_QUERY_INVOICES": _ok(INVOICES),
         "QUICKBOOKS_READ_INVOICE": _ok(_one_invoice()),
+        # WP79d-1b-2: the customer's own email is read when the address isn't
+        # the invoice's billing email; none here.
+        "QUICKBOOKS_QUERY_CUSTOMERS": _ok({"QueryResponse": {}}),
         "OUTLOOK_CREATE_DRAFT": _ok({"id": "AAMkDraft1"}),
         "HUBSPOT_UPDATE_DEAL": _ok({"id": "101", "properties": {}}),
         "QUICKBOOKS_SEND_INVOICE": _ok({"Invoice": {"Id": "55", "EmailStatus": "EmailSent"}}),
@@ -295,7 +298,7 @@ def test_a_deal_changed_since_the_yes_is_refused_before_the_claim(call):
 def test_an_invoice_is_read_back_with_its_address_and_sent_after_the_yes(call):
     bridge, state, fake = call
     reply = state.propose_invoice_send("acme")
-    assert ("To confirm: QuickBooks will email invoice 1042 again to billing@example.com: "
+    assert ("To confirm: QuickBooks will email invoice 1042 to billing@example.com: "
             "$1,200, due November 20. This one reaches your customer.") in reply
     action_id = state.pending_readback_id
     item = _item(bridge, action_id)
@@ -318,7 +321,7 @@ def test_more_than_one_unpaid_invoice_asks_which(call):
     assert bridge.queue_items() == []
     fake.answers["QUICKBOOKS_READ_INVOICE"] = _ok(_one_invoice(
         Id="57", DocNumber="1051", Balance=80, BillEmail={"Address": "cafe@example.com"}))
-    assert "invoice 1051 again to cafe@example.com" in state.propose_invoice_send("Juniper", "1051")
+    assert "invoice 1051 to cafe@example.com" in state.propose_invoice_send("Juniper", "1051")
 
 
 def test_an_invoice_with_no_billing_email_is_refused(call):
@@ -449,7 +452,7 @@ def test_the_app_queue_carries_the_app_card(call):
     status, data = WorkspaceApiService(bridge).queue()
     [item] = data["items"]
     assert item["kind"] == "app" and item["app_action"] == "quickbooks.send_invoice"
-    assert item["rows"][-1] == ["Emailed to", "billing@example.com"]
+    assert item["rows"][-1] == ["Send to", "billing@example.com"]
     assert "55" not in str(item["rows"])            # never an id on the card
 
 

@@ -1237,6 +1237,32 @@ class VoiceBridge:
         state_db.audit_revision(self._config, new, action_id)
         return {"status": "revised", "id": str(new["id"])}
 
+    def app_edit_options(self, action_id: str) -> dict[str, Any]:
+        """WP79d-1b-2: the Edit form's pick lists for a waiting app item, read
+        fresh from the app. Read only. {"status": "not_found" | "not_waiting"}
+        or {"status": "ok", "options": {...}}; raises app_writes.WriteRefused."""
+        import state_db
+
+        from . import app_writes
+
+        action = state_db.get_pending_action(self._config, action_id)
+        if action is None:
+            return {"status": "not_found"}
+        action_type = str(action.get("type") or "")
+        payload = action.get("payload") or {}
+        if (action_type not in app_writes.REVISABLE or str(action.get("provider") or "")
+                != "connected_app" or app_writes.payload_problem(action_type, payload)):
+            raise app_writes.WriteRefused("this one can't be changed here")
+        state = self.action_state(action_id)
+        if state != "requested":
+            return {"status": "not_waiting", "state": str(state or "")}
+        if state_db.check_expired(self._config, action_id):
+            return {"status": "not_waiting", "state": "expired"}
+        if not app_writes.available(self._root, action_type):
+            raise app_writes.WriteRefused("changes in that app are switched off right now")
+        return {"status": "ok",
+                "options": app_writes.edit_options(self._root, action_type, payload)}
+
     def _hubspot_record(self, action_type: str, plan: Any, *args: Any, **kwargs: Any
                         ) -> dict[str, Any]:
         from . import app_writes
