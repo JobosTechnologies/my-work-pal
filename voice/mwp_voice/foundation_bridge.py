@@ -1256,6 +1256,8 @@ class VoiceBridge:
         state = self.action_state(action_id)
         if state != "requested":
             return {"status": "not_waiting", "state": str(state or "")}
+        if state_db.check_expired(self._config, action_id):
+            return {"status": "not_waiting", "state": "expired"}
         if not app_writes.available(self._root, action_type):
             raise app_writes.WriteRefused("changes in that app are switched off right now")
         return {"status": "ok",

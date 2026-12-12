@@ -98,6 +98,24 @@ def test_options_are_only_for_a_waiting_item(juniper):
     assert service.edit_options("nope")[0] == 404
 
 
+def test_options_are_refused_with_the_apps_changes_switched_off(juniper, monkeypatch):
+    bridge, state, fake, service, old, _ = juniper
+    monkeypatch.setenv(cw.FLAG, "hubspot")
+    status, out = service.edit_options(old)
+    assert status == 409 and "switched off" in out["message"]
+    assert bridge.action_state(old) == "requested"
+
+
+def test_an_invoice_moved_to_another_customer_offers_nothing_and_changes_nothing(juniper):
+    bridge, state, fake, service, old, rows = juniper
+    rows[0]["CustomerRef"] = {"value": "11", "name": "Acme Corp"}
+    status, out = service.edit_options(old)
+    assert status == 409 and "on Acme Corp in QuickBooks now, not Juniper Cafe" in out["message"]
+    status, out = service.revise(old, {"fields": {"invoice": "57", "send_to": ""}})
+    assert status == 409 and "on Acme Corp in QuickBooks now" in out["message"]
+    assert bridge.action_state(old) == "requested"
+
+
 # -- another invoice --------------------------------------------------------------------------
 
 
@@ -110,7 +128,7 @@ def test_another_of_their_invoices_is_read_back_and_sent_after_the_pin(juniper, 
     assert status == 200, out
     new = out["new_id"]
     item = _item(bridge, new)
-    assert item.readback() == ("To confirm: QuickBooks will email invoice 1051 again to "
+    assert item.readback() == ("To confirm: QuickBooks will email invoice 1051 to "
                                "cafe@example.com: $80, due December 22. This one reaches your "
                                "customer.")
     assert item.risk_level == "high"
@@ -168,9 +186,9 @@ def test_a_typed_address_says_so_and_goes_there_after_the_yes(juniper):
     row = __import__("state_db").get_pending_action(bridge._config, new)
     assert row["payload"]["on_record"] is False
     item = _item(bridge, new)
-    assert ("QuickBooks will email invoice 1050 again to accounts@juniper.example, an address "
+    assert ("QuickBooks will email invoice 1050 to accounts@juniper.example, an address "
             "that isn't on Juniper Cafe's record: $300") in item.readback()
-    assert ["Address", "Not on Juniper Cafe's record. Check the spelling."] in item.card["rows"]
+    assert ["Check", "Not on Juniper Cafe's record. Check the spelling."] in item.card["rows"]
     state.read_back(new)
     _yes(bridge, state, new)
     rows[0]["BillEmail"] = {"Address": "changed@example.com"}   # not compared for a typed one
@@ -245,5 +263,11 @@ def test_the_app_has_the_pick_lists_and_the_typed_address_note():
                   "Another address\\u2026", "/options'",
                   "\\u2019s record. Check the spelling. The invoice goes here after your PIN.",
                   "That doesn\\u2019t look like an email address.",
-                  "\\u2019s unpaid invoices."):
+                  "\\u2019s unpaid invoices.",
+                  # The current invoice is never switched quietly when the list loads.
+                  "if (!found && kept) inv.appendChild(kept);",
+                  # Focus stays put when the list loads.
+                  "showOther(to.value === OTHER, false)",
+                  "Getting your unpaid invoices from QuickBooks\\u2026",
+                  "You can still save with the ones shown, or tap Cancel, then Edit, to try again."):
         assert words in html

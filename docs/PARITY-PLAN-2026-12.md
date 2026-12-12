@@ -1351,7 +1351,8 @@ reaches the customer, so it ships on its own, after WP79d-1b-1.
     before the deploy still run.
   - Only a typed address adds `on_record: false`. Its read-back says "…to
     accounts@…, an address that isn't on Oak & Ivy's record", and the card
-    says "Not on Oak & Ivy's record. Check the spelling."
+    flags it in a "Check" row: "Not on Oak & Ivy's record. Check the
+    spelling."
 - **A typed address comes only from the owner's own typing in the app.** The
   call and Slack tools have no address argument.
 - **Checked again before the claim:**
@@ -1359,6 +1360,19 @@ reaches the customer, so it ships on its own, after WP79d-1b-1.
     the customer's own email, read fresh);
   - a typed one is the owner's choice, approved with the PIN, and isn't
     compared.
+  - This also applies to items queued before the deploy: one whose
+    address is now only the customer's own email (the billing email
+    changed) still runs, because the address is still on their record.
+- **The invoice must still be on the same customer.** If QuickBooks moved
+  it to another customer, Edit offers nothing and changes nothing ("that
+  invoice is on Acme Corp in QuickBooks now, not Oak & Ivy. Reject it and
+  ask again.").
+- **The current invoice is never switched quietly.** If it isn't in the
+  fresh list, it stays selected at the top.
+
+| Gap | WP | Date |
+|---|---|---|
+| The invoice list shows a customer's 50 newest unpaid invoices; an older one can't be picked from it | WP79d-1c | the week of 2026-12-28 |
 
 **Deploy (RoseDen):** there are no new variables. Merge after WP79d-1b-1.
 1. RoseDen confirms which services run the worker and the web.

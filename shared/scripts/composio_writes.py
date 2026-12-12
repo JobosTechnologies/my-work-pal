@@ -1195,7 +1195,7 @@ MAX_OPTIONS = 50
 
 def invoice_label(f: Mapping[str, Any]) -> str:
     """"1042 · $1,200 · due Dec 1": an unpaid invoice in a pick list."""
-    bits = [str(f.get("number") or "") or "has no number",
+    bits = [str(f.get("number") or "") or "No number",
             _money_of(f["balance"], str(f.get("currency") or ""))]
     if f.get("due"):
         d = date.fromisoformat(str(f["due"]))
@@ -1221,6 +1221,16 @@ def _record_addresses(root: Path, row: Mapping[str, Any], env: Mapping[str, str]
     return out
 
 
+def _same_customer(row: Mapping[str, Any], old: Mapping[str, Any]) -> None:
+    """The invoice must still be on the customer the owner saw. If it was
+    moved to another customer in QuickBooks, don't offer that one's
+    invoices and addresses under the old name."""
+    now = _invoice_fields(row)["customer"]
+    if now != str(old["customer"]):
+        raise WriteRefused(f"that invoice is on {now} in QuickBooks now, not {old['customer']}. "
+                           "Reject it and ask again.")
+
+
 def edit_options(root: Path, action_type: str, payload: Mapping[str, Any], *,
                  env: Mapping[str, str] | None = None, http: Any = None) -> dict[str, Any]:
     """What the Edit form's pick lists offer, read fresh when the owner opens
@@ -1232,6 +1242,7 @@ def edit_options(root: Path, action_type: str, payload: Mapping[str, Any], *,
     customer_id = _ref_value(row, "CustomerRef")
     if not _ID.match(customer_id):
         raise WriteRefused("QuickBooks answered in a way I can't read.")
+    _same_customer(row, payload)
     unpaid = _unpaid_for(root, customer_id, env, http)
     invoices = []
     for r in unpaid[:MAX_OPTIONS]:
@@ -1258,6 +1269,7 @@ def plan_invoice_resend(root: Path, old: Mapping[str, Any], invoice_id: Any, sen
     if not _ID.match(wanted):
         raise WriteRefused("I didn't get the invoice.")
     before = _read_invoice(root, str(old["invoice_id"]), env, http)
+    _same_customer(before, old)
     customer_id = _ref_value(before, "CustomerRef")
     row = before if wanted == str(old["invoice_id"]) else _read_invoice(root, wanted, env, http)
     if not _ID.match(customer_id) or _ref_value(row, "CustomerRef") != customer_id:
@@ -1268,8 +1280,8 @@ def plan_invoice_resend(root: Path, old: Mapping[str, Any], invoice_id: Any, sen
     on_record = _record_addresses(root, row, env, http)
     address = str(send_to or "").strip() or (on_record[0] if on_record else "")
     if not address:
-        raise WriteRefused("that invoice has no billing email in QuickBooks. Type the address "
-                           "to send it to.")
+        raise WriteRefused("that invoice has no billing email in QuickBooks. Pick Another "
+                           "address and type it.")
     if not _EMAIL.match(address):
         raise WriteRefused("that doesn't look like an email address.")
     new = {"account": str(record["connected_account_id"]), **fields,
@@ -1431,8 +1443,11 @@ def readback(action_type: str, payload: Mapping[str, Any]) -> str:
     number = f"invoice {payload['number']}" if payload["number"] else "the invoice"
     where = (f"{payload['send_to']}, an address that isn't on {payload['customer']}'s record"
              if _typed(payload) else payload["send_to"])
-    return (f"To confirm: QuickBooks will email {number} again to {where}: "
-            f"{_invoice_line(payload)}. This one reaches your customer.")
+    # No "again": an invoice picked in Edit may never have been emailed.
+    ending = ("Check that address before your PIN." if _typed(payload)
+              else "This one reaches your customer.")
+    return (f"To confirm: QuickBooks will email {number} to {where}: "
+            f"{_invoice_line(payload)}. {ending}")
 
 
 def readback_marks(action_type: str, payload: Mapping[str, Any]) -> tuple[str, ...]:
@@ -1537,9 +1552,9 @@ def card_fields(action_type: str, payload: Mapping[str, Any]) -> dict[str, Any]:
     else:
         rows = [["QuickBooks invoice", payload["number"] or "has no number"],
                 ["Customer", payload["customer"]], ["Amount", _invoice_line(payload)],
-                ["Emailed to", payload["send_to"]]]
+                ["Send to", payload["send_to"]]]
         if _typed(payload):
-            rows.append(["Address", f"Not on {payload['customer']}'s record. Check the spelling."])
+            rows.append(["Check", f"Not on {payload['customer']}'s record. Check the spelling."])
     card = {"kind": "app", "app_action": action_type, "rows": rows,
             "undo": undo_line(action_type, payload)}
     if action_type in REVISABLE:

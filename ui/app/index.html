@@ -1596,7 +1596,8 @@ body[data-view="customize"] .customview { display: block; }
 .ds .mwp-edit__title { font-size: 15px; font-weight: 600; margin: 0; }
 .ds .mwp-edit__label { font-size: 13px; color: var(--text-muted); margin-top: var(--space-8); }
 .ds .mwp-edit__input { font: inherit; font-size: 16px; width: 100%; box-sizing: border-box; min-height: 44px; padding: var(--space-12); background: var(--surface); border: 1px solid var(--control-border); border-radius: var(--radius-control); color: var(--text); }
-.ds .mwp-edit__input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.ds .mwp-edit__input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.ds select.mwp-edit__input { appearance: none; -webkit-appearance: none; padding-right: 40px; text-overflow: ellipsis; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' stroke='%23888' stroke-width='1.5' fill='none'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 12px center; }
 .ds textarea.mwp-edit__input { resize: vertical; min-height: 6em; }
 .ds .mwp-edit__foot { display: flex; flex-wrap: wrap; gap: var(--space-8); margin-top: var(--space-16); }
 .ds .mwp-draft { margin-top: var(--space-16); padding: var(--space-16); background: var(--surface-raised); border-radius: var(--radius-control); font-size: 14px; line-height: 21px; color: var(--text); white-space: pre-line; }
@@ -8499,7 +8500,7 @@ Sample Co</div>
         if (item.edit_note) editBox.appendChild(make('p', 'mwp-meta', String(item.edit_note)));
         var editInputs = {};
         // WP79d-1b-2: pick lists, and an address that can also be typed.
-        var editHelp = {}, editOther = null, editOtherNote = null;
+        var editHelp = {}, editOther = null, editOtherNote = null, showOther = null;
         var OTHER = '__other__';
         EDIT_FORM[item.app_action].forEach(function(f){
           var id = 'edit-' + item.id + '-' + f.key;
@@ -8509,7 +8510,8 @@ Sample Co</div>
             var sel = make('select', 'mwp-edit__input');
             sel.id = id;
             var now = String(item.edit[f.key] == null ? '' : item.edit[f.key]);
-            var first = make('option', null, ((item.edit_labels || {})[f.key]) || now);
+            var first = make('option', null, ((item.edit_labels || {})[f.key]) ||
+                             (f.key === 'invoice' && now ? 'Invoice ' + now : now));
             first.value = now;
             sel.appendChild(first);
             if (f.type === 'address'){
@@ -8538,19 +8540,22 @@ Sample Co</div>
               editOther.spellcheck = false;
               editOther.hidden = true;
               var custRow = (item.rows || []).filter(function(r){ return r[0] === 'Customer'; })[0];
-              editOtherNote = make('p', 'mwp-meta', 'Not on ' + (custRow ? custRow[1] : 'the customer') + '’s record. Check the spelling. The invoice goes here after your PIN.');
+              editOtherNote = make('p', 'mwp-meta', 'Not on ' + (custRow ? custRow[1] : 'the customer') + '\u2019s record. Check the spelling. The invoice goes here after your PIN.');
               editOtherNote.id = id + '-other-note';
               editOtherNote.hidden = true;
               editOther.setAttribute('aria-describedby', editOtherNote.id);
               editBox.appendChild(otherLabel);
               editBox.appendChild(editOther);
               editBox.appendChild(editOtherNote);
-              sel.addEventListener('change', function(){
-                var typed = sel.value === OTHER;
-                otherLabel.hidden = !typed;
-                editOther.hidden = !typed;
-                editOtherNote.hidden = !typed;
-                if (typed) editOther.focus();
+              // Focus moves only when the owner picks it, not when the list loads.
+              showOther = function(on, moveFocus){
+                otherLabel.hidden = editOther.hidden = editOtherNote.hidden = !on;
+                if (on && moveFocus) editOther.focus();
+              };
+              sel.addEventListener('change', function(){ showOther(sel.value === OTHER, true); });
+              editOther.addEventListener('input', function(){
+                editOther.removeAttribute('aria-invalid');
+                editOther.setAttribute('aria-describedby', editOtherNote.id);
               });
             }
             return;
@@ -8874,25 +8879,49 @@ Sample Co</div>
         note.id = 'note-' + item.id;
         var firstInput = editBox.querySelector('input,textarea,select');
         // WP79d-1b-2: the pick lists are read fresh from the app when Edit opens.
+        var optionsLoading = false;
+        var pickers = function(){ return Object.keys(editHelp).map(function(k){ return editInputs[k]; }); };
+        var optionsFailed = function(){
+          var msg = 'Couldn\u2019t get the other choices from QuickBooks. You can still save with the ones shown, or tap Cancel, then Edit, to try again.';
+          if (editHelp.invoice){ editHelp.invoice.textContent = msg; editHelp.invoice.hidden = false; }
+          else setNote(msg);
+        };
         var loadOptions = function(){
           var needs = EDIT_FORM[item.app_action].some(function(f){ return f.type === 'select' || f.type === 'address'; });
-          if (!needs) return;
+          if (!needs || optionsLoading) return;
+          optionsLoading = true;
+          var settled = function(){
+            optionsLoading = false;
+            pickers().forEach(function(s){ s.removeAttribute('aria-busy'); });
+          };
+          pickers().forEach(function(s){ s.setAttribute('aria-busy', 'true'); });
+          if (editHelp.invoice){
+            editHelp.invoice.textContent = 'Getting your unpaid invoices from QuickBooks\u2026';
+            editHelp.invoice.hidden = false;
+          }
           post('/api/queue/' + encodeURIComponent(item.id) + '/options', {}).then(function(res){
+            settled();
             if (res.status !== 200 || !res.data.options){
-              setNote((res.data && res.data.message) || 'Couldn\u2019t read the choices from QuickBooks just now. Try Edit again in a minute.');
+              optionsFailed();
               return;
             }
             var o = res.data.options;
             var inv = editInputs.invoice;
             if (inv && o.invoice && o.invoice.length){
+              // Never switch the invoice quietly: if the current one isn't in
+              // the list (paid down, or past the first 50), it stays first.
               var keep = inv.value;
+              var kept = inv.options[inv.selectedIndex];
               inv.textContent = '';
+              var found = o.invoice.some(function(c){ return c.value === keep; });
+              if (!found && kept) inv.appendChild(kept);
               o.invoice.forEach(function(c){
                 var op = make('option', null, c.label);
                 op.value = c.value;
                 if (c.value === keep) op.selected = true;
                 inv.appendChild(op);
               });
+              inv.value = keep;
             }
             if (editHelp.invoice && o.customer){
               editHelp.invoice.textContent = 'Only ' + o.customer + '\u2019s unpaid invoices.';
@@ -8900,7 +8929,8 @@ Sample Co</div>
             }
             var to = editInputs.send_to;
             if (to && o.send_to){
-              var current = String(item.edit.send_to || '');
+              // Keep what the owner chose while the list was loading.
+              var current = String((to.value === OTHER ? editOther.value : to.value) || '');
               to.textContent = '';
               var known = false;
               o.send_to.forEach(function(a){
@@ -8913,14 +8943,12 @@ Sample Co</div>
               other.value = OTHER;
               to.appendChild(other);
               if (!known && current){ other.selected = true; editOther.value = current; }
-              to.dispatchEvent(new Event('change'));
+              if (showOther) showOther(to.value === OTHER, false);
             }
             if (editOtherNote && o.customer){
               editOtherNote.textContent = 'Not on ' + o.customer + '\u2019s record. Check the spelling. The invoice goes here after your PIN.';
             }
-          }).catch(function(){
-            setNote('Couldn\u2019t read the choices from QuickBooks just now. Try Edit again in a minute.');
-          });
+          }).catch(function(){ settled(); optionsFailed(); });
         };
         var editOpen = function(open){
           editBox.hidden = !open;
@@ -8941,7 +8969,8 @@ Sample Co</div>
             var typed = String(editOther.value || '').replace(/^\s+|\s+$/g, '');
             if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(typed)){
               setNote('That doesn\u2019t look like an email address.');
-              editOther.setAttribute('aria-describedby', note.id);
+              editOther.setAttribute('aria-describedby', editOtherNote.id + ' ' + note.id);
+              editOther.setAttribute('aria-invalid', 'true');
               editOther.focus();
               return;
             }
@@ -8966,7 +8995,9 @@ Sample Co</div>
               refresh();
             } else if (res.status === 409 && res.data.error === 'not_changed'){
               setNote(res.data.message || 'Couldn\u2019t make that change. Your original is still here, unchanged.');
-              Object.keys(editInputs).forEach(function(k){ editInputs[k].setAttribute('aria-describedby', note.id); });
+              Object.keys(editInputs).forEach(function(k){
+                editInputs[k].setAttribute('aria-describedby', (editHelp[k] ? editHelp[k].id + ' ' : '') + note.id);
+              });
               firstInput.focus();
             } else if (res.status === 409 && res.data.error === 'not_waiting'){
               editOpen(false);
