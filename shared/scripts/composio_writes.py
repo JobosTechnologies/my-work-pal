@@ -215,14 +215,22 @@ def owner_off(root: Path | None, action_type: str, env: Mapping[str, str] | None
             and not app_switches.owner_on(root, kind_of(action_type), env))
 
 
-OWNER_OFF = ("That's switched off in your Settings, so I won't offer it. You can turn it "
-             "back on in the app: Settings, then Connected apps.")
-OWNER_OFF_CHECK = "You switched this kind of change off in Settings, so nothing was changed."
+OWNER_OFF = ("You switched that off in Settings, so I won't do it. To turn it back on, "
+             "open the app and go to Settings, then Connected apps.")
+OWNER_OFF_CHECK = "Nothing was changed. You switched this off in Settings after you approved it."
 
 
 def allowed_kinds(env: Mapping[str, str] | None = None) -> tuple[str, ...]:
     """The kinds WorkPal's ceiling allows here now."""
     return tuple(k for k in app_switches.KINDS if any(ceiling_on(t, env) for t in types_of(k)))
+
+
+def blocked(kind: str) -> str:
+    """Why WorkPal's ceiling stops a kind: "not_ready" (not built or not yet
+    checked) or "paused" (the emergency stop)."""
+    if kind in app_switches.NOT_READY_UNTIL or not any(t in TOOLS for t in types_of(kind)):
+        return "not_ready"
+    return "paused"
 
 
 def switches(root: Path, env: Mapping[str, str] | None = None) -> dict[str, list[dict[str, Any]]]:
@@ -235,7 +243,7 @@ def switches(root: Path, env: Mapping[str, str] | None = None) -> dict[str, list
     for kind, app in app_switches.KINDS.items():
         if kind in allowed:
             entry: dict[str, Any] = {"kind": kind, "state": "on" if mine[kind] else "off"}
-        elif kind in app_switches.NOT_READY_UNTIL or not any(t in TOOLS for t in types_of(kind)):
+        elif blocked(kind) == "not_ready":
             entry = {"kind": kind, "state": "not_ready",
                      "ready_week": app_switches.NOT_READY_UNTIL.get(kind, "")}
         else:

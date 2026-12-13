@@ -1831,10 +1831,12 @@ Phase C):
   refused before the claim if already approved. The worker's `switch` step
   cancels that business's waiting items of that kind. Each change goes to
   `.audit/app-switches.log` with the owner's id.
-- Dark until `MWP_COMPOSIO_OWNER_SWITCHES=1`. Before setting it, run
-  `python shared/scripts/app_switches.py migrate --registry … --root …`
-  (with `--dry-run` first): it records today's kinds as on, so the switch
-  itself changes nothing.
+- Dark until `MWP_COMPOSIO_OWNER_SWITCHES=1`, set with WP79g-2's card on
+  **every** service that runs worker code (LiveKit agent, Slack chat,
+  workspace API); set on only one, the call and the app disagree. Before
+  setting it, run `python shared/scripts/app_switches.py migrate --registry
+  … --root …` in the worker's shell (with `--dry-run` first): it records
+  today's kinds as on, so the switch itself changes nothing.
 
 ## Run the proof
 

@@ -20,6 +20,10 @@ but cannot be read counts as everything off, so a damaged file never turns
 on something the owner turned off. Every change of a choice is one line in
 ``.audit/app-switches.log`` under the same root: who (the owner's id, never
 an email), which kind, on or off, and when.
+
+The lock below is per process. The migration is a separate process, so it
+runs before the layer is switched on (the worker's route answers 404 until
+then), never while owners can change their choices.
 """
 from __future__ import annotations
 
@@ -59,7 +63,7 @@ NOT_READY_UNTIL: dict[str, str] = {
     "quickbooks_customers": "2027-01-04",  # WP79d-1d-2
 }
 
-_OWNER = re.compile(r"^[A-Za-z0-9._:@|-]{1,128}$")
+_OWNER = re.compile(r"^[A-Za-z0-9._:|-]{1,128}$")   # an id, never an email
 _LOCK = threading.Lock()
 
 
@@ -93,8 +97,11 @@ def read(root: Path) -> dict[str, dict[str, Any]] | None:
         return None
     out: dict[str, dict[str, Any]] = {}
     for kind, entry in data["kinds"].items():
-        if kind in KINDS and isinstance(entry, Mapping) and isinstance(entry.get("on"), bool):
-            out[kind] = dict(entry)
+        if kind not in KINDS:
+            continue
+        if not isinstance(entry, Mapping) or not isinstance(entry.get("on"), bool):
+            return None   # one bad entry: the whole file counts as off
+        out[kind] = dict(entry)
     return out
 
 

@@ -79,8 +79,8 @@ def test_switched_off_it_is_not_offered_and_the_call_says_where_to_turn_it_on(qb
     with pytest.raises(cw.WriteRefused) as refused:
         bridge.propose_invoice_message("Juniper", SAID, "1050")
     assert str(refused.value) == (
-        "That's switched off in your Settings, so I won't offer it. You can turn it back on "
-        "in the app: Settings, then Connected apps.")
+        "You switched that off in Settings, so I won't do it. To turn it back on, open the app "
+        "and go to Settings, then Connected apps.")
     # Every other kind is as it was: the owner's switches are independent.
     assert cw.SEND_INVOICE in cw.offered(bridge.root)
     assert ca.status(bridge.root)["apps"]["quickbooks"]["writes"] is True
@@ -117,7 +117,7 @@ def test_an_approved_item_is_refused_before_the_claim_once_switched_off(qb, laye
     _yes(bridge, state, new)
     sw.set_choice(bridge.root, "quickbooks_messages", False, OWNER)
     said = state.execute(new)
-    assert "You switched this kind of change off in Settings, so nothing was changed." in said
+    assert "Nothing was changed. You switched this off in Settings after you approved it." in said
     assert fake.executed(TOOL) == []
 
 
@@ -160,9 +160,18 @@ def test_each_choice_is_audited_with_the_owners_id(tmp_path):
     assert data["kinds"]["hubspot"] == {"on": True, "by": OWNER, "at": "1970-01-01T00:01:00Z"}
 
 
+def test_one_bad_entry_makes_the_whole_file_count_as_off(tmp_path, layer):
+    sw.set_choice(tmp_path, "quickbooks", False, OWNER)
+    data = json.loads(sw.path(tmp_path).read_text(encoding="utf-8"))
+    data["kinds"]["quickbooks"]["on"] = "false"
+    sw.path(tmp_path).write_text(json.dumps(data), encoding="utf-8")
+    assert sw.read(tmp_path) is None
+    assert not sw.owner_on(tmp_path, "quickbooks") and not sw.owner_on(tmp_path, "outlook")
+
+
 @pytest.mark.parametrize("kind, on, owner", [
     ("salesforce", True, OWNER), ("hubspot", "yes", OWNER), ("hubspot", True, ""),
-    ("hubspot", True, "a b"),
+    ("hubspot", True, "a b"), ("hubspot", True, "ada@example.com"),
 ])
 def test_bad_choices_are_refused_and_nothing_is_written(tmp_path, kind, on, owner):
     with pytest.raises(sw.SwitchRefused):
@@ -210,7 +219,8 @@ def test_switching_off_cancels_only_that_kinds_waiting_items(worker, layer):
     email = bridge.propose_invoice_send("Acme", "1042")["id"]
     assert _switch(svc, "quickbooks_messages", False) == (
         200, {"kind": "quickbooks_messages", "on": False, "cancelled": 1})
-    assert state_db.get_pending_action(bridge._config, message)["state"] == "cancelled"
+    cancelled = state_db.get_pending_action(bridge._config, message)
+    assert cancelled["state"] == "cancelled"
     assert state_db.get_pending_action(bridge._config, email)["state"] == "requested"
     assert _audit(bridge.root)[-1]["actor"] == OWNER
     # The other business is untouched.
@@ -234,6 +244,8 @@ def test_the_route_refuses_what_it_should(worker, layer, monkeypatch):
     assert _switch(svc, "hubspot", True, "nope")[0] == 404
     monkeypatch.setenv(cw.FLAG, ALL)   # messages no longer checked here
     assert _switch(svc, "quickbooks_messages", True) == (409, {"error": "not_ready"})
+    # Built and checked, but stopped by WorkPal: paused, not "not ready".
+    assert _switch(svc, "hubspot_records", True) == (409, {"error": "paused"})
     assert not sw.path(bridge.root).exists()
     # Off is still saved for a kind WorkPal has stopped.
     assert _switch(svc, "quickbooks_messages", False)[0] == 200

@@ -633,7 +633,7 @@ class WorkspaceProvisioner:
         if not isinstance(on, bool):
             return 400, {"error": "on_must_be_true_or_false"}
         if on and kind not in composio_writes.allowed_kinds():
-            return 409, {"error": "not_ready"}
+            return 409, {"error": composio_writes.blocked(kind)}
         try:
             app_switches.set_choice(root, kind, on, str(body.get("owner_id") or ""))
         except app_switches.SwitchRefused as exc:
@@ -670,7 +670,7 @@ class WorkspaceProvisioner:
             try:
                 if state_db.cancel_waiting_action(
                         config, str(action["id"]),
-                        reason="switched off by the owner in Settings") is not None:
+                        reason="Cancelled: you switched this off in Settings.") is not None:
                     cancelled += 1
             except Exception:  # noqa: BLE001
                 failed = True
