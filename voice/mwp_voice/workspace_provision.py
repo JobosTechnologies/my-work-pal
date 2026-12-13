@@ -589,6 +589,8 @@ class WorkspaceProvisioner:
         business_id = str(body["business_id"]).strip()
         if step == "status":
             return 200, composio_apps.status(root)
+        if step == "switch":
+            return self._app_switch(root, business_id, body)
         app_key = str(body.get("app") or "")
         if app_key not in composio_apps.APPS:
             return 400, {"error": "unknown_app"}
@@ -608,6 +610,71 @@ class WorkspaceProvisioner:
             return 409, {"error": "composio_refused", "detail": str(exc)}
         logger.info("composio apps: %s %s for %s", step, app_key, business_id)
         return 200, out
+
+    def _app_switch(self, root: Path, business_id: str,
+                    body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """WP79g: the owner's own on/off for one kind of change.
+
+        "On" only means WorkPal may propose it: every change still waits
+        for the owner's yes. Turning on a kind WorkPal hasn't checked here
+        is refused (a stored "on" would otherwise switch it on later
+        without the owner choosing again). Turning off always saves, and
+        cancels this business's waiting items of that kind; anything
+        already approved is refused by the check before the claim."""
+        import app_switches
+        import composio_writes
+
+        if not app_switches.enabled():
+            return 404, {"error": "not_found"}
+        kind = str(body.get("kind") or "")
+        on = body.get("on")
+        if kind not in app_switches.KINDS:
+            return 400, {"error": "unknown_kind"}
+        if not isinstance(on, bool):
+            return 400, {"error": "on_must_be_true_or_false"}
+        if on and kind not in composio_writes.allowed_kinds():
+            return 409, {"error": composio_writes.blocked(kind)}
+        try:
+            app_switches.set_choice(root, kind, on, str(body.get("owner_id") or ""))
+        except app_switches.SwitchRefused as exc:
+            return 400, {"error": "refused", "detail": str(exc)}
+        out: dict[str, Any] = {"kind": kind, "on": on}
+        if not on:
+            cancelled, failed = self._cancel_waiting_of(root, composio_writes.types_of(kind))
+            out["cancelled"] = cancelled
+            if failed:
+                out["cancel_failed"] = True
+        logger.info("composio apps: %s switched %s for %s", kind, "on" if on else "off",
+                    business_id)
+        return 200, out
+
+    @staticmethod
+    def _cancel_waiting_of(root: Path, types: tuple[str, ...]) -> tuple[int, bool]:
+        """Cancel this business's items of these types still waiting for a
+        decision. (count, whether anything went wrong)."""
+        import config_loader
+        import state_db
+
+        try:
+            config = config_loader.load_config(Path(root) / "company.yaml")
+            if config is None:
+                return 0, True
+            waiting = state_db.list_pending_actions(config, state="requested")
+        except Exception:  # noqa: BLE001 - the choice is saved; the check is the backstop
+            logger.exception("composio apps: waiting items not listed for a switch-off")
+            return 0, True
+        cancelled, failed = 0, False
+        for action in waiting:
+            if action.get("type") not in types:
+                continue
+            try:
+                if state_db.cancel_waiting_action(
+                        config, str(action["id"]),
+                        reason="Cancelled: you switched this off in Settings.") is not None:
+                    cancelled += 1
+            except Exception:  # noqa: BLE001
+                failed = True
+        return cancelled, failed
 
     def import_google_token(
         self, body: Mapping[str, Any]

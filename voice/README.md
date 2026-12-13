@@ -1816,6 +1816,28 @@ Phase C):
 - Switch: `quickbooks_messages` in `MWP_COMPOSIO_WRITES`, with
   `quickbooks`. Off until RoseDen adds it.
 
+**WP79g-1: the owner's own on/off for each kind of change (dark).**
+
+- Two layers. `MWP_COMPOSIO_WRITES` is WorkPal's ceiling: the kinds built
+  and checked here, and the emergency stop. The owner's choice per business
+  (`connected-apps/switches.json` under the workspace root, versioned,
+  atomic) says which of those WorkPal offers. Both must say yes
+  (`composio_writes.type_on(t, env, root)`).
+- "On" only means "may be proposed". Every change still waits for the
+  owner's yes, and the PIN for high-risk ones.
+- A kind with no stored choice is on. An unreadable file counts as
+  everything off.
+- Switched off: not offered, left out of the call and Slack prompts, and
+  refused before the claim if already approved. The worker's `switch` step
+  cancels that business's waiting items of that kind. Each change goes to
+  `.audit/app-switches.log` with the owner's id.
+- Dark until `MWP_COMPOSIO_OWNER_SWITCHES=1`, set with WP79g-2's card on
+  **every** service that runs worker code (LiveKit agent, Slack chat,
+  workspace API); set on only one, the call and the app disagree. Before
+  setting it, run `python shared/scripts/app_switches.py migrate --registry
+  … --root …` in the worker's shell (with `--dry-run` first): it records
+  today's kinds as on, so the switch itself changes nothing.
+
 ## Run the proof
 
 From the repo root, with the foundation venv:

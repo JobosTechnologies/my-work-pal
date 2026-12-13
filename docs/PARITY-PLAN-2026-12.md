@@ -1867,8 +1867,150 @@ Until the proof runs, report WP79d-1c-3a as built, not proven.
 | Removing a message by asking (empty message), once the sandbox proves it | WP79d-1c-4 | the week of 2027-01-11 |
 | A message on a paid invoice, such as a thank-you (today: refused) | WP79d-1c-4 | the week of 2027-01-11 |
 | Editing the message on the waiting card in the app (today: reject and ask again) | WP79d-1c-4 | the week of 2027-01-11 |
-| The owner's own on/off for each kind of change, in Settings → Connected apps (today: an operator switch, `MWP_COMPOSIO_WRITES`; it stays only as a ceiling) | WP79g | the week of 2026-12-14 |
+| The owner's own on/off for each kind of change, in Settings → Connected apps (today: an operator switch, `MWP_COMPOSIO_WRITES`; it stays only as a ceiling) | WP79g-1 (engine, dark), WP79g-2 (the card) | the week of 2026-12-21 |
 | Turning a kind of change on or off on a call or in Slack ("turn off QuickBooks messages") | WP79g-2 | the week of 2026-12-21 |
+
+### WP79g-1: the owner's own on/off for each kind of change (engine, the week of 2026-12-14)
+
+The CEO's principle (2026-12-13): capability belongs to the owner. Once a
+kind of change passes WorkPal's check, turning it on is the owner's switch
+in their own Settings, not an operator variable. The one control that
+stays is the owner's yes on each change.
+
+Split by the program manager:
+
+- **WP79g-1 (this package, dark):** the owner layer, the worker and web
+  routes, the audit, and the one-off migration.
+- **WP79g-2:** the Settings card. It follows once 79g-1 is merged and the
+  layer is on.
+
+**Do (built):**
+
+- **Two layers.**
+  - `MWP_COMPOSIO_WRITES` stays as WorkPal's ceiling: the kinds that are
+    built and checked here, and the emergency stop. Changing it on Railway
+    needs a restart.
+  - The owner's choice, per business, is stored in
+    `connected-apps/switches.json` under the business's own workspace root.
+    It has a version and is written atomically (0600).
+  - A kind is offered only when both say yes.
+- **The kinds** are the ceiling's own names, grouped by app:
+  - QuickBooks: `quickbooks` (email invoices), `quickbooks_records` (new
+    invoices and payments), `quickbooks_messages` (the owner's message on
+    an invoice), `quickbooks_customers` (customer emails);
+  - HubSpot: `hubspot` (deal changes), `hubspot_records` (new notes,
+    tasks, contacts, deals);
+  - Outlook: `outlook` (email drafts).
+
+  The owner's switches are independent: turning the invoice email off
+  never turns new invoices off.
+- **Defaults (product manager):**
+  - A kind the ceiling allows starts **on**, because each change still
+    needs the owner's yes.
+  - No PIN to turn a kind on or off.
+  - An unreadable file counts as everything off, so a damaged file never
+    turns on what the owner turned off.
+- **Switched off:**
+  - it is not offered;
+  - it is left out of the call and Slack prompts;
+  - asking for it gets: "You switched that off in Settings, so I won't do
+    it. To turn it back on, open the app and go to Settings, then Connected
+    apps.";
+  - an item already approved is refused before the claim ("Nothing was
+    changed. You switched this off in Settings after you approved it.");
+  - the worker cancels that business's items of that kind still waiting
+    for a decision ("Cancelled: you switched this off in Settings.").
+  - An item proposed at the same moment the owner switches off can still be
+    queued. Its read-back and yes are still needed, and the check refuses
+    it before the claim. If the owner turns the kind back on before it
+    expires, an item they approved can then run.
+- **Routes.**
+  - The worker has a `switch` step on `/internal/composio-apps/<step>`.
+    The business comes from the registry, and the step works even with the
+    apps switch off, because turning off must always be possible.
+  - Turning on a kind the ceiling doesn't allow is refused (`not_ready`, or
+    `paused` during WorkPal's emergency stop), so a later change on Railway
+    never switches it on without the owner choosing again.
+  - The web has `POST /api/apps/switch {kind, on}`. The business and the
+    owner id always come from the signed-in session, never the request.
+  - `GET /api/apps/connections` passes each kind's state: `on`, `off`,
+    `not_ready` (with the week it is due) or `paused` (WorkPal's emergency
+    stop; the owner's choice is kept).
+- **Dates in the code.** `NOT_READY_UNTIL` in `shared/scripts/app_switches.py`
+  holds the week each unready kind is due (`quickbooks_messages` and
+  `quickbooks_customers`: 2027-01-04). Update it whenever WP79d-1c-3a's
+  proof or WP79d-1d-2 moves.
+- **Audit.** Each change is one line in `.audit/app-switches.log` under the
+  business's root: the owner's id (never an email), the kind, on or off,
+  before, and when.
+- **Migration.** `python shared/scripts/app_switches.py migrate --registry
+  "$MWP_BUSINESS_REGISTRY" --root "$MWP_WORKSPACE_DIR" [--dry-run]`.
+  - For each business with a connected app, it records "on" (marked
+    migrated) for each kind the ceiling allows today.
+  - Choices already stored are kept.
+  - It runs once only; a second run writes nothing.
+  - It prints business ids and kind names only.
+  - Run it in the worker service's own shell on Railway: it reads that
+    process's `MWP_COMPOSIO_WRITES`. Run it before the flag is set (its lock
+    covers one process).
+
+**Flag:** `MWP_COMPOSIO_OWNER_SWITCHES=1`, on **every** service that runs
+worker code: the LiveKit agent, Slack chat and the workspace API. Set on one
+and not another, the call and the app would disagree about what is off.
+Unset, the ceiling alone decides, exactly as today, and the `switch` step
+answers 404. It is set only with WP79g-2 (product manager): before the
+Settings card exists, the call's line would send owners to a page with no
+switch on it.
+
+**Deploy (RoseDen):**
+1. Merge PR #47 first. This branch is stacked on it; it is rebased onto
+   `unified-main` once #47 is in. Do not merge it before #47.
+2. Merge, with the flag unset everywhere. Deploy the worker, then the web.
+   Nothing changes.
+3. RoseDen confirms:
+   - which kinds `MWP_COMPOSIO_WRITES` names on the worker;
+   - whether the LiveKit agent, Slack chat and the workspace API are one
+     Railway service or several, and that they read the same volume.
+4. In the worker's Railway shell, run the migration with `--dry-run`,
+   check the list, then run it without `--dry-run`.
+5. The flag is **not** set in this package. With WP79g-2's web card
+   deployed: set `MWP_COMPOSIO_OWNER_SWITCHES=1` on every service from
+   step 3 and restart them. MetaMuse confirms that `status` shows the same
+   kinds on as before.
+
+**Rollback:**
+- Before the flag is set: nothing to undo.
+- After: unset the flag on every service and restart. The ceiling alone
+  decides again. Any kind an owner switched off can be offered again (each
+  change still needs their yes). To keep a kind off during a rollback, take
+  it out of `MWP_COMPOSIO_WRITES`.
+- To remove the code, revert the merge and redeploy the worker and the web.
+  The switches files and the audit log can stay; they are harmless.
+
+**Proof** (on the pilot, after WP79g-2 sets the flag, with a kind
+`MWP_COMPOSIO_WRITES` names today, such as `quickbooks` (invoice email) or
+`hubspot` (deal changes); MetaMuse records it):
+1. Queue one item of that kind and approve a second.
+2. Switch the kind off (the card in WP79g-2, or the route). The waiting item
+   shows as cancelled in the web queue and on the phone queue. Running the
+   approved item is refused with the Settings line, and nothing changes in
+   the app. The audit line has the `own_` id.
+3. On the next call, asking for it gets the Settings line, and the call
+   doesn't offer it.
+4. Switch it back on. One change the owner approves runs.
+5. `status` before and after shows every other kind unchanged.
+
+Until the proof runs, report WP79g-1 as built, not proven.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| The owner's own on/off in use (today: built, dark; the flag is set with the card) | WP79g-2 | the week of 2026-12-21 |
+| The Settings card: "What WorkPal can change", one switch per kind, "2 of 4 on" per app, "Not ready yet. Coming the week of …", "Paused by WorkPal…", a "New" tag for 7 days, and before turning off: "Turning this off cancels 2 waiting items." then "Off. 2 waiting items cancelled." | WP79g-2 | the week of 2026-12-21 |
+| Turning a kind on or off on a call or in Slack ("turn off QuickBooks messages"); until then the call says where in Settings | WP79g-2 | the week of 2026-12-21 |
+| A lock that also covers a second process (today: the migration runs before the flag is set) | WP79g-2 | the week of 2026-12-21 |
+| A standing yes for recurring work (the owner's yes, shaped by the owner) | WP79e | the week of 2026-12-21 |
 
 ### WP79e: owner-set routines (week of 2026-12-21)
 
