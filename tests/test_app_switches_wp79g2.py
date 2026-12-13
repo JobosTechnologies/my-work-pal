@@ -83,11 +83,20 @@ def test_the_card_names_every_kind_the_owner_can_switch():
     "What WorkPal can change",
     "Each change still waits for your yes.",
     "Not ready yet. Coming the week of ",
-    "Paused by WorkPal while we fix a problem. Your choice is saved: ",
-    "' waiting will be cancelled.'",
-    "' on. Each still waits for your yes.'",
-    "' waiting cancelled.'",
+    "Paused by WorkPal while we fix a problem. ",
+    "It comes back on when we\\u2019re done.",
+    "It stays off when we\\u2019re done.",
+    "' will be cancelled.'",
+    "? Anything waiting will be cancelled.'",
+    "' waiting change' + (n === 1 ? '' : 's')",
+    "'Turned on: ' + label + '. Each change still waits for your yes.'",
+    "'Turned off: ' + label + '.'",
+    "' cancelled.'",
+    "A few still show as waiting. They won\\u2019t run while this is off.",
     "Couldn\\u2019t save. Nothing changed. Try again.",
+    "That may not have saved. The switch shows where it is now.",
+    "' not ready yet'",
+    "' paused'",
     "'What WorkPal can change: ' + kindsLine",
     "Change in Settings",
 ])
@@ -97,7 +106,7 @@ def test_the_card_uses_the_agreed_words(words):
 
 def test_the_card_never_promises_anything_runs_on_its_own():
     start = PAGE.index("// WP79g-2: what WorkPal can change, per connected app.")
-    end = PAGE.index("// WP80: one disconnect core")
+    end = PAGE.index("// WP80: one disconnect core, two surfaces. The Settings row")
     card = PAGE[start:end] if end > start else PAGE[start:start + 12000]
     assert "automatic" not in card.lower()
     assert "role', 'switch'" in card and "aria-disabled" in card

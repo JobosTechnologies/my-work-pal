@@ -2026,42 +2026,56 @@ WP79g-3, so the card and the flag don't wait on it.
   Disconnect row: "What WorkPal can change", "Each change still waits for
   your yes.", "2 of 4 on", then one row per kind with its label, one line,
   and a switch. The labels and lines are the product manager's (WP79g).
-  - "2 of 4 on" counts the kinds the owner can switch now: kinds WorkPal
-    hasn't checked, or has paused, are left out of both numbers.
+  - The count is of the kinds the owner can switch now, then what is
+    locked: "1 of 2 on · 2 not ready yet" (and "· 1 paused"). The Apps
+    dialog uses the same words.
   - Not ready: the switch is locked, with "Not ready yet. Coming the week
     of Jan 4." (from `NOT_READY_UNTIL`).
   - Paused: the switch shows the owner's saved choice, locked, with "Paused
-    by WorkPal while we fix a problem. Your choice is saved: on."
+    by WorkPal while we fix a problem. It comes back on when we're done." (or
+    "It stays off when we're done.").
   - Shown only when the worker sends each kind's state, so it stays hidden
     until the flag is on.
 - **Turning off.**
   - Nothing waiting: it just turns off, with no confirm, because one tap
     turns it back on.
+  - Before turning off, the page asks the worker for the count again
+    (something may have been queued since it loaded).
   - Something waiting: one inline confirm, because the cancellations can't
-    be undone: "Turn off {label}? {n} waiting will be cancelled.", with
-    "Turn off" / "Keep on" (Esc keeps it on).
-  - After: "{label} off." or "{label} off. {n} waiting cancelled." The count
-    is what the worker actually cancelled. If a cancel failed: "Some waiting
-    items couldn't be cancelled, so they won't run." (The check before the
-    claim refuses them.)
-- **Turning on:** "{label} on. Each still waits for your yes." No confirm and
-  no PIN: turning on changes nothing outside WorkPal.
-- **Save fails:** "Couldn't save. Nothing changed. Try again." The switch
-  goes back to where it was.
+    be undone: 'Turn off "{label}"? 1 waiting change will be cancelled.'
+    ("changes" for more), with "Turn off" / "Keep on" (Esc keeps it on). If
+    the count can't be read: 'Turn off "{label}"? Anything waiting will be
+    cancelled.'
+  - After: "Turned off: {label}." or "Turned off: {label}. 2 waiting changes
+    cancelled." The count is what the worker actually cancelled. If a cancel
+    failed: "A few still show as waiting. They won't run while this is
+    off." (The check before the claim refuses them.)
+- **Turning on:** "Turned on: {label}. Each change still waits for your
+  yes." No confirm and no PIN: turning on changes nothing outside WorkPal.
+- **Saving:** the knob moves at once and the switch is busy until the
+  worker answers.
+- **Save refused** (the worker said no): "Couldn't save. Nothing changed.
+  Try again." **No answer:** "That may not have saved. The switch shows
+  where it is now." Either way the page reloads what the worker has, and
+  the line also shows under the row that was touched.
 - **The Apps page dialog** gets one line, not a second card: "What WorkPal
-  can change: 2 of 4 on · Change in Settings". One place to change it, so
-  the two can never disagree.
+  can change: 2 of 4 on · Change in Settings", under the list. The link opens
+  Settings at that app's switches. One place to change it, so the two can
+  never disagree.
 - **Waiting counts.** The worker's status step counts each kind's items
   still waiting for a decision, from that business's `state.db`, once per
   status call. Nothing is written during the status read.
 - **The lock.** Every read-change-write of the switches file holds a thread
   lock and a lock file (`switches.json.lock`; `flock` on Linux, `msvcrt` on
-  Windows), so the worker, the voice process and the migration never lose
-  each other's writes. Tested with seven real processes.
+  Windows), so processes that share the volume never lose each other's
+  writes: the worker and the migration run in its shell; the voice process
+  only if it mounts the same volume (RoseDen confirms, before WP79g-3 writes
+  from calls). Tested with seven real processes.
 - **Accessibility (UI designer):** `button role="switch"` with
   `aria-checked`; locked rows use `aria-disabled` and stay focusable so the
   reason is read out; a 44px tap area; the heading names the app for screen
-  readers; focus returns to the switch after a save.
+  readers; focus returns to the switch after a save. The 44px tap area is
+  on every `.mwp-switch`, so the Routines and Skills switches get it too.
 
 **Flag:** this package sets `MWP_COMPOSIO_OWNER_SWITCHES=1`, on every service
 that runs worker code (see WP79g-1).

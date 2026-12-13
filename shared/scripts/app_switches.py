@@ -22,12 +22,15 @@ on something the owner turned off. Every change of a choice is one line in
 an email), which kind, on or off, and when.
 
 Every read-change-write holds a thread lock and a lock file next to the
-switches file (``switches.json.lock``), so the worker, the voice process and
-the one-off migration never lose each other's writes (WP79g-2).
+switches file (``switches.json.lock``), so processes that share this volume
+(the worker and the one-off migration in its shell; the voice process only
+if it mounts the same volume, which RoseDen confirms) never lose each other's
+writes (WP79g-2).
 """
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import re
@@ -82,8 +85,9 @@ def _locked(root: Path):
                 try:
                     msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
                     break
-                except OSError:   # LK_LOCK gives up after ~10s; keep waiting
-                    continue
+                except OSError as exc:   # LK_LOCK gives up after ~10s; wait on
+                    if exc.errno not in (errno.EDEADLK, errno.EACCES):
+                        raise
             try:
                 yield
             finally:
