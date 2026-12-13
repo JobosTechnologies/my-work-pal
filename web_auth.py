@@ -2284,6 +2284,9 @@ class AuthService:
                 entry["ready_week"] = week
             if one["state"] == "paused":
                 entry["chosen"] = bool(one.get("chosen"))
+            waiting = one.get("waiting")
+            if isinstance(waiting, int) and not isinstance(waiting, bool) and 0 <= waiting < 10000:
+                entry["waiting"] = waiting
             out.append(entry)
         return out
 

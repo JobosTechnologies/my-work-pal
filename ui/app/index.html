@@ -1288,6 +1288,19 @@ body[data-view="customize"] .customview { display: block; }
 .routine-row__name { display: block; font: 600 15px/21px var(--font-sans); color: var(--ink); }
 .routine-row__desc { display: block; margin-top: 2px; font: var(--text-caption); color: var(--ink-muted); }
 .routine-note { margin-top: var(--space-6); }
+/* WP79g-2: what WorkPal can change, per connected app (Settings). */
+.visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
+.capp-kinds { margin: var(--space-3) 0 var(--space-6); }
+.capp-kinds__head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-2); }
+.capp-kinds__title { margin: 0; font: 600 15px/22px var(--font-sans); color: var(--ink); }
+.capp-kinds__count { font: var(--text-caption); color: var(--ink-muted); }
+.capp-kind__reason { display: block; margin-top: var(--space-1); font: var(--text-caption); color: var(--ink-muted); }
+.mwp-switch::after { content: ""; position: absolute; inset: -8px -4px; }
+.mwp-switch[aria-disabled="true"] { cursor: not-allowed; background: var(--surface-300); border-style: dashed; }
+.mwp-switch[aria-disabled="true"] .mwp-switch__knob { background: var(--ink-subtle); }
+.mwp-switch[aria-busy="true"] { cursor: progress; }
+.capp-confirm { padding: var(--space-4); border: 1px solid var(--amber-border); border-radius: var(--radius-lg); background: var(--surface-200); }
+@media (max-width: 760px) { .capp-confirm .account-actions .mwp-btn { flex: 1 1 100%; } }
 
 /* Meetings */
 .perm-card { text-align: center; padding: var(--space-8) var(--space-5); }
@@ -6000,6 +6013,30 @@ Sample Co</div>
       }
       fillList(dlgRead, details.read, 'Nothing yet.');
       fillList(dlgChange, details.change, 'Nothing \u2014 WorkPal only reads from this app.');
+      // WP79g-2: the owner's own switches live in Settings; here, one line.
+      var oldLine = document.querySelector('[data-dialog-kinds-line]');
+      if (oldLine) oldLine.parentNode.removeChild(oldLine);
+      var kindsLine = window.mwpAppKindsSummary ? window.mwpAppKindsSummary(key) : '';
+      if (kindsLine && dlgChange && dlgChange.parentNode){
+        var line = document.createElement('p');
+        line.className = 'apps-note';
+        line.setAttribute('data-dialog-kinds-line', '');
+        line.appendChild(document.createTextNode('What WorkPal can change: ' + kindsLine + ' \u00b7 '));
+        var go = document.createElement('a');
+        go.href = '#capp-section';
+        go.textContent = 'Change in Settings';
+        go.addEventListener('click', function(ev){
+          ev.preventDefault();
+          closeAppDialog();
+          document.body.dataset.view = 'settings';
+          var target = document.getElementById('capp-section');
+          if (target && target.scrollIntoView) target.scrollIntoView();
+          var title = target && target.querySelector('.capp-kinds__title[data-app="' + key + '"]');
+          if (title) title.focus();
+        });
+        line.appendChild(go);
+        dlgChange.parentNode.insertBefore(line, dlgChange.nextSibling);
+      }
       if (dlgNote) dlgNote.textContent = '';
       // WP81: a Google card the WP81 script marked from the last
       // run's record (data-app-reconnect) shows the true state in
@@ -6671,9 +6708,241 @@ Sample Co</div>
           note.textContent = 'The connection is paused right now, so WorkPal reads nothing from ' + APPS[key].name + '.';
           rows.appendChild(note);
         }
+        var kinds = kindsBlock(key, s);
+        if (kinds) rows.appendChild(kinds);
       });
       if (section) section.hidden = !any && !(saved && saved.textContent);
       if (window.__mwpAppsApply) window.__mwpAppsApply();
+      if (focusKind){
+        var back = rows && rows.querySelector('[data-kind="' + focusKind + '"] .mwp-switch');
+        focusKind = '';
+        if (back) back.focus();
+      }
+    }
+
+    // WP79g-2: what WorkPal can change, per connected app. Shown only when
+    // the worker sends each kind's state (the owner layer is on). "On" only
+    // means WorkPal may suggest it: every change still waits for a yes.
+    var KINDS = {
+      quickbooks: ['Email invoices to customers', 'QuickBooks emails an unpaid invoice. Needs your PIN.'],
+      quickbooks_records: ['New invoices and payments', 'Creates invoices (nothing is sent) and records payments you got. Payments need your PIN.'],
+      quickbooks_messages: ['Your message on an invoice', 'Adds the note your customer sees. Needs your PIN.'],
+      quickbooks_customers: ['Customer email addresses', 'Saves a new billing email for a customer. Needs your PIN.'],
+      hubspot: ['Deal changes', 'Changes a deal\u2019s stage, amount or close date.'],
+      hubspot_records: ['New notes, tasks, contacts and deals', 'Adds them to HubSpot.'],
+      outlook: ['Email drafts', 'Saves a draft in Outlook. Nothing is sent.']
+    };
+    var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    var focusKind = '';
+    var rowError = { kind: '', text: '' };
+    function weekWords(iso){
+      var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+      return m ? MONTHS[parseInt(m[2], 10) - 1] + ' ' + parseInt(m[3], 10) : '';
+    }
+    function switchable(list){
+      return list.filter(function(e){ return e.state === 'on' || e.state === 'off'; });
+    }
+    function kindsOf(s){
+      return (s && s.connected && Array.isArray(s.switches) ? s.switches : []).filter(function(e){
+        return e && KINDS[e.kind];
+      });
+    }
+    // "2 of 4 on": of the kinds the owner can switch now (not the ones
+    // WorkPal hasn't checked or has paused). Empty when there are none.
+    function countWords(list){
+      var live = switchable(list);
+      var parts = [];
+      if (live.length) parts.push(live.filter(function(e){ return e.state === 'on'; }).length + ' of ' + live.length + ' on');
+      var notReady = list.filter(function(e){ return e.state === 'not_ready'; }).length;
+      var paused = list.filter(function(e){ return e.state === 'paused'; }).length;
+      if (notReady) parts.push(notReady + ' not ready yet');
+      if (paused) parts.push(paused + ' paused');
+      return parts.join(' \u00b7 ');
+    }
+    function changes(n){ return n + ' waiting change' + (n === 1 ? '' : 's'); }
+    window.mwpAppKindsSummary = function(key){
+      var s = state && state[key];
+      return s ? countWords(kindsOf(s)) : '';
+    };
+    function make(tag, cls, text){
+      var el = document.createElement(tag);
+      if (cls) el.className = cls;
+      if (text) el.textContent = text;
+      return el;
+    }
+    function kindsBlock(key, s){
+      var list = kindsOf(s);
+      if (!list.length) return null;
+      var wrap = make('div', 'capp-kinds');
+      var head = make('div', 'capp-kinds__head');
+      var title = make('h3', 'capp-kinds__title', 'What WorkPal can change');
+      title.appendChild(make('span', 'visually-hidden', ' in ' + APPS[key].name));
+      title.tabIndex = -1;
+      title.setAttribute('data-app', key);
+      head.appendChild(title);
+      head.appendChild(make('span', 'capp-kinds__count', countWords(list)));
+      wrap.appendChild(head);
+      wrap.appendChild(make('p', 'settings-note', 'Each change still waits for your yes.'));
+      var listEl = make('div', 'routine-list');
+      list.forEach(function(e){ kindRow(key, e, listEl); });
+      wrap.appendChild(listEl);
+      return wrap;
+    }
+    function kindRow(key, e, listEl){
+      var words = KINDS[e.kind];
+      var id = 'ck-' + e.kind;
+      var row = make('div', 'routine-row capp-kind');
+      row.setAttribute('data-kind', e.kind);
+      var main = make('div', 'routine-row__main');
+      var name = make('span', 'routine-row__name', words[0]);
+      name.id = id + '-n';
+      var desc = make('span', 'routine-row__desc', words[1]);
+      desc.id = id + '-d';
+      var reason = make('span', 'capp-kind__reason');
+      reason.id = id + '-r';
+      main.appendChild(name);
+      main.appendChild(desc);
+      main.appendChild(reason);
+      var btn = make('button', 'mwp-switch');
+      btn.type = 'button';
+      btn.setAttribute('role', 'switch');
+      btn.setAttribute('aria-labelledby', name.id);
+      btn.setAttribute('aria-describedby', desc.id + ' ' + reason.id);
+      btn.appendChild(make('span', 'mwp-switch__knob'));
+      var on = e.state === 'on' || (e.state === 'paused' && e.chosen === true);
+      btn.setAttribute('aria-checked', on ? 'true' : 'false');
+      if (e.state === 'not_ready'){
+        var week = weekWords(e.ready_week);
+        reason.textContent = week ? 'Not ready yet. Coming the week of ' + week + '.' : 'Not ready yet.';
+      } else if (e.state === 'paused'){
+        reason.textContent = 'Paused by WorkPal while we fix a problem. ' + (on ? 'It comes back on when we\u2019re done.' : 'It stays off when we\u2019re done.');
+      }
+      var locked = e.state !== 'on' && e.state !== 'off';
+      reason.hidden = !locked;
+      if (locked) btn.setAttribute('aria-disabled', 'true');
+      if (rowError.kind === e.kind && rowError.text){
+        var oops = make('span', 'capp-kind__reason', rowError.text);
+        main.appendChild(oops);
+      }
+      row.appendChild(main);
+      row.appendChild(btn);
+      listEl.appendChild(row);
+      var confirmBox = make('div', 'capp-confirm');
+      confirmBox.hidden = true;
+      var ask = make('p', 'settings-note');
+      ask.tabIndex = -1;
+      var actions = make('div', 'account-actions');
+      var yes = make('button', 'mwp-btn mwp-btn--primary', 'Turn off');
+      yes.type = 'button';
+      var no = make('button', 'mwp-btn mwp-btn--ghost', 'Keep on');
+      no.type = 'button';
+      actions.appendChild(yes);
+      actions.appendChild(no);
+      confirmBox.appendChild(ask);
+      confirmBox.appendChild(actions);
+      listEl.appendChild(confirmBox);
+      function closeConfirm(){
+        confirmBox.hidden = true;
+        btn.focus();
+      }
+      no.addEventListener('click', closeConfirm);
+      confirmBox.addEventListener('keydown', function(ev){ if (ev.key === 'Escape') closeConfirm(); });
+      yes.addEventListener('click', function(){
+        confirmBox.hidden = true;
+        btn.focus();
+        saveKind(key, e, false, btn);
+      });
+      btn.addEventListener('click', function(){
+        if (locked || btn.getAttribute('aria-busy') === 'true') return;
+        if (e.state !== 'on'){
+          saveKind(key, e, true, btn);
+          return;
+        }
+        // The cancellations can't be undone: count what is waiting now
+        // (something may have been queued since the page loaded), and ask
+        // once if anything is, or if the count can't be read.
+        btn.setAttribute('aria-busy', 'true');
+        freshWaiting(key, e.kind).then(function(n){
+          btn.removeAttribute('aria-busy');
+          if (n === 0){
+            saveKind(key, e, false, btn);
+            return;
+          }
+          ask.textContent = typeof n === 'number'
+            ? 'Turn off \u201c' + words[0] + '\u201d? ' + changes(n) + ' will be cancelled.'
+            : 'Turn off \u201c' + words[0] + '\u201d? Anything waiting will be cancelled.';
+          confirmBox.hidden = false;
+          ask.focus();
+        });
+      });
+    }
+    function loadApps(){
+      return fetch('/api/apps/connections', { credentials: 'same-origin' }).then(function(r){
+        return r.ok ? r.json() : null;
+      }).catch(function(){ return null; });
+    }
+    function freshWaiting(key, kind){
+      return loadApps().then(function(s){
+        var one = s && s.apps && s.apps[key];
+        var found = one && Array.isArray(one.switches) ? one.switches.filter(function(x){ return x && x.kind === kind; })[0] : null;
+        return found && typeof found.waiting === 'number' ? found.waiting : null;
+      });
+    }
+    function adopt(s){
+      if (!s || !s.apps) return;
+      Object.keys(APPS).forEach(function(key){
+        var one = s.apps[key];
+        if (one && state[key]) state[key].switches = Array.isArray(one.switches) ? one.switches : null;
+      });
+    }
+    function saveKind(key, e, on, btn){
+      var label = KINDS[e.kind][0];
+      btn.setAttribute('aria-busy', 'true');
+      btn.setAttribute('aria-checked', on ? 'true' : 'false');   // the knob moves now
+      rowError = { kind: '', text: '' };
+      if (saved){ saved.textContent = ''; saved.classList.remove('settings-saved--error'); }
+      fetch('/api/apps/switch', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: e.kind, on: on })
+      }).then(function(r){
+        // A refusal (4xx) means nothing was saved; anything else may have been.
+        return r.json().catch(function(){ return null; }).then(function(body){
+          return { refused: r.status >= 400 && r.status < 500, body: r.ok ? body : null };
+        });
+      }).catch(function(){ return { refused: false, body: null }; })
+        .then(function(out){
+          var res = out.body;
+          focusKind = e.kind;
+          if (!res || res.on !== on){
+            var text = out.refused
+              ? 'Couldn\u2019t save. Nothing changed. Try again.'
+              : 'That may not have saved. The switch shows where it is now.';
+            rowError = { kind: e.kind, text: text };
+            if (saved){ saved.classList.add('settings-saved--error'); saved.textContent = text; }
+            // Show what the worker has now, never what the page guessed.
+            loadApps().then(function(s){
+              btn.removeAttribute('aria-busy');
+              adopt(s);
+              render();
+            });
+            return;
+          }
+          btn.removeAttribute('aria-busy');
+          e.state = on ? 'on' : 'off';
+          var line;
+          if (on){
+            line = 'Turned on: ' + label + '. Each change still waits for your yes.';
+          } else {
+            // The count is what the worker actually cancelled.
+            var n = res.cancelled > 0 ? res.cancelled : 0;
+            e.waiting = 0;
+            line = 'Turned off: ' + label + '.' + (n ? ' ' + changes(n) + ' cancelled.' : '');
+            if (res.cancel_failed) line += ' A few still show as waiting. They won\u2019t run while this is off.';
+          }
+          if (saved) saved.textContent = line;
+          render();
+        });
     }
 
     // WP80: one disconnect core, two surfaces. The Settings row
@@ -6742,7 +7011,8 @@ Sample Co</div>
         state = {};
         Object.keys(APPS).forEach(function(key){
           var one = s.apps[key] || {};
-          state[key] = { available: one.available === true, connected: one.connected === true, paused: one.paused === true, own_app: one.own_app === true, writes: one.writes === true, records: one.records === true };
+          state[key] = { available: one.available === true, connected: one.connected === true, paused: one.paused === true, own_app: one.own_app === true, writes: one.writes === true, records: one.records === true,
+                         switches: Array.isArray(one.switches) ? one.switches : null };
         });
         render();
       });
