@@ -219,9 +219,12 @@ def status(root: Path, env: Mapping[str, str] | None = None) -> dict[str, Any]:
     """What the app shows, per app. Never ids."""
     env = os.environ if env is None else env
     on = enabled(env)
+    import app_switches
     import composio_writes  # WP79b; imported here, it imports this module
 
     writes_on = composio_writes.apps_on(env)
+    owner_layer = app_switches.enabled(env)
+    kinds = composio_writes.switches(root, env) if owner_layer else {}
     apps = {}
     for app in APPS.values():
         connected = read_record(root, app) is not None
@@ -231,12 +234,16 @@ def status(root: Path, env: Mapping[str, str] | None = None) -> dict[str, Any]:
             "paused": connected and not on,
             # Whose name the app's own screen shows (see App.own_app_env).
             "own_app": str(env.get(app.own_app_env, "")).strip() == "1",
-            # WP79b: whether changes in this app are switched on.
-            "writes": app.key in writes_on,
+            # WP79b: whether changes in this app are switched on (with
+            # WP79g, the owner's own choice counts too).
+            "writes": app.key in writes_on and app_switches.owner_on(root, app.key, env),
             # WP79b-2 / WP79d-1a: new records (HubSpot notes, tasks,
             # contacts, deals; QuickBooks invoices and payments).
-            "records": composio_writes.records_on(app.key, env),
+            "records": composio_writes.records_on(app.key, env, root),
         }
+        if owner_layer:
+            # WP79g: each kind of change, for the owner's Settings.
+            apps[app.key]["switches"] = kinds.get(app.key, [])
     return {"apps": apps}
 
 

@@ -1153,6 +1153,18 @@ class VoiceBridge:
 
         return app_writes.offered(self._root)
 
+    def _offer_or_refuse(self, action_type: str, sentence: str) -> None:
+        """Raise WriteRefused unless this write can be offered here now. When
+        WorkPal allows it but the owner switched it off in Settings (WP79g),
+        say that, not "not here yet"."""
+        from . import app_writes
+
+        if app_writes.available(self._root, action_type):
+            return
+        if app_writes.owner_off(self._root, action_type):
+            raise app_writes.WriteRefused(app_writes.OWNER_OFF)
+        raise app_writes.WriteRefused(sentence)
+
     def _queue_app_write(self, action_type: str, payload: dict[str, Any]) -> dict[str, Any]:
         from . import app_writes
         import state_db
@@ -1169,8 +1181,7 @@ class VoiceBridge:
         Raises app_writes.WriteRefused with a sentence to say."""
         from . import app_writes
 
-        if not app_writes.available(self._root, app_writes.OUTLOOK_DRAFT):
-            raise app_writes.WriteRefused("I can't save Outlook drafts here yet.")
+        self._offer_or_refuse(app_writes.OUTLOOK_DRAFT, "I can't save Outlook drafts here yet.")
         payload = app_writes.plan_outlook_draft(self._root, to, subject, body)
         return self._queue_app_write(app_writes.OUTLOOK_DRAFT, payload)
 
@@ -1181,8 +1192,7 @@ class VoiceBridge:
 
         from . import app_writes
 
-        if not app_writes.available(self._root, app_writes.DEAL_UPDATE):
-            raise app_writes.WriteRefused("I can't change HubSpot deals here yet.")
+        self._offer_or_refuse(app_writes.DEAL_UPDATE, "I can't change HubSpot deals here yet.")
         payload = app_writes.plan_deal_update(
             self._root, deal, stage=stage, amount=amount, close_date=close_date,
             today=datetime.now(self.owner_timezone()).date(),
@@ -1271,8 +1281,7 @@ class VoiceBridge:
                         ) -> dict[str, Any]:
         from . import app_writes
 
-        if not app_writes.available(self._root, action_type):
-            raise app_writes.WriteRefused("I can't add records to HubSpot here yet.")
+        self._offer_or_refuse(action_type, "I can't add records to HubSpot here yet.")
         return self._queue_app_write(action_type, plan(self._root, *args, **kwargs))
 
     def propose_deal_note(self, deal: str, note: str) -> dict[str, Any]:
@@ -1314,8 +1323,7 @@ class VoiceBridge:
         """Queue QuickBooks emailing one unpaid invoice to the customer again."""
         from . import app_writes
 
-        if not app_writes.available(self._root, app_writes.SEND_INVOICE):
-            raise app_writes.WriteRefused("I can't send QuickBooks invoices here yet.")
+        self._offer_or_refuse(app_writes.SEND_INVOICE, "I can't send QuickBooks invoices here yet.")
         payload = app_writes.plan_invoice_send(self._root, customer, number)
         return self._queue_app_write(app_writes.SEND_INVOICE, payload)
 
@@ -1360,8 +1368,7 @@ class VoiceBridge:
 
         from . import app_writes
 
-        if not app_writes.available(self._root, app_writes.BILLING_EMAIL):
-            raise app_writes.WriteRefused("I can't change QuickBooks customers here yet.")
+        self._offer_or_refuse(app_writes.BILLING_EMAIL, "I can't change QuickBooks customers here yet.")
         source = state_db.get_pending_action(self._config, str(action_id or "").strip())
         problem = app_writes.billing_source_problem(source)
         if problem is not None:
@@ -1381,8 +1388,7 @@ class VoiceBridge:
 
         from . import app_writes
 
-        if not app_writes.available(self._root, action_type):
-            raise app_writes.WriteRefused("I can't add records to QuickBooks here yet.")
+        self._offer_or_refuse(action_type, "I can't add records to QuickBooks here yet.")
         today = datetime.now(self.owner_timezone()).date()
         return self._queue_app_write(action_type, plan(self._root, *args, today=today, **kwargs))
 
@@ -1411,9 +1417,8 @@ class VoiceBridge:
         invoice, the one the customer sees on it. Emails nothing."""
         from . import app_writes
 
-        if not app_writes.available(self._root, app_writes.INVOICE_MESSAGE):
-            raise app_writes.WriteRefused("I can't put messages on QuickBooks invoices here "
-                                          "yet.")
+        self._offer_or_refuse(app_writes.INVOICE_MESSAGE,
+                              "I can't put messages on QuickBooks invoices here yet.")
         payload = app_writes.plan_invoice_message(self._root, customer, invoice_number, message)
         return self._queue_app_write(app_writes.INVOICE_MESSAGE, payload)
 

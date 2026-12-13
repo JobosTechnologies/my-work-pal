@@ -134,13 +134,14 @@ _WRITE_TOOLS = {
 }
 
 
-def writes_line(env: Mapping[str, str] | None = None) -> str:
+def writes_line(env: Mapping[str, str] | None = None, root: Any = None) -> str:
     """The instruction bullet for app writes, or nothing while they're off,
-    so the live prompt is unchanged until the switch is set."""
+    so the live prompt is unchanged until the switch is set. Given the
+    business root, a kind the owner switched off is left out (WP79g)."""
     _reads()
     import composio_writes
 
-    on = [t for t in composio_writes.WRITE_TYPES if composio_writes.type_on(t, env)]
+    on = [t for t in composio_writes.WRITE_TYPES if composio_writes.type_on(t, env, root)]
     if not on:
         return ""
     tools = "; ".join(_WRITE_TOOLS[t] for t in on)

@@ -57,6 +57,7 @@ BRIDGE_FILES = frozenset({
     "tests/test_composio_apps_wp79a2.py",
     # WP79b: changes in connected apps, after the owner's yes.
     "shared/scripts/composio_writes.py",
+    "shared/scripts/app_switches.py",   # WP79g: the owner's own on/off
     "voice/mwp_voice/app_writes.py",
     "tests/test_composio_writes_wp79b.py",
     "tests/test_composio_writes_wp79b2.py",
@@ -68,6 +69,7 @@ BRIDGE_FILES = frozenset({
     "tests/test_composio_writes_wp79d1c.py",
     "tests/test_composio_writes_wp79d1c2.py",
     "tests/test_composio_writes_wp79d1d1.py",
+    "tests/test_app_switches_wp79g1.py",
     "tests/test_composio_writes_wp79d1c3a.py",
     # WP79d-1c-3: the sandbox probe RoseDen runs once, and its test.
     "shared/scripts/probe_quickbooks_wp79d1c3.py",

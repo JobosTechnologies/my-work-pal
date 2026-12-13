@@ -1,0 +1,286 @@
+"""WP79g-1: the owner's own on/off for each kind of change in a connected app.
+
+Two layers decide whether WorkPal may offer a kind of change:
+
+* WorkPal's ceiling, ``MWP_COMPOSIO_WRITES`` (an operator variable): the
+  kinds that are built and checked here. It is also the emergency stop.
+* The owner's choice, per business, stored here. It only ever means "may
+  be proposed": every change still waits for the owner's yes (and their
+  PIN for the high-risk ones). Nothing in this module approves or runs
+  anything.
+
+A kind is offered only when both say yes. The owner layer is off unless
+``MWP_COMPOSIO_OWNER_SWITCHES=1``; unset, the ceiling alone decides,
+exactly as before this package.
+
+The file is ``connected-apps/switches.json`` under the business's own
+workspace root, written atomically (0600). A kind with no stored choice is
+on (the product call: each change still needs a yes). A file that is there
+but cannot be read counts as everything off, so a damaged file never turns
+on something the owner turned off. Every change of a choice is one line in
+``.audit/app-switches.log`` under the same root: who (the owner's id, never
+an email), which kind, on or off, and when.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Any, Iterable, Mapping
+
+FLAG = "MWP_COMPOSIO_OWNER_SWITCHES"
+FILE = Path("connected-apps") / "switches.json"
+AUDIT = Path(".audit") / "app-switches.log"
+VERSION = 1
+
+# Every kind the owner can switch, by app, in the order the app shows them.
+# The names are the ceiling's own names, so one word means one kind in both
+# layers. The owner's switches are independent of each other: turning the
+# invoice email off never turns new invoices off.
+KINDS: dict[str, str] = {
+    "quickbooks": "quickbooks",            # email invoices to customers
+    "quickbooks_records": "quickbooks",    # new invoices and payments
+    "quickbooks_messages": "quickbooks",   # the owner's message on an invoice
+    "quickbooks_customers": "quickbooks",  # customer email addresses
+    "hubspot": "hubspot",                  # deal changes
+    "hubspot_records": "hubspot",          # new notes, tasks, contacts, deals
+    "outlook": "outlook",                  # email drafts
+}
+
+# Kinds not built or not yet checked: the week they are due, so the app
+# never guesses a date. A kind the ceiling stops that is not listed here is
+# "paused by WorkPal" (the emergency stop), and the owner's choice is kept.
+NOT_READY_UNTIL: dict[str, str] = {
+    "quickbooks_messages": "2027-01-04",   # WP79d-1c-3a proof
+    "quickbooks_customers": "2027-01-04",  # WP79d-1d-2
+}
+
+_OWNER = re.compile(r"^[A-Za-z0-9._:@|-]{1,128}$")
+_LOCK = threading.Lock()
+
+
+class SwitchRefused(ValueError):
+    """The choice was not saved; the message is safe to show the owner."""
+
+
+def enabled(env: Mapping[str, str] | None = None) -> bool:
+    return str((os.environ if env is None else env).get(FLAG, "")).strip() == "1"
+
+
+def path(root: Path) -> Path:
+    return Path(root) / FILE
+
+
+def read(root: Path) -> dict[str, dict[str, Any]] | None:
+    """The stored choices by kind; {} when there are none yet, and None when
+    the file is there but unreadable (callers then treat every kind as off)."""
+    try:
+        raw = path(root).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if (not isinstance(data, Mapping) or data.get("version") != VERSION
+            or not isinstance(data.get("kinds"), Mapping)):
+        return None
+    out: dict[str, dict[str, Any]] = {}
+    for kind, entry in data["kinds"].items():
+        if kind in KINDS and isinstance(entry, Mapping) and isinstance(entry.get("on"), bool):
+            out[kind] = dict(entry)
+    return out
+
+
+def owner_on(root: Path | None, kind: str, env: Mapping[str, str] | None = None) -> bool:
+    """Does the owner allow this kind? Always True while the layer is off."""
+    if not enabled(env):
+        return True
+    if root is None or kind not in KINDS:
+        return False
+    try:
+        stored = read(Path(root))
+    except TypeError:
+        return False
+    if stored is None:
+        return False
+    entry = stored.get(kind)
+    return True if entry is None else bool(entry["on"])
+
+
+def choices(root: Path) -> dict[str, bool]:
+    """Every kind with the owner's choice (stored, else the default: on).
+    Unreadable file: every kind off."""
+    stored = read(root)
+    if stored is None:
+        return {k: False for k in KINDS}
+    return {k: bool(stored[k]["on"]) if k in stored else True for k in KINDS}
+
+
+def _write(root: Path, kinds: Mapping[str, Mapping[str, Any]]) -> None:
+    target = path(root)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=target.name + ".", suffix=".tmp", dir=str(target.parent))
+    try:
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump({"version": VERSION, "kinds": {k: dict(v) for k, v in kinds.items()}},
+                      fh, indent=2, sort_keys=True)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, target)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    try:
+        os.chmod(target, 0o600)
+    except OSError:
+        pass
+
+
+def _audit(root: Path, entry: Mapping[str, Any]) -> None:
+    log = Path(root) / AUDIT
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(dict(entry), sort_keys=True) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def _stamp(clock: float | None) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() if clock is None else clock))
+
+
+def set_choice(root: Path, kind: str, on: bool, owner_id: str, *,
+               clock: float | None = None) -> dict[str, Any]:
+    """Save the owner's choice for one kind, and audit it. Whether the
+    ceiling allows the kind is the caller's check (turning on something
+    WorkPal hasn't checked is refused there)."""
+    if kind not in KINDS:
+        raise SwitchRefused("That isn't a kind of change WorkPal knows.")
+    if not isinstance(on, bool):
+        raise SwitchRefused("Say on or off.")
+    owner = str(owner_id or "").strip()
+    if not _OWNER.match(owner):
+        raise SwitchRefused("I couldn't tell who is signed in.")
+    at = _stamp(clock)
+    with _LOCK:
+        stored = read(root)
+        if stored is None:
+            # A damaged file counts as every kind off; start again from
+            # that, so saving one choice never turns the others back on.
+            stored = {k: {"on": False, "by": "recovered", "at": at} for k in KINDS}
+        before = stored.get(kind, {}).get("on")
+        stored[kind] = {"on": on, "by": owner, "at": at}
+        _write(root, stored)
+        _audit(root, {"timestamp": at, "kind": kind, "on": on, "before": before,
+                      "actor": owner, "action": "switch"})
+    return {"kind": kind, "on": on}
+
+
+def migrate(root: Path, allowed: Iterable[str], *, dry_run: bool = False,
+            clock: float | None = None) -> list[str]:
+    """The one-off step before the layer is switched on: record "on" for
+    each kind the ceiling allows here today, marked as migrated, so turning
+    the layer on changes nothing the business has now. Choices already
+    stored are left alone. Returns the kinds it wrote (or would write)."""
+    allowed = [k for k in allowed if k in KINDS]
+    with _LOCK:
+        stored = read(root)
+        if stored is None:
+            return []   # unreadable: left for a person to look at, never overwritten
+        todo = [k for k in allowed if k not in stored]
+        if dry_run or not todo:
+            return todo
+        at = _stamp(clock)
+        for k in todo:
+            stored[k] = {"on": True, "by": "migrated", "at": at, "migrated": True}
+        _write(root, stored)
+        for k in todo:
+            _audit(root, {"timestamp": at, "kind": k, "on": True, "before": None,
+                          "actor": "migrated", "action": "migrate"})
+    return todo
+
+
+# -- the one-off step before the layer is switched on ---------------------------------------
+
+
+def _registry_roots(registry: Path) -> list[tuple[str, Path]]:
+    data = json.loads(Path(registry).read_text(encoding="utf-8"))
+    rows = data.get("businesses") if isinstance(data, Mapping) else None
+    if not isinstance(rows, list):
+        raise ValueError("the business registry has no 'businesses' list")
+    out = []
+    for row in rows:
+        if isinstance(row, Mapping) and row.get("workspace_root"):
+            out.append((str(row.get("business_id") or ""), Path(str(row["workspace_root"]))))
+    return out
+
+
+def run_migration(roots: Iterable[tuple[str, Path]], env: Mapping[str, str] | None = None, *,
+                  dry_run: bool = False) -> list[dict[str, Any]]:
+    """For each business with a connected app, record "on" for each kind
+    WorkPal's ceiling allows today. Returns one row per business (ids and
+    kind names only)."""
+    import composio_apps
+    import composio_writes
+
+    allowed = composio_writes.allowed_kinds(env)
+    rows, seen = [], set()
+    for business_id, root in roots:
+        try:
+            key = Path(root).resolve()
+        except OSError:
+            key = Path(root)
+        if key in seen:
+            continue
+        seen.add(key)
+        connected = [a.key for a in composio_apps.APPS.values()
+                     if composio_apps.read_record(Path(root), a) is not None]
+        if not connected:
+            rows.append({"business_id": business_id, "skipped": "no connected app"})
+            continue
+        kinds = [k for k in allowed if KINDS[k] in connected]
+        if read(Path(root)) is None:
+            rows.append({"business_id": business_id, "skipped": "switches file unreadable"})
+            continue
+        wrote = migrate(Path(root), kinds, dry_run=dry_run)
+        rows.append({"business_id": business_id, "kinds": wrote, "dry_run": dry_run})
+    return rows
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="WP79g: record the kinds of change on today before the owner layer is on.")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    m = sub.add_parser("migrate")
+    m.add_argument("--registry", help="the business registry JSON (MWP_BUSINESS_REGISTRY)")
+    m.add_argument("--root", action="append", default=[],
+                   help="a workspace root (MWP_WORKSPACE_DIR); repeatable")
+    m.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args(argv)
+    roots: list[tuple[str, Path]] = [("default", Path(r)) for r in args.root]
+    if args.registry:
+        roots += _registry_roots(Path(args.registry))
+    if not roots:
+        parser.error("give --registry and/or --root")
+    print(json.dumps({"migrated": run_migration(roots, dry_run=args.dry_run)}, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    raise SystemExit(main())

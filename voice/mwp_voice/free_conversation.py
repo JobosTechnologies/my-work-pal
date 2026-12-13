@@ -105,6 +105,7 @@ def build_instructions(
     tz: Any = None,
     in_app: bool = False,
     opening_style: str = DEFAULT_OPENING_STYLE,
+    root: Any = None,
 ) -> str:
     """The free-mode system prompt: conduct, not steps.
 
@@ -253,7 +254,7 @@ says the action is not approved, do not argue and do not retry: tell the \
 caller it has not gone out, and ask again.
 - If the caller asks why something happened, check the audit trail and \
 answer from it, not from memory.
-{_hub_line()}{_writes_line()}{_brief_line()}- Past meetings: to answer what was said or decided in a meeting (for example "what did Dana say about pricing?"), use search_meetings. Answer only from what it returns, name the meeting and the date, and if it finds nothing, say so; never guess.
+{_hub_line()}{_writes_line(root)}{_brief_line()}- Past meetings: to answer what was said or decided in a meeting (for example "what did Dana say about pricing?"), use search_meetings. Answer only from what it returns, name the meeting and the date, and if it finds nothing, say so; never guess.
 - Meeting notes: WorkPal can join an online meeting as a notes bot. To see which meetings are coming up and whether notes are on, use upcoming_meetings. When the owner says to take notes in a meeting (or not), use take_meeting_notes or skip_meeting_notes with that meeting's id, then say what the tool says.
 - WorkPal works with the owner's Google mail and calendar today. If the \
 owner asks for something that needs another tool you cannot already \
@@ -1272,10 +1273,10 @@ def _hub_line() -> str:
     return prompt_line()
 
 
-def _writes_line() -> str:
+def _writes_line(root: Any = None) -> str:
     from .app_reads import writes_line
 
-    return writes_line()
+    return writes_line(root=root)
 
 
 def _brief_line() -> str:

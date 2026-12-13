@@ -1593,13 +1593,14 @@ class WorkspaceApiService:
     def connected_app(self, step: str, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
         """Link, confirm, status or disconnect one of a business's apps.
 
-        Off unless MWP_COMPOSIO_APPS=1, except status and disconnect,
-        which always answer: a paused connection must still be shown
-        and removable. Not under the mutation lock: these wait on
+        Off unless MWP_COMPOSIO_APPS=1, except status, disconnect and
+        switch (WP79g), which always answer: a paused connection must
+        still be shown and removable, and a kind of change can always be
+        switched off. Not under the mutation lock: these wait on
         Composio, and approvals never stall behind them."""
         import composio_apps
 
-        if step not in ("link", "confirm", "status", "disconnect"):
+        if step not in ("link", "confirm", "status", "disconnect", "switch"):
             return 404, {"error": "not_found"}
         if step in ("link", "confirm") and not composio_apps.enabled():
             return 404, {"error": "not_found"}

@@ -48,6 +48,7 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
+import app_switches  # noqa: E402
 import composio_apps  # noqa: E402
 import composio_reads as reads  # noqa: E402
 from composio_bridge import _ID as _ACCOUNT_ID  # noqa: E402
@@ -180,9 +181,9 @@ def _switch_names(env: Mapping[str, str]) -> set[str]:
     return {n.strip().lower() for n in str(env.get(FLAG, "") or "").split(",")}
 
 
-def type_on(action_type: str, env: Mapping[str, str] | None = None) -> bool:
-    """Is this one write switched on? New HubSpot and QuickBooks records
-    need their own name too."""
+def ceiling_on(action_type: str, env: Mapping[str, str] | None = None) -> bool:
+    """WorkPal's ceiling: is this write built, checked and switched on here?
+    New HubSpot and QuickBooks records need their own name too."""
     env = os.environ if env is None else env
     app = APP_OF.get(action_type)
     if app is None or app not in apps_on(env) or action_type not in TOOLS:
@@ -190,16 +191,70 @@ def type_on(action_type: str, env: Mapping[str, str] | None = None) -> bool:
     return action_type not in OWN_SWITCH or OWN_SWITCH[action_type] in _switch_names(env)
 
 
-def records_on(app_key: str, env: Mapping[str, str] | None = None) -> bool:
+def kind_of(action_type: str) -> str:
+    """The kind of change the owner switches (WP79g): the ceiling's own name."""
+    return OWN_SWITCH.get(action_type) or APP_OF.get(action_type, "")
+
+
+def types_of(kind: str) -> tuple[str, ...]:
+    return tuple(t for t in WRITE_TYPES if kind_of(t) == kind)
+
+
+def type_on(action_type: str, env: Mapping[str, str] | None = None,
+            root: Path | None = None) -> bool:
+    """Is this one write on: WorkPal's ceiling and, given the business root,
+    the owner's own choice (WP79g; the ceiling alone while that layer is off)."""
+    if not ceiling_on(action_type, env):
+        return False
+    return root is None or app_switches.owner_on(root, kind_of(action_type), env)
+
+
+def owner_off(root: Path | None, action_type: str, env: Mapping[str, str] | None = None) -> bool:
+    """WorkPal allows this write, but the owner switched it off (WP79g)."""
+    return (root is not None and ceiling_on(action_type, env)
+            and not app_switches.owner_on(root, kind_of(action_type), env))
+
+
+OWNER_OFF = ("That's switched off in your Settings, so I won't offer it. You can turn it "
+             "back on in the app: Settings, then Connected apps.")
+OWNER_OFF_CHECK = "You switched this kind of change off in Settings, so nothing was changed."
+
+
+def allowed_kinds(env: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """The kinds WorkPal's ceiling allows here now."""
+    return tuple(k for k in app_switches.KINDS if any(ceiling_on(t, env) for t in types_of(k)))
+
+
+def switches(root: Path, env: Mapping[str, str] | None = None) -> dict[str, list[dict[str, Any]]]:
+    """Per app, each kind of change and its state for the owner's Settings:
+    "on", "off", "not_ready" (with the week it is due) or "paused" (WorkPal's
+    emergency stop; the owner's choice is kept). Never ids."""
+    allowed = set(allowed_kinds(env))
+    mine = app_switches.choices(Path(root))
+    out: dict[str, list[dict[str, Any]]] = {}
+    for kind, app in app_switches.KINDS.items():
+        if kind in allowed:
+            entry: dict[str, Any] = {"kind": kind, "state": "on" if mine[kind] else "off"}
+        elif kind in app_switches.NOT_READY_UNTIL or not any(t in TOOLS for t in types_of(kind)):
+            entry = {"kind": kind, "state": "not_ready",
+                     "ready_week": app_switches.NOT_READY_UNTIL.get(kind, "")}
+        else:
+            entry = {"kind": kind, "state": "paused", "chosen": mine[kind]}
+        out.setdefault(app, []).append(entry)
+    return out
+
+
+def records_on(app_key: str, env: Mapping[str, str] | None = None,
+               root: Path | None = None) -> bool:
     """Are this app's new records switched on (for the app's status card)?"""
-    return any(type_on(t, env) for t, app in APP_OF.items()
+    return any(type_on(t, env, root) for t, app in APP_OF.items()
                if app == app_key and t in OWN_SWITCH)
 
 
 def available(root: Path | None, action_type: str, env: Mapping[str, str] | None = None) -> bool:
     """Can this write be offered for this business right now?"""
     app = APP_OF.get(action_type)
-    if root is None or app is None or not type_on(action_type, env):
+    if root is None or app is None or not type_on(action_type, env, root):
         return False
     return composio_apps.connected_account(Path(root), composio_apps.APPS[app]) is not None
 
@@ -1217,7 +1272,7 @@ def plan_invoice_create(root: Path, customer: Any, amount: Any, due_date: Any, *
                            "characters.")
     note = _one_line(note, MAX_MEMO)
     found = (_customer_by_id(root, customer_id, env, http) if customer_id is not None else
-             _find_customer(root, customer, env, http, offer_add=type_on(NEW_CUSTOMER, env)))
+             _find_customer(root, customer, env, http, offer_add=type_on(NEW_CUSTOMER, env, root)))
     customer_id = str(found["Id"])
     invoices = _customer_invoices(root, customer_id, env, http)
     currency = _ref_value(found, "CurrencyRef").upper()[:3] or "USD"
@@ -2741,8 +2796,10 @@ class AppWriter:
             # never run until WP79d-1d-2 names the QuickBooks tool.
             return "Changing QuickBooks customers isn't on yet. Nothing was changed."
         app = composio_apps.APPS[APP_OF[action_type]]
-        if not type_on(action_type, self._env):   # the records switch counts here too
+        if not ceiling_on(action_type, self._env):   # the records switch counts here too
             return f"Changes in {app.label} are switched off right now."
+        if not app_switches.owner_on(self._root, kind_of(action_type), self._env):
+            return OWNER_OFF_CHECK   # WP79g: the owner's own switch, checked before the claim
         record = composio_apps.read_record(self._root, app)
         if record is None:
             return f"{app.label} isn't connected any more."

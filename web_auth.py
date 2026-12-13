@@ -2263,6 +2263,29 @@ class AuthService:
 
     APPS_CALLBACK = "/connect/app/callback"
     CONNECTABLE_APPS = ("quickbooks", "hubspot", "outlook")
+    # WP79g: the kinds of change the owner switches, and their states.
+    SWITCH_KINDS = ("quickbooks", "quickbooks_records", "quickbooks_messages",
+                    "quickbooks_customers", "hubspot", "hubspot_records", "outlook")
+    SWITCH_STATES = ("on", "off", "not_ready", "paused")
+
+    @classmethod
+    def _clean_switches(cls, raw: Any) -> list[dict] | None:
+        """The worker's per-kind states, kept to known kinds and fields."""
+        if not isinstance(raw, list):
+            return None
+        out = []
+        for one in raw:
+            if (not isinstance(one, dict) or one.get("kind") not in cls.SWITCH_KINDS
+                    or one.get("state") not in cls.SWITCH_STATES):
+                continue
+            entry = {"kind": one["kind"], "state": one["state"]}
+            week = str(one.get("ready_week") or "")
+            if one["state"] == "not_ready" and re.fullmatch(r"\d{4}-\d{2}-\d{2}", week):
+                entry["ready_week"] = week
+            if one["state"] == "paused":
+                entry["chosen"] = bool(one.get("chosen"))
+            out.append(entry)
+        return out
 
     def apps_status_for(self, owner_id: str) -> tuple[int, dict]:
         """(status, payload) for GET /api/apps/connections."""
@@ -2298,7 +2321,38 @@ class AuthService:
                 "writes": bool(one.get("writes")),
                 "records": bool(one.get("records")),
             }
+            switches = self._clean_switches(one.get("switches"))
+            if switches is not None:
+                out[key]["switches"] = switches
         return 200, {"apps": out}
+
+    def app_switch_for(self, owner_id: str, kind: Any, on: Any) -> tuple[int, dict]:
+        """(status, payload) for POST /api/apps/switch (WP79g). The owner's
+        own on/off for one kind of change; the business is always the
+        signed-in owner's. Works with the apps switch off: turning a kind
+        off must always be possible."""
+        if kind not in self.SWITCH_KINDS:
+            return 400, {"error": "unknown_kind"}
+        if not isinstance(on, bool):
+            return 400, {"error": "on_must_be_true_or_false"}
+        client, business_id = self._google_data_road(owner_id)
+        if client is None or business_id is None:
+            return 503, {"error": "not_ready"}
+        try:
+            status, result = client.connected_app("switch", {
+                "business_id": business_id, "kind": kind, "on": on, "owner_id": owner_id})
+        except WorkerApiUnreachable:
+            return 502, {"error": "workspace_not_reachable"}
+        if status in (400, 404, 409):
+            return status, {"error": str(result.get("error") or "refused")}
+        if status != 200:
+            return 502, {"error": "not_switched"}
+        out = {"kind": kind, "on": bool(result.get("on"))}
+        if not on:
+            out["cancelled"] = int(result.get("cancelled") or 0)
+            if result.get("cancel_failed"):
+                out["cancel_failed"] = True
+        return 200, out
 
     def app_start_for(self, owner_id: str, app: str) -> tuple[int, dict]:
         """(status, {"redirect": url}) for GET /connect/app/start?app=…"""

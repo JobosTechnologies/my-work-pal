@@ -541,6 +541,7 @@ class _FreeAgent:
                         tz=_owner_tz(state),
                         in_app=in_app,
                         opening_style=opening_style,
+                        root=_owner_root(state),
                     ),
                     llm=llm,
                 )
@@ -810,6 +811,12 @@ class _FreeAgent:
                 return "The call ends as soon as you finish speaking. Say one short goodbye now, and nothing else."
 
         return MyWorkPalFreeAgent()
+
+
+def _owner_root(state: Any) -> Any:
+    """The business root from the call's bridge (WP79g: the prompt leaves
+    out kinds of change the owner switched off), else None."""
+    return getattr(getattr(state, "_bridge", None), "root", None)
 
 
 def _owner_tz(state: Any) -> Any:

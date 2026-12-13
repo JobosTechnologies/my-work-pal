@@ -49,6 +49,7 @@ handful of routes before the file server sees them:
     GET  /connect/app/start?app=<app>                connect one through Composio (WP79a)
     GET  /connect/app/callback                       its return (WP79a)
     POST /api/apps/disconnect                        remove one, at Composio too (WP79a)
+    POST /api/apps/switch                            the owner's on/off for one kind of change (WP79g)
 
 WP41 adds the onboarding gate on top: a sign-in callback sends a
 wizard-incomplete owner to the setup wizard (/#/welcome/1) instead
@@ -888,6 +889,25 @@ class Handler(SimpleHTTPRequestHandler):
             return
         self._send_json(status, result)
 
+    def _api_app_switch(self) -> None:
+        """WP79g: the owner's own on/off for one kind of change."""
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        payload, error = self._read_json_body("the switch")
+        if error is not None:
+            self._send_json(error[0], error[1])
+            return
+        payload = payload if isinstance(payload, dict) else {}
+        try:
+            status, result = self._auth.app_switch_for(
+                owner_id, payload.get("kind"), payload.get("on"))
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, result)
+
     def _logout(self) -> None:
         # WP52: end the session on the server too — every cookie this
         # owner holds, on every device — not just this browser's copy.
@@ -1016,6 +1036,9 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if parts.path == "/api/apps/disconnect":
             self._api_app_disconnect()
+            return
+        if parts.path == "/api/apps/switch":
+            self._api_app_switch()
             return
         match = _QUEUE_ACTION.match(parts.path)
         if match:
