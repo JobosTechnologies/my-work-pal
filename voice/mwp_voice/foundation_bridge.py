@@ -35,6 +35,7 @@ from __future__ import annotations
 import json
 import logging
 import sys
+import threading
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -296,6 +297,9 @@ class ApprovalGateway:
         if not approved:
             raise ApprovalRefused(f"foundation refused approval of {action_id}")
         return approved
+
+
+_BILLING_LOCK = threading.Lock()   # WP79d-1d: one billing-email item per invoice email
 
 
 class VoiceBridge:
@@ -1315,6 +1319,62 @@ class VoiceBridge:
         payload = app_writes.plan_invoice_send(self._root, customer, number)
         return self._queue_app_write(app_writes.SEND_INVOICE, payload)
 
+    def _billing_saves(self, source_action_id: str) -> list[dict[str, Any]]:
+        """Every billing-email item already made from this invoice email."""
+        import state_db
+
+        from . import app_writes
+
+        return [a for a in state_db.list_pending_actions(self._config)
+                if str(a.get("type") or "") == app_writes.BILLING_EMAIL
+                and str((a.get("payload") or {}).get("source_action_id") or "")
+                == source_action_id
+                and str(a.get("state") or "") not in ("rejected", "dismissed", "cancelled",
+                                                       "expired")]
+
+    def billing_offer(self, action_id: str) -> bool:
+        """WP79d-1d: should "save this as their billing email?" be offered
+        after this action? Only for an invoice email that went to a typed
+        address, once, and only where the change can run. Read only."""
+        import state_db
+
+        from . import app_writes
+
+        try:
+            if not app_writes.available(self._root, app_writes.BILLING_EMAIL):
+                return False
+            source = state_db.get_pending_action(self._config, action_id)
+            if app_writes.billing_source_problem(source) is not None:
+                return False
+            return not self._billing_saves(action_id)
+        except Exception:   # noqa: BLE001 - the invoice already went; never fail it here
+            logging.getLogger("mwp_voice.foundation_bridge").warning(
+                "billing offer check failed for %s", action_id)
+            return False
+
+    def propose_billing_email(self, action_id: str) -> dict[str, Any]:
+        """WP79d-1d: queue saving the typed address an invoice email went to
+        as that customer's email in QuickBooks. Its own read-back and yes
+        (with the PIN); skipped, the record stays as it is."""
+        import state_db
+
+        from . import app_writes
+
+        if not app_writes.available(self._root, app_writes.BILLING_EMAIL):
+            raise app_writes.WriteRefused("I can't change QuickBooks customers here yet.")
+        source = state_db.get_pending_action(self._config, str(action_id or "").strip())
+        problem = app_writes.billing_source_problem(source)
+        if problem is not None:
+            raise app_writes.WriteRefused(problem)
+        payload = app_writes.plan_billing_email(self._root, source)
+        with _BILLING_LOCK:
+            # code review: the "already queued?" check and the queueing are
+            # one step, so two taps can't queue two changes.
+            if self._billing_saves(str(source["id"])):
+                raise app_writes.WriteRefused("that change is already waiting for your approval, "
+                                              "or done.")
+            return self._queue_app_write(app_writes.BILLING_EMAIL, payload)
+
     def _quickbooks_record(self, action_type: str, plan: Any, *args: Any, **kwargs: Any
                            ) -> dict[str, Any]:
         from datetime import datetime
@@ -1484,9 +1544,12 @@ class VoiceBridge:
                                   check_capability=False)
             if result.ok:
                 made = (result.result or {}).get("data") or {}
+                line = app_writes.done_line(action_type, payload, made)
+                if self.billing_offer(action_id):
+                    # WP79d-1d: offered once, in words; nothing is queued unasked.
+                    line += app_writes.billing_offer_line(payload)
                 return ExecutionOutcome(
-                    True, "executed", app_writes.done_line(action_type, payload, made),
-                    made.get("id") or None,
+                    True, "executed", line, made.get("id") or None,
                 )
             if isinstance(result.result, dict) and result.result.get("duplicate"):
                 # WP79d-1b: QuickBooks itself refused the name; nothing was made.

@@ -1788,6 +1788,21 @@ Phase C):
   together ("Consulting, $1,200").
 - Switch: `quickbooks_records`, as before. Nothing is turned on.
 
+**WP79d-1d-1: offer to save a typed invoice address (dark).**
+
+- After an invoice email to a typed address goes out, the "Sent." line
+  offers once to save it as the customer's billing email. Nothing is
+  queued unasked.
+- `propose_billing_email(action_id)` takes only the sent item's id. The
+  item (`quickbooks.customer_email`, PIN) shows the customer, the current
+  and the new email. The app's button posts
+  `/internal/queue/<id>/save_email`.
+- The customer is read again before the claim (same SyncToken and email).
+- Dark: no Composio tool is wired (`TOOLS` has no entry), so it is never
+  offered or run. The save is WP79d-1d-2, through the QuickBooks batch
+  tool. Its switch name will be `quickbooks_customers`.
+- No switch; nothing is turned on.
+
 ## Run the proof
 
 From the repo root, with the foundation venv:

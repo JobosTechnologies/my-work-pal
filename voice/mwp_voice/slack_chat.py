@@ -121,6 +121,13 @@ SLACK_TOOLS: dict[str, dict[str, Any]] = {
         name=dict(_STR), email=dict(_STR, optional=True), company=dict(_STR, optional=True),
         phone=dict(_STR, optional=True),
     ),
+    "propose_billing_email": _spec(
+        "Only after the owner says yes to saving the address an invoice was just emailed to "
+        "(the result offered it): action_id is that invoice email's action id. Queues saving "
+        "that address as the customer's billing email in QuickBooks, for its own approval. "
+        "Nothing is changed. If the owner says no or moves on, don't call it or ask again.",
+        action_id=dict(_STR),
+    ),
     "propose_payment": _spec(
         "Queue recording a payment a customer already made on one or more of their unpaid "
         "QuickBooks invoices, for the owner's approval: amount, invoice_number (if more than "
@@ -191,7 +198,8 @@ SLACK_TOOLS: dict[str, dict[str, Any]] = {
 _PROPOSALS = {"propose_email", "propose_calendar_invite", "propose_sheet_row", "propose_doc",
               "propose_outlook_draft", "propose_deal_update", "propose_invoice_send",
               "propose_deal_note", "propose_deal_task", "propose_new_contact", "propose_new_deal",
-              "propose_invoice", "propose_payment", "propose_customer"}
+              "propose_invoice", "propose_payment", "propose_customer",
+              "propose_billing_email"}
 _ACTION_ID = re.compile(r"Action id (\S+) is waiting")
 
 

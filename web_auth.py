@@ -541,6 +541,12 @@ class WorkerApiClient:
         return self._call("POST", f"/internal/queue/{quoted}/options", {},
                           timeout=max(self._timeout, WORKER_APPROVE_TIMEOUT_SECONDS))
 
+    def save_email(self, action_id: str) -> tuple[int, dict]:
+        """WP79d-1d: queue saving a sent invoice's typed address (the worker reads the app)."""
+        quoted = urllib.parse.quote(action_id, safe="")
+        return self._call("POST", f"/internal/queue/{quoted}/save_email", {},
+                          timeout=max(self._timeout, WORKER_APPROVE_TIMEOUT_SECONDS))
+
     def get_settings(self) -> tuple[int, dict]:
         return self._call("GET", "/internal/settings")
 
@@ -1755,6 +1761,10 @@ class AuthService:
     def edit_options_for(self, owner_id: str, action_id: str) -> tuple[int, dict]:
         """(status, payload) for POST /api/queue/<id>/options (WP79d-1b-2)."""
         return self._queue_action(owner_id, lambda client: client.edit_options(action_id))
+
+    def save_email_for(self, owner_id: str, action_id: str) -> tuple[int, dict]:
+        """(status, payload) for POST /api/queue/<id>/save_email (WP79d-1d)."""
+        return self._queue_action(owner_id, lambda client: client.save_email(action_id))
 
     def _queue_action(self, owner_id: str, call) -> tuple[int, dict]:
         client = self._worker_for(self._business_or_raise(owner_id))

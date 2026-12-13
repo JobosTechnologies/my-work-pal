@@ -239,7 +239,8 @@ logger = logging.getLogger("mwp_voice.workspace_api")
 _MAX_BODY_BYTES = 64 * 1024
 _APPROVER = "owner via app"
 _REJECT_REASON = "rejected by owner in the app"
-_ACTION_ROUTE = re.compile(r"^/internal/queue/([^/]+)/(approve|reject|revise|options)$")
+_ACTION_ROUTE = re.compile(
+    r"^/internal/queue/([^/]+)/(approve|reject|revise|options|save_email)$")
 
 # The stored-PIN shape (WP45): the only value POST /internal/pin
 # accepts. pin_gate.hash_pin produces it and pin_gate.verify_pin_hash
@@ -1337,7 +1338,7 @@ class WorkspaceApiService:
                 "detail": str(exc),
             }
         outcome = self._bridge.execute(action_id)
-        return 200, {
+        out: dict[str, Any] = {
             "id": action_id,
             "state": self._bridge.action_state(action_id),
             "execution": {
@@ -1348,6 +1349,14 @@ class WorkspaceApiService:
                 "support_told": outcome.support_told,
             },
         }
+        offer = getattr(self._bridge, "billing_offer", None)
+        try:
+            if outcome.ok and offer is not None and offer(action_id):
+                # WP79d-1d: the app shows a "Save as billing email" button.
+                out["offer"] = "billing_email"
+        except Exception:   # noqa: BLE001 - the approved item already ran; no offer then
+            pass
+        return 200, out
 
     def _critical_pin_refusal(
         self, action_id: str, body: Mapping[str, Any]
@@ -1441,6 +1450,20 @@ class WorkspaceApiService:
         if out["status"] == "not_waiting":
             return 409, {"error": "not_waiting", "id": action_id, "state": out.get("state")}
         return 200, {"id": action_id, "options": out["options"]}
+
+    def save_email(self, action_id: str) -> tuple[int, dict[str, Any]]:
+        """WP79d-1d: queue saving the address this sent invoice email went to
+        as the customer's billing email in QuickBooks. Queues only; the new
+        item needs its own approval with the PIN."""
+        from . import app_writes
+
+        with self._mutation_lock:
+            try:
+                action = self._bridge.propose_billing_email(action_id)
+            except app_writes.WriteRefused as exc:
+                return 409, {"error": "not_queued", "id": action_id,
+                             "message": f"Nothing was queued: {str(exc).strip().rstrip('.')}."}
+        return 200, {"id": action_id, "new_id": action["id"]}
 
     def reject(self, action_id: str) -> tuple[int, dict[str, Any]]:
         with self._mutation_lock:
@@ -1749,6 +1772,8 @@ def make_handler(service: WorkspaceApiService, token: str) -> type[BaseHTTPReque
                         )
                     elif match.group(2) == "options":
                         status, payload = service.edit_options(unquote(match.group(1)))
+                    elif match.group(2) == "save_email":
+                        status, payload = service.save_email(unquote(match.group(1)))
                     else:
                         status, payload = service.reject(
                             unquote(match.group(1))
