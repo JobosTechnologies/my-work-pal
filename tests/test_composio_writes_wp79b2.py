@@ -25,6 +25,8 @@ import action_risk  # noqa: E402
 import composio_apps as ca  # noqa: E402
 import composio_reads as cr  # noqa: E402
 import composio_writes as cw  # noqa: E402
+# WP79a-3: every app's auth config set, so an app's writes are on.
+AUTHS = {a.auth_env: f"ac_{a.key}01" for a in ca.APPS.values()}
 import state_db  # noqa: E402
 import workspace_guardrails as wg  # noqa: E402
 from test_composio_writes_wp79b import (  # noqa: E402,F401 - shared fixtures
@@ -68,10 +70,10 @@ def records_on(monkeypatch, fake):
 
 def test_new_records_need_their_own_switch_name(call, monkeypatch):
     bridge, state, fake = call
-    env = {ca.FLAG: "1", cw.FLAG: "hubspot"}
+    env = {**AUTHS, ca.FLAG: "1", cw.FLAG: "hubspot"}
     assert cw.type_on(cw.DEAL_UPDATE, env) and not cw.type_on(cw.NOTE, env)
-    assert not cw.type_on(cw.NOTE, {ca.FLAG: "1", cw.FLAG: "hubspot_records"})  # needs hubspot too
-    assert all(cw.type_on(t, {ca.FLAG: "1", cw.FLAG: "hubspot,hubspot_records"})
+    assert not cw.type_on(cw.NOTE, {**AUTHS, ca.FLAG: "1", cw.FLAG: "hubspot_records"})  # needs hubspot too
+    assert all(cw.type_on(t, {**AUTHS, ca.FLAG: "1", cw.FLAG: "hubspot,hubspot_records"})
                for t in cw.RECORD_TYPES)
     monkeypatch.setenv(cw.FLAG, "hubspot")
     reply = state.propose_deal_note("Acme refit", "Called, they want a revised quote.")
@@ -376,9 +378,9 @@ def test_the_invoice_offers_a_note_from_the_owner_after_the_yes(call):
 def test_the_prompt_names_the_record_writes_and_how_to_change_one(monkeypatch):
     from mwp_voice.app_reads import writes_line
 
-    off = writes_line({ca.FLAG: "1", cw.FLAG: "hubspot"})
+    off = writes_line({**AUTHS, ca.FLAG: "1", cw.FLAG: "hubspot"})
     assert "propose_deal_note" not in off and "propose_deal_update" in off
-    on = writes_line({ca.FLAG: "1", cw.FLAG: "hubspot,hubspot_records"})
+    on = writes_line({**AUTHS, ca.FLAG: "1", cw.FLAG: "hubspot,hubspot_records"})
     for tool in ("propose_deal_note", "propose_deal_task", "propose_new_contact",
                  "propose_new_deal"):
         assert tool in on

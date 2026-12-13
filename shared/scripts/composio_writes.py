@@ -188,6 +188,8 @@ def ceiling_on(action_type: str, env: Mapping[str, str] | None = None) -> bool:
     app = APP_OF.get(action_type)
     if app is None or app not in apps_on(env) or action_type not in TOOLS:
         return False
+    if not composio_apps.app_on(composio_apps.APPS[app], env):
+        return False                      # WP79a-3: the app is switched off here
     return action_type not in OWN_SWITCH or OWN_SWITCH[action_type] in _switch_names(env)
 
 
@@ -291,10 +293,13 @@ def _norm(text: Any) -> str:
     return re.sub(r"[^a-z0-9]", "", str(text or "").lower())
 
 
-def _record(root: Path, app_key: str) -> dict[str, Any]:
-    record = composio_apps.read_record(Path(root), composio_apps.APPS[app_key])
+def _record(root: Path, app_key: str, env: Mapping[str, str] | None = None) -> dict[str, Any]:
+    app = composio_apps.APPS[app_key]
+    if composio_apps.read_record(Path(root), app) is None:
+        raise WriteRefused(f"{app.label} isn't connected.")
+    record = composio_apps.live_record(Path(root), app, env)
     if record is None:
-        raise WriteRefused(f"{composio_apps.APPS[app_key].label} isn't connected.")
+        raise WriteRefused(f"{app.label} is paused by WorkPal while we fix a problem.")  # WP79a-3
     return record
 
 
@@ -304,7 +309,7 @@ def _client(root: Path, app_key: str, env: Mapping[str, str] | None, http: Any,
 
     Any problem here (no key, no connection, a reconnect) happens before
     Composio is called, so it can be reported as "nothing happened"."""
-    record = _record(root, app_key)
+    record = _record(root, app_key, env)
     if account is not None and str(record["connected_account_id"]) != account:
         raise WriteRefused(f"{composio_apps.APPS[app_key].label} was reconnected since this was "
                            "set up.")
@@ -572,7 +577,7 @@ def _the_deal(root: Path, deal: Any, deal_id: str | None, env: Mapping[str, str]
 def plan_deal_update(root: Path, deal: Any, *, stage: Any = "", amount: Any = "",
                      close_date: Any = "", today: date, env: Mapping[str, str] | None = None,
                      http: Any = None, deal_id: str | None = None) -> dict[str, Any]:
-    record = _record(root, "hubspot")
+    record = _record(root, "hubspot", env)
     wanted = {"amount": _amount(amount), "closedate": _close_date(close_date, today)}
     wanted = {k: v for k, v in wanted.items() if v}
     if not wanted and not str(stage or "").strip():
@@ -626,7 +631,7 @@ def _deal_name_of(props: Mapping[str, Any]) -> str:
 
 def plan_note(root: Path, deal: Any, body: Any, *, env: Mapping[str, str] | None = None,
               http: Any = None, deal_id: str | None = None) -> dict[str, Any]:
-    record = _record(root, "hubspot")
+    record = _record(root, "hubspot", env)
     text = str(body or "").strip()
     if not text:
         raise WriteRefused("what should the note say?")
@@ -654,7 +659,7 @@ def _noon_utc(day: date, tz: Any) -> str:
 def plan_task(root: Path, deal: Any, subject: Any, due: Any, *, today: date, tz: Any,
               env: Mapping[str, str] | None = None, http: Any = None,
               deal_id: str | None = None) -> dict[str, Any]:
-    record = _record(root, "hubspot")
+    record = _record(root, "hubspot", env)
     clean = _one_line(subject, MAX_SUBJECT)
     if not clean:
         raise WriteRefused("what is the task?")
@@ -697,7 +702,7 @@ def _contact_exists(root: Path, email: str, env: Mapping[str, str] | None, http:
 
 def plan_contact(root: Path, name: Any, email: Any, company: Any = "", phone: Any = "", *,
                  env: Mapping[str, str] | None = None, http: Any = None) -> dict[str, Any]:
-    record = _record(root, "hubspot")
+    record = _record(root, "hubspot", env)
     full = _one_line(reads.clean_name(str(name or "")), MAX_NAME)
     address = str(email or "").strip()
     if not full:
@@ -740,7 +745,7 @@ def _open_deal_named(root: Path, name: str, env: Mapping[str, str] | None, http:
 def plan_new_deal(root: Path, name: Any, *, amount: Any = "", close_date: Any = "",
                   stage: Any = "", today: date, env: Mapping[str, str] | None = None,
                   http: Any = None) -> dict[str, Any]:
-    record = _record(root, "hubspot")
+    record = _record(root, "hubspot", env)
     clean = _one_line(reads.clean_words(str(name or "")), MAX_NAME)
     if len(_norm(clean)) < 2:
         raise WriteRefused("what should the deal be called?")
@@ -852,7 +857,7 @@ def _one_unpaid(root: Path, customer: Any, number: Any, env: Mapping[str, str] |
 
 def plan_invoice_send(root: Path, customer: Any, number: Any = "", *,
                       env: Mapping[str, str] | None = None, http: Any = None) -> dict[str, Any]:
-    record = _record(root, "quickbooks")
+    record = _record(root, "quickbooks", env)
     row = _one_unpaid(root, customer, number, env, http)
     fields = _invoice_fields(row)
     send_to = _bill_email(row) or _bill_email(_read_invoice(root, fields["invoice_id"], env, http))
@@ -888,7 +893,7 @@ def plan_invoice_message(root: Path, customer: Any, number: Any = "", message: A
     """WP79d-1c-3a: the owner's message on one unpaid invoice, the one the
     customer sees on it (QuickBooks invoices have no private note). Read
     fresh; nothing is changed or emailed here."""
-    record = _record(root, "quickbooks")
+    record = _record(root, "quickbooks", env)
     text = _lines_kept(message)
     if not text:
         raise WriteRefused("what should the message on the invoice say?")
@@ -1155,7 +1160,7 @@ def plan_billing_email(root: Path, source: Mapping[str, Any], *,
         raise WriteRefused(problem)
     sent = source["payload"]
     account = str(sent["account"])
-    record = _record(root, "quickbooks")
+    record = _record(root, "quickbooks", env)
     if str(record["connected_account_id"]) != account:
         raise WriteRefused("QuickBooks was reconnected since that invoice went out, so I "
                            "won't change the customer.")
@@ -1267,7 +1272,7 @@ def plan_invoice_create(root: Path, customer: Any, amount: Any, due_date: Any, *
     """A new invoice for one customer: one line, or (WP79d-1c-2a) up to 10.
     Nothing is sent: emailing it is the separate ``quickbooks.send_invoice``,
     with its own yes and PIN. ``lines``: every line as edited in the app."""
-    record = _record(root, "quickbooks")
+    record = _record(root, "quickbooks", env)
     said = _invoice_lines(amount, item, description, more_lines, lines)
     total = sum((Decimal(x["amount"]) for x in said), Decimal(0))
     if total > Decimal("1000000000"):
@@ -1462,7 +1467,7 @@ def plan_payment(root: Path, customer: Any, amount: Any, number: Any = "", paid_
     first. Never a charge: ``process_payment`` is always false (see
     ``AppWriter.call``). ``invoice_id`` / ``invoice_ids``: a change made in
     the app stays on the same invoice, or the same invoices."""
-    record = _record(root, "quickbooks")
+    record = _record(root, "quickbooks", env)
     if invoice_ids is not None:
         return _plan_split_edit(root, record, amount, paid_on, method, invoice_ids,
                                 today=today, env=env, http=http)
@@ -1621,7 +1626,7 @@ def plan_customer(root: Path, name: Any, email: Any = "", company: Any = "", pho
                   http: Any = None) -> dict[str, Any]:
     """WP79d-1b: a new QuickBooks customer, so an invoice can follow. It
     reaches nobody. A name already in QuickBooks is refused (it must be unique)."""
-    record = _record(root, "quickbooks")
+    record = _record(root, "quickbooks", env)
     display = _one_line(reads._plain(name), MAX_NAME)
     if len(_norm(display)) < 2 or _BAD_NAME.search(str(name or "")):
         raise WriteRefused("what is the customer's name, as it should show in QuickBooks?")
@@ -1738,7 +1743,7 @@ def plan_invoice_resend(root: Path, old: Mapping[str, Any], invoice_id: Any, sen
     (read fresh), never one the form names. Whether the address is on the
     customer's record is worked out here from a fresh read, never taken
     from the form."""
-    record = _record(root, "quickbooks")
+    record = _record(root, "quickbooks", env)
     if str(record["connected_account_id"]) != str(old["account"]):
         raise WriteRefused("QuickBooks was reconnected since this was set up. Reject it and ask "
                            "again.")
@@ -2804,6 +2809,9 @@ class AppWriter:
             # never run until WP79d-1d-2 names the QuickBooks tool.
             return "Changing QuickBooks customers isn't on yet. Nothing was changed."
         app = composio_apps.APPS[APP_OF[action_type]]
+        if not composio_apps.app_on(app, self._env):
+            # WP79a-3: WorkPal paused the whole app here (not the owner's switch).
+            return f"{app.label} is paused by WorkPal while we fix a problem."
         if not ceiling_on(action_type, self._env):   # the records switch counts here too
             return f"Changes in {app.label} are switched off right now."
         if not app_switches.owner_on(self._root, kind_of(action_type), self._env):

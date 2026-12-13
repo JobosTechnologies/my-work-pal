@@ -95,6 +95,39 @@ def _auth_config(app: App, env: Mapping[str, str]) -> str:
     return str(env.get(app.auth_env, "") or "").strip()
 
 
+_BAD_ID_LOGGED: set[str] = set()
+
+
+def app_on(app: App, env: Mapping[str, str] | None = None) -> bool:
+    """WP79a-3: is this app on here? The apps flag and this app's own auth
+    config id. Unsetting one app's variable switches that app off for every
+    business on this service, reads and changes alike; owners stay
+    connected and nothing needs reconnecting when it is set again. Not
+    ``available`` (that also needs the API key, which the web doesn't hold)."""
+    env = os.environ if env is None else env
+    if not enabled(env):
+        return False
+    value = _auth_config(app, env)
+    if value and not _ID.match(value) and app.auth_env not in _BAD_ID_LOGGED:
+        _BAD_ID_LOGGED.add(app.auth_env)
+        logger.warning("connected apps: %s is set but not a valid id, so %s is off",
+                       app.auth_env, app.label)
+    return bool(_ID.match(value))
+
+
+def live_record(root: Path, app: App, env: Mapping[str, str] | None = None) -> dict[str, Any] | None:
+    """This business's connection, only while the app is on (WP79a-3).
+    Every Composio call for a business goes through this, never
+    ``read_record`` (which status and disconnect use, on or off)."""
+    return read_record(root, app) if app_on(app, env) else None
+
+
+def off_but_connected(root: Path, env: Mapping[str, str] | None = None) -> list[str]:
+    """Apps this business has connected that are off on this service (names only)."""
+    return [a.key for a in APPS.values()
+            if read_record(root, a) is not None and not app_on(a, env)]
+
+
 def available(app: App, env: Mapping[str, str] | None = None) -> bool:
     """Can an owner connect this app on this service right now?"""
     env = os.environ if env is None else env
@@ -233,12 +266,14 @@ def status(root: Path, env: Mapping[str, str] | None = None) -> dict[str, Any]:
         apps[app.key] = {
             "available": available(app, env),
             "connected": connected,
-            "paused": connected and not on,
+            # WP79a-3: off for everyone here (the flag, or this app's own variable).
+            "paused": connected and not (on and app_on(app, env)),
             # Whose name the app's own screen shows (see App.own_app_env).
             "own_app": str(env.get(app.own_app_env, "")).strip() == "1",
             # WP79b: whether changes in this app are switched on (with
             # WP79g, the owner's own choice counts too).
-            "writes": app.key in writes_on and app_switches.owner_on(root, app.key, env),
+            "writes": (app.key in writes_on and app_on(app, env)
+                       and app_switches.owner_on(root, app.key, env)),
             # WP79b-2 / WP79d-1a: new records (HubSpot notes, tasks,
             # contacts, deals; QuickBooks invoices and payments).
             "records": composio_writes.records_on(app.key, env, root),

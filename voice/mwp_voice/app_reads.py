@@ -86,6 +86,13 @@ def lookup_text(hub: Any, root: Any, source: str, query: str = "", *,
         if exc.kind == "not_connected":
             return (f"{label} isn't connected. Tell the owner they can connect it "
                     "themselves in Connected apps in the WorkPal app.")
+        if exc.kind == "app_off":
+            # WP79a-3: WorkPal paused this app on its side; the owner is still connected.
+            return (f"{label} is paused by WorkPal while we fix a problem on our side. Tell "
+                    f"the owner that in one plain sentence: their {label} connection is kept "
+                    "and comes back on by itself, with nothing for them to do. Do not tell "
+                    f"them to reconnect, and do not guess what {label} says. If they want an "
+                    "update, they can email support@jobos.us.")
         if exc.kind == "no_name":
             return (f"Ask the owner for {read.query_hint or 'what to look for'}, then look "
                     "again with it as the query.")

@@ -352,7 +352,7 @@ def stage_names(root: Path | None, env: Mapping[str, str] | None = None,
 
     if root is None:
         return {}
-    record = composio_apps.read_record(Path(root), composio_apps.APPS["hubspot"])
+    record = composio_apps.live_record(Path(root), composio_apps.APPS["hubspot"], env)
     if record is None:
         return {}
     key = (str(root), str(record.get("connected_account_id") or ""))
@@ -973,7 +973,7 @@ def _name_lookup(root: Path, env: Mapping[str, str] | None, http: Any = None) ->
     name is never worth losing the counts for."""
     import time
 
-    record = composio_apps.read_record(Path(root), composio_apps.APPS["calendly"])
+    record = composio_apps.live_record(Path(root), composio_apps.APPS["calendly"], env)
     deadline = time.monotonic() + NAME_BUDGET
 
     def lookup(uuid: str) -> str:
@@ -1078,9 +1078,12 @@ def _execute(root: Path, read: AppRead, query: str, *, env: Mapping[str, str] | 
     (built in code, never from the model) replaces the read's own."""
     if not on(env):
         raise ReadFailed("off")
-    record = composio_apps.read_record(root, composio_apps.APPS[read.app])
-    if record is None:
+    app = composio_apps.APPS[read.app]
+    if composio_apps.read_record(root, app) is None:
         raise ReadFailed("not_connected")
+    record = composio_apps.live_record(root, app, env)
+    if record is None:
+        raise ReadFailed("app_off")          # WP79a-3: switched off here; still connected
     arguments = dict(arguments) if arguments is not None else \
         read.arguments(query, today or date.today(), tz)
     try:
@@ -1096,6 +1099,18 @@ def _execute(root: Path, read: AppRead, query: str, *, env: Mapping[str, str] | 
 
 
 # -- the brief ------------------------------------------------------------------------------
+
+
+def paused_line(app_key: str) -> str:
+    """WP79a-3: the brief's app-only line for an app WorkPal paused here."""
+    label = composio_apps.APPS[app_key].label
+    return (f"{label} is paused by WorkPal while we fix a problem. Nothing for you to do; "
+            "it comes back on its own.")
+
+
+def _brief_cant(app_key: str, exc: ReadFailed, cant: str) -> tuple[None, str]:
+    """A brief read that gave no answer: app only, never spoken."""
+    return None, (paused_line(app_key) if exc.kind == "app_off" else cant)
 
 
 @dataclass(frozen=True)
@@ -1121,7 +1136,7 @@ def brief_line(root: Path | None, *, today: date, env: Mapping[str, str] | None 
         late = overdue(_invoices(data), today)
     except ReadFailed as exc:
         logger.warning("app brief: quickbooks.overdue failed (%s)", exc.kind)
-        return None, cant
+        return _brief_cant("quickbooks", exc, cant)
     if covered is not None:
         covered.append(Covered(frozenset(i.number.lower() for i in late if i.number),
                                frozenset(i.customer.lower() for i in late)))
@@ -1148,7 +1163,7 @@ def hubspot_brief_line(root: Path | None, *, today: date, env: Mapping[str, str]
         deals = _deals(data, today, stage_names(root, env, http))
     except ReadFailed as exc:
         logger.warning("app brief: hubspot.deals failed (%s)", exc.kind)
-        return None, "I couldn't get a clear answer from HubSpot today."
+        return _brief_cant("hubspot", exc, "I couldn't get a clear answer from HubSpot today.")
     quiet = sorted((d for d in deals if _quiet(d, quiet_after)), key=lambda d: -d.quiet_days)
     if covered is not None:
         covered.append(frozenset(d.name.lower() for d in quiet))
@@ -1187,7 +1202,7 @@ def calendly_brief_line(root: Path | None, *, now: Any, tz: str,
         events = calendly_events(data, tz)
     except ReadFailed as exc:
         logger.warning("app brief: calendly.week failed (%s)", exc.kind)
-        return None, "I couldn't get a clear answer from Calendly today."
+        return _brief_cant("calendly", exc, "I couldn't get a clear answer from Calendly today.")
     new = [b for b in events if b.active and b.created is not None and b.created >= since]
     gone = [b for b in events if not b.active and b.cancelled_at is not None
             and b.cancelled_at >= since]

@@ -79,6 +79,8 @@ BRIDGE_FILES = frozenset({
     # and their tests.
     "shared/scripts/probe_calendly_wp79d2.py",
     "tests/test_calendly_reads_wp79d2a.py",
+    # WP79a-3: one app switched off for everyone on a service.
+    "tests/test_app_off_wp79a3.py",
     # WP79c: the owner's brief questions, tested on the real app reads.
     "tests/test_brief_questions_wp79c.py",
     "tests/test_brief_questions_voice_wp79c2.py",
