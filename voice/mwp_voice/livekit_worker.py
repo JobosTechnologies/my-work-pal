@@ -786,6 +786,16 @@ class _FreeAgent:
                 return await asyncio.to_thread(self._mwp_state.add_brief_question)
 
             @function_tool()
+            async def switch_app_change(self, on: bool, app: str = "", change: str = "") -> str:
+                """Turn one kind of change in a connected app on or off for this business, when the owner asks. app: quickbooks, hubspot or outlook. change: quickbooks (email invoices), quickbooks_records (new invoices and payments), quickbooks_messages (message on an invoice), quickbooks_customers (customer emails), hubspot (deal changes), hubspot_records (new notes, tasks, contacts, deals) or outlook (email drafts); empty if they didn't say which. on: true to turn on, false to turn off. Changes only what WorkPal may suggest; every change still waits for the owner's yes."""
+                return await asyncio.to_thread(self._mwp_state.switch_app_change, app, change, on)
+
+            @function_tool()
+            async def apply_app_switch(self) -> str:
+                """Turn off the kind of change just asked about, only after the owner's clear yes to that question. If they say no, call nothing."""
+                return await asyncio.to_thread(self._mwp_state.apply_app_switch)
+
+            @function_tool()
             async def remove_brief_question(self, question: str) -> str:
                 """Remove one of the owner's brief questions, by their words."""
                 return await asyncio.to_thread(self._mwp_state.remove_brief_question, question)
