@@ -50,6 +50,9 @@ def test_one_box_per_row_and_one_request_per_tap():
     assert "b.setAttribute('aria-disabled', 'true')" in HELPER
     assert ".disabled = true" not in HELPER
     assert "id: 'capp-disconnect-' + key," in APPS_ROW
+    # A re-render mid-request can't start a second one for the same app.
+    assert "if (disconnecting[key]) return;" in PAGE
+    assert "disconnecting[key] = true;" in APPS_ROW
     assert "id: 'gdata-disconnect-confirm'," in GOOGLE_ROW
 
 

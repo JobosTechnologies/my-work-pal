@@ -7228,8 +7228,10 @@ Sample Co</div>
       });
     };
 
+    var disconnecting = {};   // per app: a request is running (survives a re-render)
     function disconnect(key, btn){
       var app = APPS[key];
+      if (disconnecting[key]) return;
       if (saved){ saved.textContent = ''; saved.classList.remove('settings-saved--error'); }
       // WP79g-3c: confirmed inline under the row, not by the browser.
       window.mwpDisconnectConfirm({
@@ -7241,7 +7243,16 @@ Sample Co</div>
         name: app.name,
         back: btn,
         fail: app.name + ' couldn\u2019t be disconnected just now. Nothing changed. Try again, or email support@jobos.us.',
-        run: function(){ return postDisconnect(key); },
+        run: function(){
+          disconnecting[key] = true;
+          return postDisconnect(key).then(function(removed){
+            disconnecting[key] = false;
+            return removed;
+          }, function(){
+            disconnecting[key] = false;
+            return false;
+          });
+        },
         done: function(removed){ disconnected(key, btn, removed); }
       });
     }
