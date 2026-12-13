@@ -583,7 +583,10 @@ with QuickBooks first, and the changes are folded in below.
 | Owner-added brief questions, on a call and in Slack | WP79c-2 (built) | the week of 2026-12-14 |
 | Real owners on QuickBooks (Intuit production keys on the auth config) | operator sitting | before WP79a's step 5 |
 | Outlook as the owner's main mailbox | WP73 on the Composio connection | the week of 2026-12-21 |
-| Calendly (bookings, cancel, one-time links) | WP79d-2 | the week of 2026-12-21 |
+| Calendly reads (new bookings, cancellations, the week's bookings) | WP79d-2a (built) | the week of 2026-12-21 |
+| Calendly cancel and one-time booking links, behind the owner's yes | WP79d-2b | the week of 2026-12-28 |
+| Calendly no-shows, two-time links, paid and group cancels | WP79d-2b-2 | the week of 2027-01-04 |
+| Calendly bookings heard as they happen (webhooks), and Calendly names on Google calendar titles | WP79d-2c | the week of 2027-01-11 |
 | Square reads (payments, invoices, customers) | WP79d-3 | the week of 2026-12-21 |
 | Square writes (Composio has no Square invoice or payment tool; a Composio proxy call if confirmed) | WP79f | the week of 2026-12-28 |
 | HubSpot under our own name | HubSpot app review | when the review lands |
@@ -2163,3 +2166,144 @@ WP70, WP71, WP72, WP73, WP76, WP77: direct paths, alongside Phase A
 | WP79a-2 | Composio's callback on the Microsoft app; a HubSpot auth config; for HubSpot on Composio's own app, zero retention needs Enterprise, so decide: Enterprise, our own HubSpot app first, or the disclosure without the "keeps no copy" line |
 | WP79b-2 | The HubSpot auth config created and `MWP_COMPOSIO_AUTH_HUBSPOT` set (not set in production today); write scopes on the HubSpot auth config (contacts, deals, notes, tasks); owners reconnect if they are added later; argument shapes for the create tools and the default association confirmed in the sandbox |
 | WP79b | Composio's argument shapes for `HUBSPOT_UPDATE_DEAL` and `QUICKBOOKS_SEND_INVOICE` confirmed in the sandbox; a team inbox MetaMuse controls for the invoice proof; Intuit production keys before real owners' invoices go out |
+
+### WP79d-2a: Calendly reads (the week of 2026-12-21)
+
+The program manager split WP79d-2 in two. **2a (this package)** is reads
+only. **2b** (cancel a booking, email a one-time booking link, each behind
+the owner's yes) follows once PRs #50 to #52 are merged.
+
+**Do (built):**
+
+- **Connect.** Calendly is the fourth app owners connect themselves, on
+  the WP79a road: the Connected apps card, the notice ("Next, Calendly
+  asks you to sign in"), Composio's own sign-in, and the toolkit checked on
+  return. Its own auth config: `MWP_COMPOSIO_AUTH_CALENDLY`.
+- **One listed read, `calendly.week`:** bookings in the next 7 days, at the
+  pinned toolkit version `20261210_00`. Calendly needs the connected user's
+  full URI (it refuses "me"), so `CALENDLY_GET_USER` runs first, once an
+  hour per connection. Names come from `CALENDLY_LIST_EVENT_INVITEES`, only
+  for one-to-one bookings, at most 5 per answer. A name that can't be read
+  is left out, never guessed. Group bookings say "4 people".
+- **Guest names are typed by anyone with the booking link**, so they are
+  kept to a name: letters, spaces, apostrophes, hyphens and dots, at most
+  4 words. Name reads get 5 seconds each and 10 seconds per answer; a slow
+  or odd reply drops the name, never the counts. With a further page of
+  bookings, WorkPal never says "nothing" ("I couldn't read all your
+  Calendly bookings today", app only).
+- **On a call and in Slack:** "what's booked this week?" answers from
+  Calendly ("3 bookings on Calendly in the next 7 days. Tomorrow at 10 AM,
+  Consultation, with Rachel Moss…"). A further page is said as "at least".
+  The model is told Calendly bookings usually also show on the owner's
+  calendar, so it never counts a meeting twice.
+- **The brief** gets a Calendly line, built in code (no model), after
+  HubSpot. It covers bookings up to 30 days out, so a booking made
+  yesterday for three weeks away is counted:
+
+  > From Calendly: since yesterday, 2 new bookings and 1 cancellation.
+  > Rachel Moss booked a Consultation tomorrow at 10 AM. Dana Ruiz
+  > cancelled the Site walk on Friday at 2 PM.
+
+  A further page of bookings makes it "at least 2 new bookings". On
+  Mondays it covers the weekend ("since Friday"). A booking for today
+  is counted but not named (the calendar part of the brief already says
+  it). A quiet day ("no new bookings or cancellations since yesterday")
+  and a failed read ("I couldn't get a clear answer from Calendly today")
+  show in the app only. The brief still speaks at most 3 app lines.
+- **Refused, never guessed:** a reply in a shape WorkPal doesn't read, a
+  booking link that isn't Calendly's, a status other than active or
+  cancelled, and a time with no time zone. Only Calendly's own empty answer
+  means "nothing booked".
+- **The probe** (`shared/scripts/probe_calendly_wp79d2.py`) is read only.
+  It lists the toolkit's tools, reads the tool schemas (cancel and the
+  one-time link included, for 2b, never run), runs the three reads with 5
+  rows, and prints shapes and whether WorkPal's parsers read them. It never
+  prints names, emails or links.
+
+**Not in 2a (product manager):** no-shows, Calendly's webhooks, and
+replacing generic Google calendar titles with Calendly names. Rows below.
+
+**Needed from the operator (names only; nothing is guessed):**
+
+0. Already prerequisites, to confirm: `COMPOSIO_API_KEY` on the worker and
+   `MWP_COMPOSIO_APPS=1` on both services.
+
+1. A Calendly developer OAuth app with Composio's callback URL as its
+   redirect, so the sign-in can later show WorkPal's name. Until then
+   Composio's own Calendly app is used and the notice says the screen will
+   show "Composio".
+2. A Calendly auth config in Composio, and its id in
+   `MWP_COMPOSIO_AUTH_CALENDLY` on the worker and the web.
+3. `MWP_COMPOSIO_OWN_APP_CALENDLY=1` only after checking the auth config is
+   built on our own app.
+4. A test Calendly account with a few bookings (one cancelled, one group),
+   connected in Composio's dashboard under a test user id, in the same
+   Composio project as the worker's key. Send that user id with the
+   connected account id, for the probe.
+5. Open questions for the operator: whether Composio's Calendly toolkit
+   accepts a custom auth config, whether Calendly's plan limits API access
+   on the free tier, and whether our Composio plan covers the extra app.
+
+**Deploy (RoseDen):**
+
+0. No logic depends on PRs #50 to #53, but files overlap (web_auth.py,
+   the app page, the plan, the scan list). If any merges first, this
+   branch is rebased on unified-main and the full suite rerun.
+1. Merge and deploy the worker, then the web. With no
+   `MWP_COMPOSIO_AUTH_CALENDLY`, the Calendly card stays "Ask for" and
+   nothing reads Calendly.
+2. First: operator item 2's auth config created in Composio (not yet set
+   on Railway), and the test account connected in Composio's dashboard
+   under a test user id (item 4). WorkPal's own card can't make this
+   connection while the variable is unset. Then, on the worker, run
+   `python shared/scripts/probe_calendly_wp79d2.py --account <connected account id> --user <test user id>`.
+   Send the JSON to the engineering thread. It must show
+   `workpal_found_user_uri: true` and `workpal_reads_events: true`. If
+   either is false, stop: the reply shapes differ and 2a needs a fix
+   before step 3.
+3. Set `MWP_COMPOSIO_AUTH_CALENDLY` on the worker and the web, and
+   redeploy both.
+
+**Rollback:** removing `MWP_COMPOSIO_AUTH_CALENDLY` from both services
+stops new connections only: the card goes back to "Ask for". Owners
+already connected keep hearing Calendly until they disconnect in
+Settings, or the code is reverted and redeployed. Turning off
+`MWP_COMPOSIO_APPS` stops all Calendly reads, but also QuickBooks,
+HubSpot and Outlook. Nothing is stored beyond the connection record.
+A per-app off for reads is a gap row below.
+
+**Proof** (on Railway, with the test account; MetaMuse records it):
+
+1. With the code deployed and before deploy step 3: the Calendly card
+   shows "Ask for", and the pilot's brief has no Calendly line.
+2. The probe in deploy step 2 passes.
+3. In the app, connect Calendly from Connected apps. The card shows
+   connected.
+4. On a call, ask "what's booked this week?". The answer matches the
+   test account's bookings, with names for one-to-one bookings.
+5. On the test account, book one slot for later this week, one for
+   today, and one three weeks out, and cancel another. Start the next
+   brief (or wait for the morning one). It counts all three new bookings
+   and the cancellation, names the later one and the cancellation, and
+   does not name today's.
+6. With a Calendly booking that is also on the Google calendar, ask
+   "what's on this week?". The meeting is counted once.
+7. Disconnect Calendly in Settings. The next call says Calendly isn't
+   connected.
+
+Until the proof runs, report WP79d-2a as built, not proven.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| Cancelling a booking, after the owner's yes and PIN | WP79d-2b | the week of 2026-12-28 |
+| Emailing a one-time booking link, after the owner's yes | WP79d-2b | the week of 2026-12-28 |
+| Marking a no-show | WP79d-2b-2 | the week of 2027-01-04 |
+| A one-time link that offers two chosen times | WP79d-2b-2 | the week of 2027-01-04 |
+| Cancelling paid and group bookings | WP79d-2b-2 | the week of 2027-01-04 |
+| New bookings more than 30 days out, in the brief | WP79d-2c | the week of 2027-01-11 |
+| A per-app off for reads (today: disconnect each owner, or `MWP_COMPOSIO_APPS` for all apps) | WP79d-2b | the week of 2026-12-28 |
+| Hearing of a new booking or cancellation as it happens (Calendly webhooks), not only in the brief | WP79d-2c | the week of 2027-01-11 |
+| The Google calendar's generic Calendly titles replaced by the invitee's name in the brief | WP79d-2c | the week of 2027-01-11 |
+| Calendly's sign-in under our own name | operator: our own Calendly OAuth app (item 1) | the week of 2026-12-21 |

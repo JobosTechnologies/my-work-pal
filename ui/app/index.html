@@ -3595,9 +3595,9 @@ Sample Co</div>
                 </div>
                 <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
               </div>
-              <span class="app-card__use">WorkPal reads new bookings into your day and preps each one.</span>
+              <span class="app-card__use">WorkPal tells you about new bookings, cancellations, and what&rsquo;s booked this week.</span>
               <div class="app-card__foot">
-                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Read only &middot; WorkPal never changes this</span>
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Reads only &middot; nothing changes without your yes</span>
                 <span class="app-card__connect">Connect</span>
               </div>
             </article>
@@ -5784,8 +5784,8 @@ Sample Co</div>
                       "change": ["Creates and updates records when you ask"] },
       "zoho":       { "read": ["Your leads, contacts and deals"],
                       "change": ["Adds new leads and updates deals when you ask"] },
-      "calendly":   { "read": ["Your bookings and upcoming appointments"],
-                      "change": [] },
+      "calendly":   { "read": ["New bookings and cancellations", "Your bookings this week"],
+                      "change": ["Nothing yet. Next: cancel a booking or send a one-time booking link, only after your yes."] },
       "mailchimp":  { "read": ["Your audiences and campaigns, and how they did"],
                       "change": ["Adds subscribers and drafts campaigns for your yes"] },
       "wordpress":  { "read": ["Your posts and pages"],
@@ -6567,6 +6567,17 @@ Sample Co</div>
         ],
         connected: 'Outlook is connected. Ask WorkPal to find an email or what’s on your Outlook calendar today, on a call or in Slack.',
         stops: 'WorkPal stops reading your Outlook mail and calendar. Nothing in Outlook changes.'
+      },
+      calendly: {
+        name: 'Calendly',
+        body: 'WorkPal connects to Calendly through Composio, our connection partner. Next, Calendly asks you to sign in.',
+        data: [
+          'WorkPal reads your bookings: new ones, cancellations, and what’s booked this week. For now, it never cancels or changes anything.',
+          'Composio holds the connection and passes WorkPal’s requests to Calendly.',
+          'Disconnect any time in Settings.'
+        ],
+        connected: 'Calendly is connected. Ask WorkPal “what’s booked this week?” on a call or in Slack. Your next brief includes new bookings and cancellations.',
+        stops: 'WorkPal stops reading your bookings. Nothing in Calendly changes.'
       }
     };
     var state = null;

@@ -300,6 +300,19 @@ def hubspot_lines(config: Any, root: str | Path, *, now: datetime, tz: Any,
                     quiet_deals=quiet[0] if quiet else None)
 
 
+def calendly_lines(root: str | Path, *, now: datetime, tz: Any,
+                   env: Mapping[str, str] | None = None) -> tuple[list[str], list[str]]:
+    """WP79d-2a: new Calendly bookings and cancellations, built in code."""
+    from .app_reads import _reads
+
+    zone = getattr(tz, "key", None) or str(tz)
+    got = _reads().calendly_brief_line(Path(root), now=now, tz=zone, env=env)
+    if got is None:
+        return [], []
+    spoken, shown = got
+    return ([spoken] if spoken else []), [shown]
+
+
 class AppLines(tuple):
     """(spoken, full), plus what QuickBooks answered for (``covered``),
     so the brief's own money section never says the same debt twice."""
@@ -358,6 +371,8 @@ def start(config: Any, root: str | Path, *, now: datetime, tz: Any,
         threading.Thread(target=run, name="hub-brief-hubspot", daemon=True,
                          args=("hubspot", lambda: hubspot_lines(config, root, now=now, tz=tz,
                                                                  env=env))),
+        threading.Thread(target=run, name="hub-brief-calendly", daemon=True,
+                         args=("calendly", lambda: calendly_lines(root, now=now, tz=tz, env=env))),
         threading.Thread(target=run, name="hub-brief-start", daemon=True,
                          args=("hub", lambda: lines(config, root, now=now, tz=tz, env=env))),
     ]
@@ -379,7 +394,7 @@ def start(config: Any, root: str | Path, *, now: datetime, tz: Any,
         # debt twice), then the owner's own questions, then HubSpot, then the
         # operator's hub questions.
         covered = getattr(boxes.get("apps"), "covered", None)
-        for name in ("apps", "owner", "hubspot", "hub"):
+        for name in ("apps", "owner", "hubspot", "calendly", "hub"):
             said, shown = boxes.get(name) or ([], [])
             if name == "owner":
                 # WP79c: a debt QuickBooks' line already said is not said again.
