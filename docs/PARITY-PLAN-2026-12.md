@@ -2350,22 +2350,39 @@ conflict). Merge #50, then 3b, then this. If 3b stalls, rebase this onto
     (secondary, first on screen and in tab order, with the focus) and
     "Disconnect" (danger).
   - Escape keeps it connected and puts the focus back on the row button.
-    One box per row: a second tap focuses the open one. Both buttons are
-    disabled while the request runs, so a double tap sends one request.
-  - The same disconnect core and the same success and failure lines as
-    before (WP80). On success the focus goes to the saved line; on failure
-    back to the row button.
+    One box per row: a second tap focuses the open one. While the request
+    runs both buttons are aria-disabled (the focus stays on the button, so
+    a screen reader hears "Disconnecting…"), and a double tap sends one
+    request. The Disconnect button names the app for screen readers.
+  - The same disconnect core as before (WP80). On success the focus goes
+    to the saved line. On failure the box stays open with the reason inside
+    it ("{App} couldn't be disconnected just now. Nothing changed. Try
+    again, or email support@jobos.us.") and the focus on Disconnect; a
+    failed or thrown request never leaves the box stuck. If the row was
+    rebuilt while it ran, the error goes to the usual saved line.
+  - A Google box never outlives the connection: disconnecting Google from
+    the app dialog removes an open Settings box.
+  - The app dialog's confirm now matches (UI designer): "Keep connected"
+    (secondary) first, "Disconnect" (danger), in a labelled group.
 - **Words (product manager), one source for the rows and the app dialog:**
   - An app: "Disconnect {App}?", its own "WorkPal stops reading …" line,
     then "You can connect again any time."
   - Google: "Disconnect Google?", "WorkPal stops reading your mail,
     calendar and files, and your briefs won't include them. Nothing in
-    Google is deleted or changed.", then "To connect it again, email
-    support@jobos.us. We reply within one business day." (the address is
-    a mailto link).
+    Google is deleted or changed.", then the way back, which depends on
+    the connect road (product manager), read when the confirm opens:
+    - road open: "You can connect it again any time from Connected apps.";
+    - road off: "To connect it again, email support@jobos.us. We reply
+      within one business day." (the address is a mailto link).
+  - After a Google disconnect the saved line says the same: "Google is
+    disconnected. WorkPal no longer reads your mail, calendar or files.
+    You can connect it again from Connected apps." (road off: "To connect
+    it again, email support@jobos.us."). The app dialog's success line
+    adds the same sentence.
   - **Bug fixed in the app dialog (WP80):** it told owners they could
-    reconnect Google "any time". The owner has no self-serve way back to
-    Google today, so the dialog now says how, by road, from the same words.
+    reconnect Google "any time" on every road. The way back depends on the
+    connect road; the words now say which, from the same source as the
+    Settings row.
 
 **Flag:** none. **Not dark:** the Settings rows and the dialog's Google
 words change the moment the web deploys.
@@ -2380,10 +2397,21 @@ Google: it stops the brief and the scan, and getting it back needs RoseDen):
    phone and with a screen reader: the confirm opens with "Keep connected"
    focused; Escape keeps it; Disconnect shows "{App} is disconnected. …",
    and the Connected apps card shows it as Available. Then connect it
-   again.
+   again. Also on the test app:
+   - a second tap on the row button focuses the open box (no second box);
+   - a fast double tap on Disconnect sends one request (the network panel
+     or the worker log shows one);
+   - with the network offline, the failure line shows and the focus goes
+     back to the row button.
 2. For Google, on the real account, only the confirm and "Keep connected"
-   / Escape: nothing changes. The full path only on a test business, if
-   RoseDen or MetaMuse confirm one exists.
+   / Escape: nothing changes, and the way-back line reads "…from Connected
+   apps." (the pilot's road is open). The full path only on a test
+   business, if RoseDen or MetaMuse confirm one exists: after Disconnect,
+   the saved line says "You can connect it again from Connected apps.",
+   and the Google tile offers Connect Google.
+3. The failure path on the test app (network offline): the box stays open
+   with the reason inside it, the focus is on Disconnect, and "Keep
+   connected" still closes it.
 
 Until then, report WP79g-3c as built, not proven.
 
@@ -2392,7 +2420,8 @@ Until then, report WP79g-3c as built, not proven.
 | Gap | WP | Date |
 |---|---|---|
 | The Disconnect confirm says what is waiting from that app ("2 waiting changes for QuickBooks won't run until you connect it again"), once a test shows a missing app is refused at the claim | WP79g-4 | the week of 2027-01-04 |
-| The owner reconnects Google without support (today: email support, one business day) | Google verification (started 2026-12-04); self-serve is Ibrahim's call (WP69b) | named when verification completes |
+| Reconnecting Google when the connect road is off (today: email support, one business day; with the road open the owner reconnects from Connected apps) | WP69b (Google verification started 2026-12-04; moving to our own app is Ibrahim's call) | reviewed at the weekly RoseDen review; next the week of 2026-12-21 |
+| A small browser harness over the app page (fetches stubbed) that drives the inline confirms (3b, 3c) and the WP80 dialog: real focus, Escape and the disabled state; today these are static checks plus the MetaMuse proof | WP79g-5 | the week of 2027-01-11 |
 
 ### WP79e: owner-set routines (week of 2026-12-21)
 

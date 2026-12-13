@@ -1877,8 +1877,9 @@ Phase C):
 
 - The apps and Google rows confirm under the row, not with the browser:
   "Keep connected" first and focused, "Disconnect" in the danger style,
-  Escape keeps it. One source for the words, shared with the app dialog;
-  Google says to email support to connect again, never "any time".
+  Escape keeps it; a failure keeps the box open with the reason. One source
+  for the words, shared with the app dialog; the way back to Google depends
+  on the connect road (Connected apps when open, support when off).
 
 ## Run the proof
 
