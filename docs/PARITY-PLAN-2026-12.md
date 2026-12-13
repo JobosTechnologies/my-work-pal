@@ -2122,14 +2122,14 @@ Until the proof runs, report WP79g-2 as built, not proven.
 | Turning a kind on or off on a call or in Slack (on: just done; off with something waiting: one yes first) | WP79g-3a (built, dark) | the week of 2026-12-28 |
 | A "New" tag for 7 days on a kind that just became available (today: no tag, never a guess) | WP79g-3b (built; recorded lazily per kind, not at startup) | the week of 2026-12-28 |
 | Listing the waiting items in the confirm, not only their number | WP79g-3b (built) | the week of 2026-12-28 |
-| The Settings Disconnect confirm inline, like the switch's (today: the browser's confirm box) | WP79g-3c (from `unified-main`, not stacked) | the week of 2026-12-28 |
+| The Settings Disconnect confirm inline, like the switch's (today: the browser's confirm box) | WP79g-3c (built; stacked on 3b for the shared danger button) | the week of 2026-12-28 |
 
 ### WP79g-3a: switching a kind on or off on a call or in Slack (the week of 2026-12-28)
 
 Stacked on PR #49 (WP79g-2), then #48 and #47. Split by the program manager
 into three: **3a** (this: calls and Slack), **3b** (the "New" tag and the
 list of waiting items, both in status and the card), **3c** (the inline
-Disconnect confirm, web only, from `unified-main`).
+Disconnect confirm, web only, stacked on 3b).
 
 **Do (built):**
 
@@ -2237,7 +2237,7 @@ Until then, report WP79g-3a as built, not proven.
 | Gap | WP | Date |
 |---|---|---|
 | The "New" tag and the list of waiting items in the card's confirm | WP79g-3b (built) | the week of 2026-12-28 |
-| The Settings Disconnect confirm inline | WP79g-3c | the week of 2026-12-28 |
+| The Settings Disconnect confirm inline | WP79g-3c (built, stacked on 3b) | the week of 2026-12-28 |
 
 ### WP79g-3b: the "New" tag and the waiting items in the confirm (the week of 2026-12-28)
 
@@ -2332,7 +2332,67 @@ Until then, report WP79g-3b as built, not proven.
 
 | Gap | WP | Date |
 |---|---|---|
-| The Settings Disconnect confirm inline | WP79g-3c | the week of 2026-12-28 |
+| The Settings Disconnect confirm inline | WP79g-3c (built, stacked on 3b) | the week of 2026-12-28 |
+
+### WP79g-3c: the Settings Disconnect confirm inline (the week of 2026-12-28)
+
+Stacked on WP79g-3b (program manager: it reuses 3b's `mwp-btn--danger`
+from the design system; copying the rule would mean two sources and a sure
+conflict). Merge #50, then 3b, then this. If 3b stalls, rebase this onto
+`unified-main` with the rule carried over, not copied. Web only.
+
+**Do (built):**
+
+- **One inline confirm for both Settings rows** (the owner's apps and
+  Google), in place of the browser's confirm box:
+  `window.mwpDisconnectConfirm`.
+  - The question, what stops, how to get it back, then "Keep connected"
+    (secondary, first on screen and in tab order, with the focus) and
+    "Disconnect" (danger).
+  - Escape keeps it connected and puts the focus back on the row button.
+    One box per row: a second tap focuses the open one. Both buttons are
+    disabled while the request runs, so a double tap sends one request.
+  - The same disconnect core and the same success and failure lines as
+    before (WP80). On success the focus goes to the saved line; on failure
+    back to the row button.
+- **Words (product manager), one source for the rows and the app dialog:**
+  - An app: "Disconnect {App}?", its own "WorkPal stops reading …" line,
+    then "You can connect again any time."
+  - Google: "Disconnect Google?", "WorkPal stops reading your mail,
+    calendar and files, and your briefs won't include them. Nothing in
+    Google is deleted or changed.", then "To connect it again, email
+    support@jobos.us. We reply within one business day." (the address is
+    a mailto link).
+  - **Bug fixed in the app dialog (WP80):** it told owners they could
+    reconnect Google "any time". The owner has no self-serve way back to
+    Google today, so the dialog now says how, by road, from the same words.
+
+**Flag:** none. **Not dark:** the Settings rows and the dialog's Google
+words change the moment the web deploys.
+
+**Deploy (RoseDen):** web only, after 3b's web deploy. No worker change.
+
+**Rollback:** revert and redeploy the web.
+
+**Proof** (MetaMuse, on the pilot; never disconnect the pilot owner's real
+Google: it stops the brief and the scan, and getting it back needs RoseDen):
+1. On a test app (for example HubSpot), from Settings, by keyboard, on a
+   phone and with a screen reader: the confirm opens with "Keep connected"
+   focused; Escape keeps it; Disconnect shows "{App} is disconnected. …",
+   and the Connected apps card shows it as Available. Then connect it
+   again.
+2. For Google, on the real account, only the confirm and "Keep connected"
+   / Escape: nothing changes. The full path only on a test business, if
+   RoseDen or MetaMuse confirm one exists.
+
+Until then, report WP79g-3c as built, not proven.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| The Disconnect confirm says what is waiting from that app ("2 waiting changes for QuickBooks won't run until you connect it again"), once a test shows a missing app is refused at the claim | WP79g-4 | the week of 2027-01-04 |
+| The owner reconnects Google without support (today: email support, one business day) | Google verification (started 2026-12-04); self-serve is Ibrahim's call (WP69b) | named when verification completes |
 
 ### WP79e: owner-set routines (week of 2026-12-21)
 

@@ -1304,6 +1304,7 @@ body[data-view="customize"] .customview { display: block; }
 .mwp-switch[aria-busy="true"] { cursor: progress; }
 .capp-confirm { padding: var(--space-4); border: 1px solid var(--amber-border); border-radius: var(--radius-lg); background: var(--surface-200); }
 .capp-confirm__ask { margin: 0; font: 600 15px/22px var(--font-sans); color: var(--ink); }
+.settings-row + .capp-confirm, #gdata-disconnect-confirm { margin: var(--space-3) 0; }
 .capp-confirm__list { margin: var(--space-1) 0 0; padding: 0; list-style: none; }
 .capp-confirm .settings-note { margin: var(--space-2) 0 0; }
 .capp-confirm .account-actions { margin-top: var(--space-3); }
@@ -5950,7 +5951,12 @@ Sample Co</div>
     }
     function disconnectStops(key, route){
       if (route === 'app' && window.mwpAppStops) return window.mwpAppStops(key);
-      return 'WorkPal stops reading your mail, calendar and files. Nothing in Google is deleted or changed.';
+      return window.mwpGoogleStops;
+    }
+    // WP79g-3c: how to get it back, by road. Google has no self-serve
+    // way back yet, so it never says "any time".
+    function disconnectBack(route){
+      return route === 'app' ? window.mwpAppBack : window.mwpGoogleBack;
     }
 
     function fillList(ul, items, emptyLine){
@@ -6132,7 +6138,8 @@ Sample Co</div>
     }
     // WP80: Disconnect, with the confirm inside this dialog. The
     // confirm names what stops; nothing in the app itself is deleted
-    // or changed, and the owner can connect again any time. On
+    // or changed, and says how to connect again (WP79g-3c: for Google,
+    // through support; never "any time"). On
     // success the dialog re-reads the card, which the connect
     // scripts have already moved back to Available.
     if (dlgDisconnect){
@@ -6141,7 +6148,7 @@ Sample Co</div>
         if (!route) { dlgDisconnect.hidden = true; return; }
         var appName = dlgDisconnect.textContent.replace(/^Disconnect /, '');
         if (dlgDiscText) dlgDiscText.textContent = 'Disconnect ' + appName + '? ' +
-          disconnectStops(dlgKey, route) + ' You can connect again any time.';
+          disconnectStops(dlgKey, route) + ' ' + disconnectBack(route);
         if (dlgDiscYes) dlgDiscYes.textContent = 'Disconnect ' + appName;
         if (dlgDiscConfirm) dlgDiscConfirm.hidden = false;
         if (dlgDiscNo) dlgDiscNo.focus();
@@ -6249,6 +6256,89 @@ Sample Co</div>
 
 
 <script>
+  (function(){
+    // WP79g-3c: the words for a disconnect, one source for the Settings
+    // rows and the app dialog (product manager). Google can't be
+    // reconnected by the owner yet, so its ask says how to get it back.
+    window.mwpGoogleStops = 'WorkPal stops reading your mail, calendar and files, and your briefs won\u2019t include them. Nothing in Google is deleted or changed.';
+    window.mwpGoogleBack = 'To connect it again, email support@jobos.us. We reply within one business day.';
+    window.mwpAppBack = 'You can connect again any time.';
+    // WP79g-3c: the inline Disconnect confirm under a Settings row, in
+    // place of the browser's confirm. "Keep connected" comes first and
+    // has the focus; Escape keeps it connected; one box per row; while
+    // the request runs both buttons are disabled, so a double tap sends
+    // one request. opts: id, after (element), question, stops, google,
+    // back (the row button, for focus), run() -> Promise<removed>,
+    // done(removed).
+    window.mwpDisconnectConfirm = function(opts){
+      var open = document.getElementById(opts.id);
+      if (open){
+        var keep = open.querySelector('[data-keep]');
+        if (keep) keep.focus();
+        return;
+      }
+      function make(tag, cls, text){
+        var el = document.createElement(tag);
+        if (cls) el.className = cls;
+        if (text) el.textContent = text;
+        return el;
+      }
+      var box = make('div', 'capp-confirm');
+      box.id = opts.id;
+      box.setAttribute('role', 'group');
+      var q = make('p', 'capp-confirm__ask', opts.question);
+      q.id = opts.id + '-q';
+      box.setAttribute('aria-labelledby', q.id);
+      var info = make('div', '');
+      info.id = opts.id + '-d';
+      box.setAttribute('aria-describedby', info.id);
+      info.appendChild(make('p', 'settings-note', opts.stops));
+      var backLine = make('p', 'settings-note');
+      if (opts.google){
+        backLine.appendChild(document.createTextNode('To connect it again, email '));
+        var mail = make('a', '', 'support@jobos.us');
+        mail.href = 'mailto:support@jobos.us';
+        backLine.appendChild(mail);
+        backLine.appendChild(document.createTextNode('. We reply within one business day.'));
+      } else {
+        backLine.textContent = window.mwpAppBack;
+      }
+      info.appendChild(backLine);
+      var actions = make('div', 'account-actions');
+      var no = make('button', 'mwp-btn mwp-btn--secondary', 'Keep connected');
+      no.type = 'button';
+      no.setAttribute('data-keep', '');
+      var yes = make('button', 'mwp-btn mwp-btn--danger', 'Disconnect');
+      yes.type = 'button';
+      actions.appendChild(no);    // the safe choice first, on screen and in tab order
+      actions.appendChild(yes);
+      box.appendChild(q);
+      box.appendChild(info);
+      box.appendChild(actions);
+      opts.after.parentNode.insertBefore(box, opts.after.nextSibling);
+      function close(){
+        if (box.parentNode) box.parentNode.removeChild(box);
+      }
+      function keepIt(){
+        if (yes.disabled) return;
+        close();
+        if (opts.back) opts.back.focus();
+      }
+      no.addEventListener('click', keepIt);
+      box.addEventListener('keydown', function(ev){ if (ev.key === 'Escape') keepIt(); });
+      yes.addEventListener('click', function(){
+        if (yes.disabled) return;
+        yes.disabled = true;
+        no.disabled = true;
+        yes.textContent = 'Disconnecting\u2026';
+        Promise.resolve(opts.run()).then(function(removed){
+          close();
+          opts.done(!!removed);
+        });
+      });
+      no.focus();
+    };
+  })();
   // WP78b: Google data through the Composio bridge. Everything here
   // follows /api/google-data: the card shows only when a connect can
   // start and Google is not connected; the Settings row only for a
@@ -6371,7 +6461,7 @@ Sample Co</div>
     }
     window.mwpApplyGoogleProblem = applyGoogleProblem;
     // WP80: one disconnect core, two surfaces, as with the owner's
-    // apps. The Settings row confirms with window.confirm; the app
+    // apps. The Settings row confirms inline (WP79g-3c); the app
     // detail dialog confirms in place and calls
     // window.mwpGoogleDisconnect. The Google cards in Connected
     // apps are unmarked here too, so both places agree afterwards.
@@ -6429,25 +6519,34 @@ Sample Co</div>
           '&body=' + encodeURIComponent('Please reconnect my ' + what + ' for WorkPal.');
       });
     }
+    function googleDone(removed){
+      disconnectBtn.disabled = false;
+      if (removed){
+        if (sectionNote) sectionNote.textContent = '';
+        if (saved){
+          saved.textContent = 'Google is disconnected. WorkPal no longer reads your mail, calendar or files.';
+          saved.focus();
+        }
+        return;
+      }
+      disconnectBtn.focus();
+      if (saved){
+        saved.classList.add('settings-saved--error');
+        saved.textContent = 'Google couldn’t be disconnected just now. Nothing changed. Try again, or email support@jobos.us.';
+      }
+    }
     if (disconnectBtn){
       disconnectBtn.addEventListener('click', function(){
-        if (!window.confirm('Disconnect Google? WorkPal stops reading your mail, calendar and files.')) return;
-        disconnectBtn.disabled = true;
-        disconnectBtn.textContent = 'Disconnecting…';
         if (saved){ saved.textContent = ''; saved.classList.remove('settings-saved--error'); }
-        disconnectGoogle().then(function(removed){
-          disconnectBtn.disabled = false;
-          disconnectBtn.textContent = 'Disconnect Google';
-          if (removed){
-            if (sectionNote) sectionNote.textContent = '';
-            if (saved){
-              saved.textContent = 'Google is disconnected. WorkPal no longer reads your mail, calendar or files.';
-              saved.focus();
-            }
-          } else if (saved){
-            saved.classList.add('settings-saved--error');
-            saved.textContent = 'Google couldn’t be disconnected just now. Nothing changed. Try again, or email support@jobos.us.';
-          }
+        window.mwpDisconnectConfirm({
+          id: 'gdata-disconnect-confirm',
+          after: disconnectBtn.closest('.settings-row') || disconnectBtn,
+          question: 'Disconnect Google?',
+          stops: window.mwpGoogleStops,
+          google: true,
+          back: disconnectBtn,
+          run: function(){ disconnectBtn.disabled = true; return disconnectGoogle(); },
+          done: googleDone
         });
       });
     }
@@ -7036,7 +7135,7 @@ Sample Co</div>
     }
 
     // WP80: one disconnect core, two surfaces. The Settings row
-    // confirms with window.confirm; the app detail dialog confirms
+    // confirms inline (WP79g-3c); the app detail dialog confirms
     // in place and calls window.mwpAppDisconnect. Both end here:
     // the POST, then the state follows what the worker removed.
     function postDisconnect(key){
@@ -7069,25 +7168,34 @@ Sample Co</div>
 
     function disconnect(key, btn){
       var app = APPS[key];
-      if (!window.confirm('Disconnect ' + app.name + '? ' + app.stops)) return;
-      btn.disabled = true;
-      btn.textContent = 'Disconnecting…';
       if (saved){ saved.textContent = ''; saved.classList.remove('settings-saved--error'); }
-      postDisconnect(key).then(function(removed){
-        if (removed){
-          applyDisconnected(key);
-          if (saved) saved.textContent = app.name + ' is disconnected. ' + app.stops;
-          render();
-          if (saved) saved.focus();
-        } else {
-          btn.disabled = false;
-          btn.textContent = 'Disconnect ' + app.name;
-          if (saved){
-            saved.classList.add('settings-saved--error');
-            saved.textContent = app.name + ' couldn’t be disconnected just now. Nothing changed. Try again, or email support@jobos.us.';
-          }
-        }
+      // WP79g-3c: confirmed inline under the row, not by the browser.
+      window.mwpDisconnectConfirm({
+        id: 'capp-disconnect-' + key,
+        after: btn.closest('.settings-row') || btn,
+        question: 'Disconnect ' + app.name + '?',
+        stops: app.stops,
+        google: false,
+        back: btn,
+        run: function(){ btn.disabled = true; return postDisconnect(key); },
+        done: function(removed){ disconnected(key, btn, removed); }
       });
+    }
+    function disconnected(key, btn, removed){
+      var app = APPS[key];
+      if (removed){
+        applyDisconnected(key);
+        if (saved) saved.textContent = app.name + ' is disconnected. ' + app.stops;
+        render();
+        if (saved) saved.focus();
+        return;
+      }
+      btn.disabled = false;
+      btn.focus();
+      if (saved){
+        saved.classList.add('settings-saved--error');
+        saved.textContent = app.name + ' couldn’t be disconnected just now. Nothing changed. Try again, or email support@jobos.us.';
+      }
     }
 
     fetch('/api/me', { credentials: 'same-origin' }).then(function(r){
