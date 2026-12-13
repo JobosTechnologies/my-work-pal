@@ -198,9 +198,11 @@ def due_period(routine: Mapping[str, Any], now: datetime, tz: Any) -> str | None
     period = today.isoformat()
     if routine.get("last_period") == period:
         return None
-    created = _parse(routine.get("created_at"))
-    if created is not None:
-        made = created.astimezone(tz)
+    for stamp in ("created_at", "moved_at"):      # made or moved after today's slot: next day
+        made = _parse(routine.get(stamp))
+        if made is None:
+            continue
+        made = made.astimezone(tz)
         if made.date() > today or (made.date() == today and made.time().replace(tzinfo=None) >= slot):
             return None
     return period
@@ -465,6 +467,29 @@ class RoutinesStore:
                     self._save(data)
                     return out
         raise RoutineError("not_found", "That routine isn't there any more.")
+
+    def reschedule(self, routine_id: str, schedule: Mapping[str, Any], *,
+                   now: datetime) -> dict[str, Any]:
+        """WP79e-1b-1: a new schedule for one routine, in place: same id, same
+        pause state and last run. The period already run stays run, so a
+        move to later the same day never runs twice, and a move to a slot
+        already past today waits for its next day, like a new routine."""
+        try:
+            schedule = clean_schedule(schedule)
+        except ScheduleError as exc:
+            raise RoutineError("bad_schedule", str(exc)) from None
+
+        def apply(r: dict[str, Any], data: dict[str, Any]) -> dict[str, Any]:
+            shape = _shape(str(r.get("kind")), schedule)
+            if any(o is not r and _shape(str(o.get("kind")), o) == shape
+                   for o in data["routines"]):
+                raise RoutineError("same_schedule", "You already have this routine at that time.")
+            for key in ("cadence", "time", "days", "day_of_month"):
+                r.pop(key, None)
+            r.update(schedule)
+            r["moved_at"] = _iso(now)
+            return dict(r)
+        return self._change(routine_id, apply)
 
     def set_paused(self, routine_id: str, paused: bool) -> dict[str, Any]:
         def apply(r: dict[str, Any], _data: dict[str, Any]) -> dict[str, Any]:

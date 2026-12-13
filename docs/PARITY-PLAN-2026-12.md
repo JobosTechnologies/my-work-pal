@@ -2010,7 +2010,7 @@ Until the proof runs, report WP79g-1 as built, not proven.
 | The Settings card: "What WorkPal can change", one switch per kind, "2 of 4 on" per app, "Not ready yet. Coming the week of …", "Paused by WorkPal…", and a confirm before turning off when something is waiting | WP79g-2 (built) | the week of 2026-12-21 |
 | Turning a kind on or off on a call or in Slack ("turn off QuickBooks messages"); until then the call says where in Settings | WP79g-3a | the week of 2026-12-28 |
 | A lock that also covers a second process | WP79g-2 (built) | the week of 2026-12-21 |
-| A standing yes for recurring work: one yes per run, covering only the drafts read back by name and amount; never a yes for a future run | WP79e-1 (built: the batch yes in the app); on a call WP79e-1b | the week of 2026-12-28 |
+| A standing yes for recurring work: one yes per run, covering only the drafts read back by name and amount; never a yes for a future run | WP79e-1 (built: the batch yes in the app); on a call WP79e-1b-2 | the week of 2026-12-28 |
 
 ### WP79g-2: the owner's switch card in Settings (the week of 2026-12-21)
 
@@ -2354,16 +2354,99 @@ Until the proof runs, report WP79e-1 as built, not proven.
 
 | Gap | WP | Date |
 |---|---|---|
-| Setting up, pausing and removing a routine on a call (the voice read-back) | WP79e-1b | built the week of 2026-12-28, after PR #50 merges |
-| The batch yes on a call: each reminder read by name and amount, then "Say your PIN to send all three." (today: one by one on a call) | WP79e-1b | built the week of 2026-12-28, after PR #50 merges |
-| Setting up a routine in Slack with a typed yes (needs the typed-yes hold from WP79g-3a, PR #50) | WP79e-1b | built the week of 2026-12-28, after PR #50 merges |
-| A Slack notice for a business other than the one this worker serves, in registry mode (the Slack token is the worker's own; today: the card and the next call carry it) | WP79e-1b | the week of 2026-12-28 |
-| Changing a routine's schedule in place (today: remove it and set up a new one) | WP79e-1b | the week of 2026-12-28 |
-| Drafts waiting from a run shown on Home (today: they are in Approvals with every other item, on the Everyday jobs card, and on the next call) | WP79e-1b | the week of 2026-12-28 |
+| Setting up, pausing and removing a routine on a call (the voice read-back) | WP79e-1b-1 | built, not proven; see below. Live after PRs #50 and #53 merge |
+| The batch yes on a call: each reminder read by name, amount and the recipient's first name, then "Type your PIN on your keypad, then press # to send all three." (today: one by one on a call) | WP79e-1b-2, with its own security review and its own flag | the week of 2026-12-28 |
+| Setting up a routine in Slack with a typed yes (needs the typed-yes hold from WP79g-3a, PR #50) | WP79e-1b-1 | built, not proven; see below. Live after PRs #50 and #53 merge |
+| A Slack notice for a business other than the one this worker serves, in registry mode (the Slack token is the worker's own; today: the card and the next call carry it) | WP79e-1b-3 | the week of 2026-12-28 |
+| Changing a routine's schedule in place (today: remove it and set up a new one) | WP79e-1b-1 | built on a call and in Slack; see below. The app card's own edit stays remove-and-add until WP79e-1b-3, the week of 2026-12-28 |
+| Drafts waiting from a run shown on Home (today: they are in Approvals with every other item, on the Everyday jobs card, and on the next call) | WP79e-1b-3 | the week of 2026-12-28 |
 | Question routines on the same engine | WP79e-2 | the week of 2027-01-04 |
 | Routines that start on an event ("when an invoice goes overdue"). Lindy has these; we are behind until then | WP79e-3 | the week of 2027-01-11 |
-| After the owner turns down the same invoice's reminder twice, stop drafting it and say "You've turned down Bloom's reminder twice, so I'll leave it unless you ask." (today: redrafted a week later) | WP79e-1b | the week of 2026-12-28 |
-| A Slack DM for a run when Slack is connected but the DM fails (today: logged; the card and the next call still carry it) | WP79e-1b | the week of 2026-12-28 |
+| After the owner turns down the same invoice's reminder twice, stop drafting it and say "You've turned down Bloom's reminder twice, so I'll leave it unless you ask." (today: redrafted a week later) | WP79e-1b-3 | the week of 2026-12-28 |
+| A Slack DM for a run when Slack is connected but the DM fails (today: logged; the card and the next call still carry it) | WP79e-1b-3 | the week of 2026-12-28 |
+
+### WP79e-1b-1: set up, change, pause and remove a routine on a call and in Slack (built 2026-12-12)
+
+The owner can say "chase my invoices every Monday at 9" on a call, or type
+it to WorkPal in Slack. WorkPal reads it back in the app's own words and
+asks first:
+
+> Every Monday at 9 in the morning, I'll find unpaid invoices and draft a
+> reminder for each. Nothing goes out until you say yes. Set that up?
+
+In Slack the question ends with "Reply yes to confirm."
+
+- **Set up, change and remove ask first.** Each is done only on the owner's
+  own clear yes, heard after the question. On a call, the question must have
+  played to the end without being cut off; a yes said over it does nothing.
+  In Slack, the yes must come in a later message; a question and its yes in
+  the same message are refused. The question lapses after 10 minutes. A no
+  drops it. The call and Slack each keep their own question, in their own
+  file, apart from switch questions (WP79g-3a).
+- **Pause and resume happen at once**, like the card's switch. Pausing says
+  how many reminders from that routine are still waiting.
+- **Change keeps the same routine**: same id, same paused state, same last
+  run. "Move your invoice chase from Mondays at 9 to Tuesdays at 10 in the
+  morning?" A paused routine stays paused.
+- **Remove asks first** and keeps the drafts: "Remove your Monday 9 AM
+  invoice chase? Reminders it already drafted stay in your approvals."
+- **Nothing is guessed.** No day, no time, a time off the quarter hour, the
+  31st, or "every other week" each gets one short question back, and
+  nothing is held until the answer is clear. For hours 1 to 6 WorkPal is told
+  to ask "Morning or evening?". That is an instruction, not a code check; the
+  read-back always says "in the morning" or "in the evening", so the owner's
+  yes covers it.
+- **A typed yes in Slack confirms a routine, never a send.** A routine only
+  drafts. Asked to send from Slack, WorkPal says: "I can't send from Slack.
+  Open Approvals in the WorkPal app, or say yes on your next call."
+- Every change goes through the same store and the same limits as the app
+  (10 routines, no two on the same schedule).
+- An unverified caller can change nothing.
+
+**Flag:** `MWP_ROUTINES_VOICE=1`, which needs `MWP_ROUTINES=1`. Without it
+the call and Slack say "I can't set up routines here yet. You can do it in
+the WorkPal app, on Everyday jobs."
+
+**Deploy order:** PR #50, then PR #53. `MWP_ROUTINES=1` must already be on
+and proven (WP79e-1's own proof) on the web and worker services. Then this
+PR. Then set `MWP_ROUTINES_VOICE=1` on the web and worker services. With the
+flag off nothing changes for the pilot: the prompt has no routine line and
+the tools give the off line.
+
+**Proof** (MetaMuse, on Railway, after the deploy above). Until it runs,
+report WP79e-1b-1 as built, not proven.
+1. On a call, say "chase my invoices every Monday at 9". Hear the read-back.
+   Say yes over it before it ends: nothing is set up. Let it finish, say yes:
+   the card shows "Mondays, 9:00 AM".
+2. Say "pause it": the card shows paused at once. Say "move it to Tuesdays
+   at 10", then yes: the card shows Tuesdays, still paused, same row.
+3. Say "remove it", then yes: the card is empty, and any drafts it made are
+   still in Approvals. This needs a routine that has already drafted
+   something; if none has, report the drafts part not proven.
+4. In Slack, type "chase my invoices every day at 8". Type yes in the next
+   message: the card shows it. Repeat, and type yes after 10 minutes: nothing
+   happens. Ask on a call and type yes in Slack: nothing happens. With a
+   reminder waiting in Approvals, set up a routine in Slack and type yes:
+   Sent mail is unchanged and the reminder still waits. Type "send all":
+   the reply is "I can't send from Slack. Open Approvals in the WorkPal app,
+   or say yes on your next call."
+5. Unset `MWP_ROUTINES_VOICE`: the call and Slack both say "I can't change
+   routines here yet. In the WorkPal app, go to Everyday jobs." The card
+   still works.
+
+**Rollback:** unset `MWP_ROUTINES_VOICE`. Routines already made stay, and the
+app keeps working. A question left waiting can't act: `apply_routine` checks
+the flag first, and the question lapses after 10 minutes.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| The batch yes on a call, PIN typed on the keypad (never spoken; refused on an in-app call) | WP79e-1b-2 | the week of 2026-12-28 |
+| A Slack notice for another business in registry mode, Home waiting drafts, stop after two turn-downs, Slack DM retry | WP79e-1b-3 | the week of 2026-12-28 |
+| Every other week ("I can't do every other week yet. Every Monday at 9 instead?") | WP79e-1c | the week of 2027-01-04 |
+| Days 29 to 31 of the month (today: "The 28th instead?") | WP79e-1c | the week of 2027-01-04 |
+| More than 10 routines per business (today: "You have ten routines, the most I can keep. Remove one first, then ask me again.") | WP79e-2 | the week of 2027-01-04 |
 
 ## Deliberately later
 

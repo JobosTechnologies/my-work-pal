@@ -266,7 +266,7 @@ says the action is not approved, do not argue and do not retry: tell the \
 caller it has not gone out, and ask again.
 - If the caller asks why something happened, check the audit trail and \
 answer from it, not from memory.
-{_hub_line()}{_writes_line(root)}{_switches_line()}{_brief_line()}- Past meetings: to answer what was said or decided in a meeting (for example "what did Dana say about pricing?"), use search_meetings. Answer only from what it returns, name the meeting and the date, and if it finds nothing, say so; never guess.
+{_hub_line()}{_writes_line(root)}{_switches_line()}{_routines_line()}{_brief_line()}- Past meetings: to answer what was said or decided in a meeting (for example "what did Dana say about pricing?"), use search_meetings. Answer only from what it returns, name the meeting and the date, and if it finds nothing, say so; never guess.
 - Meeting notes: WorkPal can join an online meeting as a notes bot. To see which meetings are coming up and whether notes are on, use upcoming_meetings. When the owner says to take notes in a meeting (or not), use take_meeting_notes or skip_meeting_notes with that meeting's id, then say what the tool says.
 - WorkPal works with the owner's Google mail and calendar today. If the \
 owner asks for something that needs another tool you cannot already \
@@ -394,9 +394,19 @@ class FreeCallState:
         "Are you still there?" or "About a minute left" is a question of
         its own: a yes after it answers that question, not the read-back.
         So the read-back counts as unheard again, and the owner must hear
-        it again before a yes can approve anything.
+        it again before a yes can approve anything. The same holds for a
+        routine question (WP79e-1b-1).
         """
         self._readback_delivered = False
+        if self.brief_via == "call":
+            try:
+                import time
+
+                from . import routine_voice as rv
+
+                rv.unhear(self._switch_root(), "call", time.time())
+            except Exception:  # noqa: BLE001 - a missing store just has nothing to reset
+                pass
 
     def note_spoken(self, text: str, *, interrupted: bool = False) -> bool:
         """Report one assistant turn as the session actually spoke it.
@@ -408,6 +418,7 @@ class FreeCallState:
         marked and approvals simply cannot complete — the safe side.
         """
         self._switch_heard(text, interrupted)  # WP79g-3a: the switch question
+        self._routine_heard(text, interrupted)  # WP79e-1b-1: a routine question
         if interrupted or self._readback_delivered:
             return False
         if self.pending_readback_id is None:
@@ -857,6 +868,10 @@ class FreeCallState:
             self._switch_no(str(text or ""))
         except Exception:  # noqa: BLE001 - never in the way of the approval hook
             pass
+        try:
+            self._routine_no(str(text or ""))
+        except Exception:  # noqa: BLE001 - never in the way of the approval hook
+            pass
 
     def _brief_off(self) -> str | None:
         from . import brief_questions as bq
@@ -1003,6 +1018,186 @@ class FreeCallState:
             return
         if classify_decision(text) == "clear_no":
             app_switches.drop_hold(root, self.brief_via)
+
+    # -- WP79e-1b-1: routines on a call and in Slack ------------------------
+
+    def _routine_ctx(self) -> Any:
+        """(store, now, tz) for this business, or None."""
+        from datetime import datetime, timezone
+
+        from . import routines as rt
+
+        root = self._switch_root()
+        if root is None:
+            return None
+        try:
+            tz = rt.business_tz(getattr(self._bridge, "config", None))
+        except Exception:  # noqa: BLE001 - the house default zone, as the app does
+            tz = rt.business_tz({})
+        return rt.RoutinesStore(root), datetime.now(timezone.utc), tz
+
+    def _routine_gate(self) -> str | None:
+        from . import routine_voice as rv
+
+        if (refusal := self._refused()) is not None:
+            return refusal
+        return None if rv.on() else rv.OFF
+
+    def _routine_heard(self, text: str, interrupted: bool) -> None:
+        """A call: the routine question finished playing. Never from the owner."""
+        import time
+
+        from . import routine_voice as rv
+
+        if interrupted or self.brief_via != "call" or not rv.on():
+            return
+        root = self._switch_root()
+        if root is None:
+            return
+        try:
+            rv.mark_heard(root, self.brief_via, time.time(), text)
+        except Exception:  # noqa: BLE001 - unheard stays unheard: the safe side
+            import logging
+
+            logging.getLogger(__name__).warning("routine: question not marked heard")
+
+    def _routine_no(self, text: str) -> None:
+        """A clear no drops the routine question."""
+        from . import routine_voice as rv
+
+        if not rv.on() or classify_decision(text) != "clear_no":
+            return
+        root = self._switch_root()
+        if root is not None and self.brief_via in rv.HOLD_VIAS:
+            rv.drop(root, self.brief_via)
+
+    def _routine_ask(self, question: dict[str, Any]) -> str:
+        import time
+
+        from . import routine_voice as rv
+
+        store_root = self._switch_root()
+        rv.hold(store_root, self.brief_via, question, time.time(),
+                heard=self.brief_via != "call")
+        said = rv.readback(question, slack=self.brief_via == "slack")
+        return (f"Ask exactly: \"{said}\" Only after the owner's clear yes, call "
+                "apply_routine. If they say no, call nothing.")
+
+    def _routine_question(self, make: Any) -> str:
+        from . import routine_voice as rv
+
+        if (refusal := self._routine_gate()) is not None:
+            return refusal
+        ctx = self._routine_ctx()
+        if ctx is None or self.brief_via not in rv.HOLD_VIAS:
+            return "Say: \"I couldn't reach your routines just now. Nothing changed.\""
+        rv.drop(self._switch_root(), self.brief_via)   # a new question replaces the old
+        try:
+            question = make(*ctx)
+        except rv.Ask as exc:
+            return f"Nothing changed. Ask or say: \"{exc}\""
+        return self._routine_ask(question)
+
+    def set_up_routine(self, cadence: str = "", time: str = "", days: Any = None,
+                       day_of_month: Any = None) -> str:
+        """Set up a standing invoice chase: read back, then a yes."""
+        from . import routine_voice as rv
+
+        def make(store: Any, now: Any, tz: Any) -> dict[str, Any]:
+            return rv.create_question(store, rv.schedule_from(cadence, time, days, day_of_month))
+        return self._routine_question(make)
+
+    def change_routine(self, which: str = "", cadence: str = "", time: str = "",
+                       days: Any = None, day_of_month: Any = None) -> str:
+        """Move one routine to a new schedule, in place: read back, then a yes."""
+        from . import routine_voice as rv
+
+        def make(store: Any, now: Any, tz: Any) -> dict[str, Any]:
+            routine = rv.pick(store.all(), which)
+            return rv.change_question(store, routine,
+                                      rv.schedule_from(cadence, time, days, day_of_month))
+        return self._routine_question(make)
+
+    def remove_routine(self, which: str = "") -> str:
+        """Remove one routine: asked first, then a yes."""
+        from . import routine_voice as rv
+
+        def make(store: Any, now: Any, tz: Any) -> dict[str, Any]:
+            return rv.remove_question(rv.pick(store.all(), which))
+        return self._routine_question(make)
+
+    def _routine_pause(self, which: str, paused: bool) -> str:
+        from . import routine_voice as rv
+        from . import routines as rt
+
+        if (refusal := self._routine_gate()) is not None:
+            return refusal
+        ctx = self._routine_ctx()
+        if ctx is None:
+            return "Say: \"I couldn't reach your routines just now. Nothing changed.\""
+        store, now, tz = ctx
+        try:
+            routine = rv.pick(store.all(), which)
+        except rv.Ask as exc:
+            return f"Nothing changed. Ask or say: \"{exc}\""
+        if bool(routine.get("paused")) == paused:
+            return f"Say: \"It's already {'paused' if paused else 'running'}.\""
+        try:
+            changed = store.set_paused(str(routine["id"]), paused)
+        except rt.RoutineError as exc:
+            return f"Nothing changed. Say: \"{exc.message}\""
+        if not paused:
+            return f"Say: \"{rt.resumed_line(changed, now, tz)}\""
+        state_of = getattr(self._bridge, "action_state", None)
+        try:
+            n = len(rt.waiting_items(store.root, None, changed, state_of=state_of)) \
+                if state_of is not None else 0
+        except Exception:  # noqa: BLE001 - the pause stands; the count is extra
+            n = 0
+        return f"Say: \"{rt.paused_line(changed)}{rv.waiting_line(n, changed, tz)}\""
+
+    def pause_routine(self, which: str = "") -> str:
+        """Pause one routine at once (resume undoes it)."""
+        return self._routine_pause(which, True)
+
+    def resume_routine(self, which: str = "") -> str:
+        """Resume one paused routine at once."""
+        return self._routine_pause(which, False)
+
+    def apply_routine(self) -> str:
+        """Do the routine question just asked, after the owner's clear yes.
+        Sets up, moves or removes a routine; never approves or sends."""
+        import time
+
+        from . import routine_voice as rv
+        from . import routines as rt
+
+        if (refusal := self._routine_gate()) is not None:
+            return refusal
+        ctx = self._routine_ctx()
+        if ctx is None or self.brief_via not in rv.HOLD_VIAS:
+            return "Say: \"I couldn't reach your routines just now. Nothing changed.\""
+        store, now, tz = ctx
+        root, clock = self._switch_root(), time.time()
+        question = rv.held(root, self.brief_via, clock)
+        if question is None:
+            return ("Nothing changed: there is no routine question from the last ten minutes. "
+                    "Ask again.")
+        if not question["heard"]:
+            return ("Nothing changed yet: the question hadn't finished playing. Ask it again "
+                    "and wait for their yes.")
+        heard = self._owner_heard
+        if heard is None or heard[0] <= question["at"] or classify_decision(heard[1]) != "clear_yes":
+            return ("Nothing changed yet: it needs the owner's own clear yes after the "
+                    "question. Ask them again.")
+        taken = rv.take(root, self.brief_via, clock, question["at"])
+        if taken is None:
+            return "Nothing changed: that question was already answered or replaced. Ask again."
+        try:
+            line = rv.apply(store, taken, now, tz)
+        except rt.RoutineError as exc:
+            return f"Nothing changed. Say: \"{exc.message}\""
+        return f"Say: \"{line}\""
 
     def switch_app_change(self, app: str = "", change: str = "", on: Any = None) -> str:
         """Turn one kind of change on or off for this business."""
@@ -1458,6 +1653,12 @@ class FreeCallState:
 
 def _hub_line() -> str:
     from .hub_reads import prompt_line
+
+    return prompt_line()
+
+
+def _routines_line() -> str:
+    from .routine_voice import prompt_line
 
     return prompt_line()
 

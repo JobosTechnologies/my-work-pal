@@ -796,6 +796,36 @@ class _FreeAgent:
                 return await asyncio.to_thread(self._mwp_state.apply_app_switch)
 
             @function_tool()
+            async def set_up_routine(self, cadence: str = "", time: str = "", days: str = "", day_of_month: str = "") -> str:
+                """Set up a standing invoice chase that only drafts reminders: cadence (daily, weekdays, weekly or monthly), time (24-hour HH:MM), days (weekday names, for weekly), day_of_month (1 to 28, for monthly). Returns a question to ask exactly; nothing changes until apply_routine after the owner's clear yes."""
+                return await asyncio.to_thread(self._mwp_state.set_up_routine, cadence, time, days, day_of_month)
+
+            @function_tool()
+            async def change_routine(self, which: str = "", cadence: str = "", time: str = "", days: str = "", day_of_month: str = "") -> str:
+                """Move one routine to a new schedule: which (the owner's words for it, like "Mondays at 9"), then the new cadence, time (HH:MM), days or day_of_month. Returns a question to ask exactly."""
+                return await asyncio.to_thread(self._mwp_state.change_routine, which, cadence, time, days, day_of_month)
+
+            @function_tool()
+            async def remove_routine(self, which: str = "") -> str:
+                """Remove one routine: which (the owner's words for it). Returns a question to ask exactly."""
+                return await asyncio.to_thread(self._mwp_state.remove_routine, which)
+
+            @function_tool()
+            async def pause_routine(self, which: str = "") -> str:
+                """Pause one routine now: which (the owner's words for it)."""
+                return await asyncio.to_thread(self._mwp_state.pause_routine, which)
+
+            @function_tool()
+            async def resume_routine(self, which: str = "") -> str:
+                """Resume one paused routine now: which (the owner's words for it)."""
+                return await asyncio.to_thread(self._mwp_state.resume_routine, which)
+
+            @function_tool()
+            async def apply_routine(self) -> str:
+                """Do the routine question just asked, only after the owner's clear yes to it. Sets up, moves or removes a routine; never approves or sends anything. If they say no, call nothing."""
+                return await asyncio.to_thread(self._mwp_state.apply_routine)
+
+            @function_tool()
             async def remove_brief_question(self, question: str) -> str:
                 """Remove one of the owner's brief questions, by their words."""
                 return await asyncio.to_thread(self._mwp_state.remove_brief_question, question)
