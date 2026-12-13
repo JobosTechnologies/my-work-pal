@@ -252,6 +252,79 @@ def switches(root: Path, env: Mapping[str, str] | None = None) -> dict[str, list
     return out
 
 
+class SwitchBlocked(ValueError):
+    """The owner's choice was not saved. ``code`` is one of unknown_kind,
+    on_must_be_true_or_false, not_ready, paused or refused."""
+
+    def __init__(self, code: str, detail: str = "") -> None:
+        super().__init__(detail or code)
+        self.code = code
+
+
+def waiting_of(config: Any, kind: str) -> list[dict[str, Any]] | None:
+    """This business's items of one kind still waiting for a decision, or
+    None when they can't be listed."""
+    import state_db
+
+    types = types_of(kind)
+    try:
+        waiting = state_db.list_pending_actions(config, state="requested")
+    except Exception:  # noqa: BLE001
+        logger.exception("app switches: waiting items not listed")
+        return None
+    return [a for a in waiting if a.get("type") in types]
+
+
+# What a cancelled item says, by where the owner switched its kind off.
+CANCEL_REASONS: dict[str, str] = {
+    "app": "Cancelled: you switched this kind of change off.",
+    "call": "Cancelled: you switched this kind of change off on a call.",
+    "slack": "Cancelled: you switched this kind of change off in Slack.",
+}
+
+
+def switch_kind(root: Path, config: Any, kind: Any, on: Any, actor: str,
+                env: Mapping[str, str] | None = None, via: str = "app") -> dict[str, Any]:
+    """WP79g: save the owner's on/off for one kind, from the app, a call or
+    Slack. "On" only means WorkPal may propose it; every change still waits
+    for the owner's yes. Turning on a kind WorkPal hasn't checked here is
+    refused (a stored "on" would switch it on later without the owner
+    choosing again). Turning off always saves, then cancels this business's
+    waiting items of that kind; anything already approved is refused by the
+    check before the claim. Raises SwitchBlocked."""
+    import state_db
+
+    if kind not in app_switches.KINDS:
+        raise SwitchBlocked("unknown_kind")
+    if not isinstance(on, bool):
+        raise SwitchBlocked("on_must_be_true_or_false")
+    if on and kind not in allowed_kinds(env):
+        raise SwitchBlocked(blocked(kind))
+    try:
+        app_switches.set_choice(Path(root), kind, on, actor, via=via)
+    except app_switches.SwitchRefused as exc:
+        raise SwitchBlocked("refused", str(exc)) from exc
+    out: dict[str, Any] = {"kind": kind, "on": on}
+    if on:
+        return out
+    waiting = waiting_of(config, kind) if config is not None else None
+    if waiting is None:
+        out.update(cancelled=0, cancel_failed=True, list_failed=True)
+        return out
+    reason = CANCEL_REASONS.get(via, CANCEL_REASONS["app"])
+    cancelled, failed = 0, False
+    for action in waiting:
+        try:
+            if state_db.cancel_waiting_action(config, str(action["id"]), reason=reason) is not None:
+                cancelled += 1
+        except Exception:  # noqa: BLE001 - the choice is saved; the check is the backstop
+            failed = True
+    out["cancelled"] = cancelled
+    if failed:
+        out["cancel_failed"] = True
+    return out
+
+
 def records_on(app_key: str, env: Mapping[str, str] | None = None,
                root: Path | None = None) -> bool:
     """Are this app's new records switched on (for the app's status card)?"""

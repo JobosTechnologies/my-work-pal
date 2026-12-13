@@ -2008,7 +2008,7 @@ Until the proof runs, report WP79g-1 as built, not proven.
 |---|---|---|
 | The owner's own on/off in use (today: built, dark; the flag is set with the card) | WP79g-2 | the week of 2026-12-21 |
 | The Settings card: "What WorkPal can change", one switch per kind, "2 of 4 on" per app, "Not ready yet. Coming the week of …", "Paused by WorkPal…", and a confirm before turning off when something is waiting | WP79g-2 (built) | the week of 2026-12-21 |
-| Turning a kind on or off on a call or in Slack ("turn off QuickBooks messages"); until then the call says where in Settings | WP79g-3 | the week of 2026-12-28 |
+| Turning a kind on or off on a call or in Slack ("turn off QuickBooks messages"); until then the call says where in Settings | WP79g-3a | the week of 2026-12-28 |
 | A lock that also covers a second process | WP79g-2 (built) | the week of 2026-12-21 |
 | A standing yes for recurring work: one yes per run, covering only the drafts read back by name and amount; never a yes for a future run | WP79e-1 (built: the batch yes in the app); on a call WP79e-1b | the week of 2026-12-28 |
 
@@ -2048,8 +2048,10 @@ WP79g-3, so the card and the flag don't wait on it.
     cancelled.'
   - After: "Turned off: {label}." or "Turned off: {label}. 2 waiting changes
     cancelled." The count is what the worker actually cancelled. If a cancel
-    failed: "A few still show as waiting. They won't run while this is
-    off." (The check before the claim refuses them.)
+    failed: "Some still show as waiting. None of them will run while this
+    is off." If the list couldn't be read: "If anything of that kind is
+    still waiting, it won't run while this is off." (WP79g-3a wording; the
+    check before the claim refuses them.)
 - **Turning on:** "Turned on: {label}. Each change still waits for your
   yes." No confirm and no PIN: turning on changes nothing outside WorkPal.
 - **Saving:** the knob moves at once and the switch is busy until the
@@ -2117,10 +2119,125 @@ Until the proof runs, report WP79g-2 as built, not proven.
 
 | Gap | WP | Date |
 |---|---|---|
-| Turning a kind on or off on a call or in Slack (on: just done; off with something waiting: one yes first) | WP79g-3 | the week of 2026-12-28 |
-| A "New" tag for 7 days on a kind that just became available, from a stamp the worker records when it first offers it (today: no tag, never a guess) | WP79g-3 | the week of 2026-12-28 |
-| Listing the waiting items in the confirm, not only their number | WP79g-3 | the week of 2026-12-28 |
-| The Settings Disconnect confirm inline, like the switch's (today: the browser's confirm box) | WP79g-3 | the week of 2026-12-28 |
+| Turning a kind on or off on a call or in Slack (on: just done; off with something waiting: one yes first) | WP79g-3a (built, dark) | the week of 2026-12-28 |
+| A "New" tag for 7 days on a kind that just became available, from a stamp the worker records at startup (today: no tag, never a guess) | WP79g-3b | the week of 2026-12-28 |
+| Listing the waiting items in the confirm, not only their number | WP79g-3b | the week of 2026-12-28 |
+| The Settings Disconnect confirm inline, like the switch's (today: the browser's confirm box) | WP79g-3c (from `unified-main`, not stacked) | the week of 2026-12-28 |
+
+### WP79g-3a: switching a kind on or off on a call or in Slack (the week of 2026-12-28)
+
+Stacked on PR #49 (WP79g-2), then #48 and #47. Split by the program manager
+into three: **3a** (this: calls and Slack), **3b** (the "New" tag and the
+list of waiting items, both in status and the card), **3c** (the inline
+Disconnect confirm, web only, from `unified-main`).
+
+**Do (built):**
+
+- **The tools.** `switch_app_change(app, change, on)` and
+  `apply_app_switch()`, on calls and in Slack. The owner says "turn off
+  QuickBooks messages" or types it. `on` must be a real true or false (or
+  the text "true"/"false"); anything else asks "Do you want it on or off?"
+  and switches nothing.
+- **Spoken names** (product manager): each kind has a name that works
+  mid-sentence and names the app, for example "your note on QuickBooks
+  invoices" or "HubSpot deal changes" (`app_switches.SPOKEN`). The app
+  keeps its card labels.
+- **Replies (product manager):**
+  - **On:** done at once: "Done. I've turned on {spoken}. I'll still ask
+    before each one." It only widens what WorkPal may suggest.
+  - **Off, nothing waiting:** done at once: "Done. I've turned off
+    {spoken}. Nothing was waiting."
+  - **Off, something waiting:** the cancellations can't be undone, so it
+    asks once: "Turning off {spoken} cancels {n} waiting changes. Turn it
+    off?" ("1 waiting change" for one; "anything of that kind that's
+    waiting" when the count can't be read). After the yes: "I cancelled the
+    one waiting change." / "I cancelled {n} waiting changes."
+  - "That's already on." / "That's already off."; "I can't turn on {spoken}
+    yet. It's due the week of January 4."; "WorkPal has paused {spoken} for
+    now. I've kept your setting for when it's back."; "Which one? I can
+    switch {listed}." (kinds not ready are left out).
+  - If the waiting list can't be read: "If anything of that kind is still
+    waiting, it won't run while this is off." If some cancels fail: "Some
+    still show as waiting. None of them will run while this is off." The
+    Settings card uses the same two lines.
+  - An unverified caller can switch nothing.
+- **The yes (code review and program manager).** `apply_app_switch` acts
+  only on the owner's own clear yes heard after the question, within ten
+  minutes (the brief-question rule).
+  - On a call, the question counts as asked only once it has finished
+    playing: the session's own record of the turn, uninterrupted, with
+    "Turn it off?" in it. A yes said over the question doesn't count (the
+    WP22 read-back rule).
+  - A yes heard before the question, or on the other channel, doesn't
+    count. In Slack, a switch and an apply in the same message are
+    refused; a test drives the real Slack message path.
+  - A clear no drops the question, and so does a new switch question, so
+    a later yes to something else never turns it off.
+  - The yes acts only on the very question it was checked against: the
+    claim renames the file first, then checks it is that question.
+- **The question is kept on disk**, one file per channel
+  (`connected-apps/switch-hold.call.json` and `switch-hold.slack.json`),
+  because Slack builds fresh state for every message. A Slack question
+  never replaces a call's.
+- **One path.** The app, calls and Slack all save through
+  `composio_writes.switch_kind`: the ceiling check, the owner's choice,
+  then cancelling waiting items of that kind. A cancelled item now says
+  "Cancelled: you switched this kind of change off." ("… on a call." / "…
+  in Slack."), not "in Settings".
+- **Slack rule (product manager, signed off).** Slack never approves or
+  sends. It may cancel waiting items only by switching a kind off, after
+  the owner's typed yes to that question. The Slack allowlist comment and
+  the WP70a test say so.
+- **Audit.** A call or Slack switch is recorded with `actor` and `via` set
+  to "call" or "slack". It never records a phone number or Slack user id,
+  and never an owner id copied from the web. The log already lives under
+  each business's root, so it carries no business id.
+- **Prompt.** One line on calls and in Slack, only while the flag is on. In
+  Slack, the owner's typed yes to that question is enough: switching is
+  not an approval.
+
+**Flag:** `MWP_SWITCH_BY_VOICE=1` on the LiveKit agent and Slack chat (with
+`MWP_COMPOSIO_OWNER_SWITCHES=1`). Unset, the tools answer "I can't switch
+that here yet. You can do it in the WorkPal app: Settings, then Connected
+apps."
+and the prompt doesn't mention them.
+
+**Deploy (RoseDen):**
+1. #47, #48 and #49 are merged, and WP79g-2's step 3 is done (the owner
+   layer is on).
+2. Merge this with `MWP_SWITCH_BY_VOICE` unset. Deploy the worker. The
+   web switch route now saves through the shared path (behind WP79g-2's
+   flag): MetaMuse switches one kind off and on in the web once.
+3. RoseDen confirms that the LiveKit agent and Slack chat share the
+   worker's volume (the switches file and `state.db`), and that their
+   `MWP_COMPOSIO_WRITES` is the same as the worker's.
+4. Set `MWP_SWITCH_BY_VOICE=1` on them and restart.
+
+**Rollback:** unset `MWP_SWITCH_BY_VOICE` and restart. To remove the code,
+revert the merge and redeploy.
+
+**Proof** (MetaMuse, on the pilot, with a kind `MWP_COMPOSIO_WRITES` names
+today and one item waiting):
+1. On a call, asking to turn off that kind gets the cancel question.
+   After the owner's yes, the card shows Off, the item shows cancelled in
+   the web and phone queues with "… on a call.", and the audit line has
+   `via: call`.
+2. In Slack, "turn it back on" turns it on, and the card shows On. Then
+   "turn it off" and "yes" as two messages: the question survives between
+   them. After the Slack switch, the web card shows the change without a
+   restart (this proves the shared volume), and the audit line has
+   `via: slack` with no Slack user id.
+3. A yes from before the question is refused, and an unverified number is
+   refused.
+
+Until then, report WP79g-3a as built, not proven.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| The "New" tag and the list of waiting items in the card's confirm | WP79g-3b | the week of 2026-12-28 |
+| The Settings Disconnect confirm inline | WP79g-3c | the week of 2026-12-28 |
 
 ### WP79e-1: routines, starting with a standing invoice chase (the week of 2026-12-21)
 
