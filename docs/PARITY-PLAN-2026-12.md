@@ -1867,6 +1867,8 @@ Until the proof runs, report WP79d-1c-3a as built, not proven.
 | Removing a message by asking (empty message), once the sandbox proves it | WP79d-1c-4 | the week of 2027-01-11 |
 | A message on a paid invoice, such as a thank-you (today: refused) | WP79d-1c-4 | the week of 2027-01-11 |
 | Editing the message on the waiting card in the app (today: reject and ask again) | WP79d-1c-4 | the week of 2027-01-11 |
+| The owner's own on/off for each kind of change, in Settings → Connected apps (today: an operator switch, `MWP_COMPOSIO_WRITES`; it stays only as a ceiling) | WP79g | the week of 2026-12-14 |
+| Turning a kind of change on or off on a call or in Slack ("turn off QuickBooks messages") | WP79g-2 | the week of 2026-12-21 |
 
 ### WP79e: owner-set routines (week of 2026-12-21)
 
