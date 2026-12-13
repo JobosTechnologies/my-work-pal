@@ -240,7 +240,7 @@ _MAX_BODY_BYTES = 64 * 1024
 _APPROVER = "owner via app"
 _REJECT_REASON = "rejected by owner in the app"
 _ACTION_ROUTE = re.compile(
-    r"^/internal/queue/([^/]+)/(approve|reject|revise|options|save_email)$")
+    r"^/internal/queue/([^/]+)/(approve|reject|revise|options|save_email|new_link)$")
 
 # The stored-PIN shape (WP45): the only value POST /internal/pin
 # accepts. pin_gate.hash_pin produces it and pin_gate.verify_pin_hash
@@ -1350,10 +1350,14 @@ class WorkspaceApiService:
             },
         }
         offer = getattr(self._bridge, "billing_offer", None)
+        relink = getattr(self._bridge, "relink_offer", None)
         try:
             if outcome.ok and offer is not None and offer(action_id):
                 # WP79d-1d: the app shows a "Save as billing email" button.
                 out["offer"] = "billing_email"
+            elif outcome.ok and relink is not None and relink(action_id):
+                # WP79d-2b-2: after a cancel, a "Send a new link" button.
+                out["offer"] = "booking_link"
         except Exception:   # noqa: BLE001 - the approved item already ran; no offer then
             pass
         return 200, out
@@ -1460,6 +1464,20 @@ class WorkspaceApiService:
         with self._mutation_lock:
             try:
                 action = self._bridge.propose_billing_email(action_id)
+            except app_writes.WriteRefused as exc:
+                return 409, {"error": "not_queued", "id": action_id,
+                             "message": f"Nothing was queued: {str(exc).strip().rstrip('.')}."}
+        return 200, {"id": action_id, "new_id": action["id"]}
+
+    def new_link(self, action_id: str) -> tuple[int, dict[str, Any]]:
+        """WP79d-2b-2: after a cancel, queue emailing that guest a new
+        one-time booking link. Queues only; the new item needs its own
+        approval with the PIN."""
+        from . import app_writes
+
+        with self._mutation_lock:
+            try:
+                action = self._bridge.propose_new_booking_link(action_id)
             except app_writes.WriteRefused as exc:
                 return 409, {"error": "not_queued", "id": action_id,
                              "message": f"Nothing was queued: {str(exc).strip().rstrip('.')}."}
@@ -1775,6 +1793,8 @@ def make_handler(service: WorkspaceApiService, token: str) -> type[BaseHTTPReque
                         status, payload = service.edit_options(unquote(match.group(1)))
                     elif match.group(2) == "save_email":
                         status, payload = service.save_email(unquote(match.group(1)))
+                    elif match.group(2) == "new_link":
+                        status, payload = service.new_link(unquote(match.group(1)))
                     else:
                         status, payload = service.reject(
                             unquote(match.group(1))

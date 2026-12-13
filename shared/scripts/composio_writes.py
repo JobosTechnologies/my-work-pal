@@ -89,16 +89,25 @@ MESSAGES_SWITCH = "quickbooks_messages"
 # and it can't be undone, so the PIN. The app's own switch name
 # (``MWP_COMPOSIO_WRITES=calendly``) is this kind; links get their own.
 CANCEL = "calendly.cancel"
+# WP79d-2b-2: email someone a one-time Calendly booking link from the
+# owner's Gmail. ONE approval, two writes in a fixed order (the link, then
+# the email to the approved address), each once: workspace_guardrails'
+# _GRANT_STEPS. Its own switch name, off until the proof
+# (``MWP_COMPOSIO_WRITES=calendly,calendly_links``).
+LINK_EMAIL = "calendly.link_email"
+LINKS_SWITCH = "calendly_links"
 # Each record type's own switch name, on top of its app's.
 OWN_SWITCH = {**{t: RECORDS_SWITCH for t in RECORD_TYPES},
               **{t: QB_RECORDS_SWITCH for t in QB_RECORD_TYPES},
-              BILLING_EMAIL: CUSTOMERS_SWITCH, INVOICE_MESSAGE: MESSAGES_SWITCH}
+              BILLING_EMAIL: CUSTOMERS_SWITCH, INVOICE_MESSAGE: MESSAGES_SWITCH,
+              LINK_EMAIL: LINKS_SWITCH}
 WRITE_TYPES = ((OUTLOOK_DRAFT, DEAL_UPDATE, SEND_INVOICE) + RECORD_TYPES + QB_RECORD_TYPES
-               + (BILLING_EMAIL, INVOICE_MESSAGE, CANCEL))
+               + (BILLING_EMAIL, INVOICE_MESSAGE, CANCEL, LINK_EMAIL))
 APP_OF = {OUTLOOK_DRAFT: "outlook", DEAL_UPDATE: "hubspot", SEND_INVOICE: "quickbooks",
           **{t: "hubspot" for t in RECORD_TYPES},
           **{t: "quickbooks" for t in QB_RECORD_TYPES},
-          BILLING_EMAIL: "quickbooks", INVOICE_MESSAGE: "quickbooks", CANCEL: "calendly"}
+          BILLING_EMAIL: "quickbooks", INVOICE_MESSAGE: "quickbooks", CANCEL: "calendly",
+          LINK_EMAIL: "calendly"}
 # The QuickBooks toolkit version the WP79d-1a tools were checked against.
 QB_RECORDS_VERSION = "20261207_00"
 
@@ -119,6 +128,11 @@ TOOLS = {
     # Arguments from Composio's published toolkit (event_uuid, reason); the
     # reply's shape is checked by the probe before the switch is set.
     CANCEL: ("CALENDLY_CANCEL_SCHEDULED_EVENT", reads.CALENDLY_VERSION),
+    # Arguments from Composio's published toolkit (owner, owner_type,
+    # max_event_count); its reply is not documented, so the booking address
+    # is taken only from ``booking_url`` (Calendly's own name for it) and
+    # only as an https calendly.com address. The probe checks it first.
+    LINK_EMAIL: ("CALENDLY_CREATE_SINGLE_USE_SCHEDULING_LINK", reads.CALENDLY_VERSION),
 }
 # A note or task is linked to its deal by a second call, under the same
 # approval: Composio documents this tool's arguments, not the create
@@ -147,6 +161,8 @@ _KEYS = {
     INVOICE_MESSAGE: {"account", "invoice_id", "number", "customer", "balance", "currency",
                       "sync_token", "current_message", "message", "emailed"},
     CANCEL: {"account", "uuid", "kind", "start", "guest", "guest_email", "reason"},
+    LINK_EMAIL: {"account", "event_type", "kind", "minutes", "to", "guest", "sender", "note",
+                 "subject", "body", "source_action_id"},
 }
 
 MAX_SUBJECT = 150
@@ -1083,6 +1099,205 @@ def _start_of(payload: Mapping[str, Any]) -> Any:
 
 def _guest_of(payload: Mapping[str, Any]) -> str:
     return payload["guest"] or payload["guest_email"]
+
+
+# -- WP79d-2b-2: Calendly, emailing a one-time booking link ----------------------------------
+
+CALENDLY_TYPES_TOOL = "CALENDLY_LIST_EVENT_TYPES"
+LINK_SUBJECT = "A link to book a time"
+LINK_SLOT = "[one-time booking link]"   # replaced, exactly once, by the link Calendly makes
+MAX_NOTE = 300            # said back in full on a call
+MAX_TYPES = 100           # event types read in one go
+_EVENT_TYPE = re.compile(r"^https://api\.calendly\.com/event_types/[A-Za-z0-9-]{6,64}$")
+# The only address a link may have: Calendly's own site, a plain path.
+_BOOKING_URL = re.compile(r"^https://calendly\.com/[A-Za-z0-9._~/-]{1,300}$")
+
+
+@dataclass(frozen=True)
+class EventType:
+    uri: str
+    name: str
+    minutes: int
+    active: bool
+    solo: bool
+
+
+def calendly_event_types(data: Any) -> list[EventType]:
+    """The owner's event types from a CALENDLY_LIST_EVENT_TYPES reply."""
+    rows = reads._find_rows(data, ("uri", "name"))
+    if rows is None:
+        if reads._empty_collection(data):
+            return []
+        reads._log_shape("calendly", data)
+        raise WriteRefused("Calendly answered in a way I can't read.")
+    out = []
+    for r in rows:
+        uri = str(r.get("uri") or "")
+        if not _EVENT_TYPE.fullmatch(uri):
+            raise WriteRefused("Calendly answered in a way I can't read.")
+        try:
+            minutes = int(r.get("duration") or 0)
+        except (TypeError, ValueError):
+            minutes = 0
+        out.append(EventType(uri, reads._plain(r.get("name"))[:60], minutes,
+                             r.get("active") is True,
+                             # One host, one guest a time. Group, round-robin
+                             # and collective types are refused for now.
+                             str(r.get("kind") or "solo") == "solo"
+                             and not r.get("pooling_type")))
+    return out
+
+
+def _event_types(root: Path, env: Mapping[str, str] | None, http: Any,
+                 account: str) -> tuple[list[EventType], bool]:
+    client, record = _calendly(root, env, http, account)
+    try:
+        user = reads._calendly_user(root, record, client)
+        data = client.execute_tool(CALENDLY_TYPES_TOOL, str(record["connected_account_id"]),
+                                   str(record.get("user_id") or ""),
+                                   {"user": user, "count": MAX_TYPES}, reads.CALENDLY_VERSION)
+    except ComposioError as exc:
+        logger.warning("app writes: calendly read failed (%s)", str(exc).split(":", 1)[0][:30])
+        raise WriteRefused("I couldn't reach Calendly just now.") from None
+    except reads.ReadFailed:
+        raise WriteRefused("Calendly answered in a way I can't read.") from None
+    return calendly_event_types(data), reads._has_next(data)
+
+
+def _kind_words(t: EventType | Mapping[str, Any]) -> str:
+    name, minutes = ((t.name, t.minutes) if isinstance(t, EventType)
+                     else (t["kind"], t["minutes"]))
+    return f"{name} ({minutes} min)" if minutes else name
+
+
+def _a(word: str) -> str:
+    return ("an " if word[:1].lower() in "aeiou" else "a ") + word
+
+
+def _first(name: str) -> str:
+    return name.split()[0] if name.strip() else ""
+
+
+def link_body(guest: str, note: str, kind: str, owner: str) -> str:
+    """The email, with the link's place held by LINK_SLOT (filled after the yes)."""
+    parts = [f"Hi {_first(guest) or 'there'},"]
+    if note:
+        parts.append(note)
+    parts.append(f"Here's a link to book {_a(kind)} with me. It works for one booking:\n"
+                 f"{LINK_SLOT}")
+    if owner:
+        parts.append(owner)
+    return "\n\n".join(parts)
+
+
+def plan_booking_link(root: Path, event_type: Any = "", to: Any = "", note: Any = "",
+                      guest: Any = "", *, sender: str = "", owner: str = "",
+                      source_action_id: str = "",
+                      env: Mapping[str, str] | None = None, http: Any = None
+                      ) -> dict[str, Any]:
+    """WP79d-2b-2: one active one-to-one event type, found in code, and one
+    exact address. Read fresh; no link is made and nothing is sent here."""
+    record = _record(root, "calendly")
+    account = str(record["connected_account_id"])
+    address = str(to or "").strip()
+    if not _EMAIL.match(address):
+        raise WriteRefused("I need the exact email address to send the link to. Do you have "
+                           "it, or shall I look them up?")
+    text = _lines_kept(note)
+    if len(text) > MAX_NOTE:
+        raise WriteRefused("that note is too long to send. Can you make it a sentence or two?")
+    if not _printable(text) or LINK_SLOT in text:
+        raise WriteRefused("that note has characters I can't send.")
+    words = reads.clean_name(str(event_type or ""))[:MAX_NAME]
+    wanted = _norm(words)
+    types, more = _event_types(root, env, http, account)
+    live = [t for t in types if t.active]
+    if wanted:
+        hit = [t for t in live if wanted in _norm(t.name)]
+        exact = [t for t in hit if _norm(t.name) == wanted]
+        hit = exact or hit
+        if not hit:
+            off = [t for t in types if not t.active and wanted in _norm(t.name)]
+            if off:
+                raise WriteRefused(f"your {off[0].name} is turned off in Calendly, so I can't "
+                                   "make a link for it.")
+            if more:
+                raise WriteRefused("you have more Calendly events than I can read at once. "
+                                   "Tell me the event's exact name.")
+            names = ", ".join(t.name for t in live[:5])
+            raise WriteRefused(f"I can't find a Calendly event called {words}."
+                               + (f" Yours are: {names}." if names else ""))
+    elif len(live) == 1 and not more:
+        hit = live
+    elif not live:
+        raise WriteRefused("you have no Calendly events turned on, so I can't make a link.")
+    else:
+        hit = live
+    if len(hit) > 1:
+        listed = " and ".join(_kind_words(t) for t in hit[:2]) if len(hit) == 2 else (
+            ", ".join(_kind_words(t) for t in hit[:4])
+            + (f", and {len(hit) - 4} more" if len(hit) > 4 else ""))
+        raise WriteRefused(f"you have {len(hit)} that match: {listed}. Which one?")
+    chosen = hit[0]
+    if not chosen.solo:
+        raise WriteRefused(f"your {chosen.name} is a group or shared event. I can only make "
+                           "links for one-to-one events for now.")
+    if not chosen.name.strip():
+        raise WriteRefused("Calendly answered in a way I can't read.")
+    name = reads.guest_name(guest)
+    return {"account": account, "event_type": chosen.uri, "kind": chosen.name,
+            "minutes": chosen.minutes, "to": address, "guest": name,
+            "sender": sender if _EMAIL.match(sender or "") else "",
+            "note": text, "subject": LINK_SUBJECT,
+            "body": link_body(name, text, chosen.name, _one_line(owner, 40)),
+            "source_action_id": str(source_action_id or "")}
+
+
+def relink_source_problem(source: Mapping[str, Any] | None) -> str | None:
+    """WP79d-2b-2: may this action be the reason for a new link? Only a
+    Calendly cancel that went through, to a guest with an email."""
+    if source is None:
+        return "I can't find that cancelled booking."
+    payload = source.get("payload") or {}
+    if (str(source.get("type") or "") != CANCEL
+            or payload_problem(CANCEL, payload) is not None):
+        return "I can only offer a new link after cancelling a Calendly booking."
+    if str(source.get("state") or "") != "executed":
+        return "that booking wasn't cancelled, so there's no new time to book."
+    return None
+
+
+def _link_who(payload: Mapping[str, Any]) -> str:
+    return _first(payload["guest"]) or payload["to"]
+
+
+def booking_url(data: Any) -> str:
+    """The new link from Calendly's reply: ``booking_url`` only, and only an
+    https calendly.com address. "" when there is none."""
+    for _ in range(4):
+        if not isinstance(data, Mapping):
+            return ""
+        value = data.get("booking_url")
+        if isinstance(value, str):
+            return value if _BOOKING_URL.fullmatch(value) else ""
+        inner = [v for k, v in data.items() if k in ("resource", "data", "response_data")]
+        if len(inner) != 1:
+            return ""
+        data = inner[0]
+    return ""
+
+
+def filled_body(payload: Mapping[str, Any], url: str) -> str:
+    """The approved email with the new link in its one place. Refuses
+    (ValueError) anything but one https calendly.com link in one slot."""
+    body = str(payload["body"])
+    if not _BOOKING_URL.fullmatch(url or "") or body.count(LINK_SLOT) != 1:
+        raise ValueError("no single place for one Calendly link")
+    return body.replace(LINK_SLOT, url)
+
+
+class LinkUnconfirmed(RuntimeError):
+    """Calendly was reached but no usable link came back: it may exist, unsent."""
 
 
 def _invoice_choice(f: Mapping[str, str]) -> str:
@@ -2026,6 +2241,9 @@ def _typed(payload: Mapping[str, Any]) -> bool:
 
 
 def summary(action_type: str, payload: Mapping[str, Any]) -> str:
+    if action_type == LINK_EMAIL:
+        return (f"Email {payload['to']} a one-time link to book your {payload['kind']} "
+                "(from your Gmail)")
     if action_type == CANCEL:
         return (f"Cancel {_guest_of(payload)}'s {payload['kind']} on "
                 f"{_when_words(_start_of(payload))} in Calendly")
@@ -2120,6 +2338,12 @@ def _paid_how(payload: Mapping[str, Any]) -> str:
 
 def readback(action_type: str, payload: Mapping[str, Any]) -> str:
     """The hard read-back, said before any yes."""
+    if action_type == LINK_EMAIL:
+        said = (f" Your note says: \"{_spoken(payload['note'])}\"." if payload["note"] else "")
+        first = _first(payload["guest"])
+        who = f"{first}, at {payload['to']}," if first else payload["to"]
+        return (f"Email {who} a one-time link to book your {payload['kind']}? It goes from your "
+                f"Gmail.{said} Send it?")
     if action_type == CANCEL:
         who = _guest_of(payload)
         why = (f", with your reason: \"{_spoken(payload['reason'])}\"" if payload["reason"]
@@ -2223,6 +2447,10 @@ def readback(action_type: str, payload: Mapping[str, Any]) -> str:
 
 def readback_marks(action_type: str, payload: Mapping[str, Any]) -> tuple[str, ...]:
     """What a spoken turn must carry for the read-back to count."""
+    if action_type == LINK_EMAIL:
+        said = _spoken(payload["note"])
+        return tuple(x for x in (payload["to"], payload["kind"], "Gmail",
+                                 said[:40].strip(), said[-40:].strip()) if x)
     if action_type == CANCEL:
         start, why = _start_of(payload), _spoken(payload["reason"])
         return tuple(x for x in (_guest_of(payload), payload["kind"], start.strftime("%A"),
@@ -2276,6 +2504,9 @@ def readback_marks(action_type: str, payload: Mapping[str, Any]) -> tuple[str, .
 
 
 def undo_line(action_type: str, payload: Mapping[str, Any]) -> str:
+    if action_type == LINK_EMAIL:
+        return ("can't be unsent. The link works for one booking; if one comes in you don't "
+                "want, cancel it in Calendly.")
     if action_type == CANCEL:
         return (f"can't be undone. {_guest_of(payload)} would have to book again from your "
                 "Calendly link.")
@@ -2315,6 +2546,15 @@ def card_fields(action_type: str, payload: Mapping[str, Any]) -> dict[str, Any]:
     """The fields the app's queue card shows (label, value) — never ids."""
     if action_type == OUTLOOK_DRAFT:
         rows = [["Outlook draft to", payload["to"]], ["Subject", payload["subject"]]]
+    elif action_type == LINK_EMAIL:
+        rows = [["From", f"Your Gmail ({payload['sender']})" if payload["sender"]
+                 else "Your Gmail"],
+                ["To", f"{payload['guest']} ({payload['to']})" if payload["guest"]
+                 else payload["to"]],
+                ["Calendly event", _kind_words(payload)],
+                ["Link", "Made after your yes; works for one booking"],
+                ["Subject", payload["subject"]],
+                ["Message", payload["body"]]]
     elif action_type == CANCEL:
         guest = (f"{payload['guest']} ({payload['guest_email']})" if payload["guest"]
                  else payload["guest_email"])
@@ -2626,6 +2866,9 @@ def done_line(action_type: str, payload: Mapping[str, Any],
               made: Mapping[str, Any] | None = None) -> str:
     """``made``: what the app gave back (a new invoice's number and total)."""
     made = made or {}
+    if action_type == LINK_EMAIL:
+        return (f"Sent from your Gmail. {_link_who(payload)} can book {_a(payload['kind'])} "
+                "with the link; it works once.")
     if action_type == CANCEL:
         return (f"Cancelled. Calendly is emailing {_guest_of(payload)} that the "
                 f"{payload['kind']} is off.")
@@ -2695,7 +2938,14 @@ def done_line(action_type: str, payload: Mapping[str, Any],
 
 def unconfirmed_line(action_type: str, payload: Mapping[str, Any], created: bool = False) -> str:
     """What the owner hears once the app may have been reached. ``created``:
-    the note or task was made, but its link to the deal is unconfirmed."""
+    the note or task was made, but its link to the deal is unconfirmed.
+    For a booking link, ``created`` is the link made; the email unconfirmed."""
+    if action_type == LINK_EMAIL:
+        if created:
+            return ("I made the link, but I couldn't confirm the email went. Please check Sent "
+                    "in your Gmail before asking again.")
+        return (f"I couldn't confirm Calendly made the link, so nothing was emailed to "
+                f"{_link_who(payload)}.")
     if action_type == CANCEL:
         return (f"I couldn't confirm {_guest_of(payload)}'s {payload['kind']} was cancelled. "
                 "Please check Calendly before asking again.")
@@ -2757,7 +3007,23 @@ def nothing_line(action_type: str) -> str:
             PAYMENT: "Nothing was recorded.",
             NEW_CUSTOMER: "Nothing was added.",
             INVOICE_MESSAGE: "Nothing was changed.",
-            CANCEL: "Nothing was cancelled."}.get(action_type, "Nothing was changed.")
+            CANCEL: "Nothing was cancelled.",
+            LINK_EMAIL: "Nothing was sent."}.get(action_type, "Nothing was changed.")
+
+
+def link_not_sent_line(payload: Mapping[str, Any]) -> str:
+    """WP79d-2b-2: the link exists, but the email was refused before it went."""
+    return f"I made the link, but the email didn't go. Nothing reached {_link_who(payload)}."
+
+
+def link_not_made_line(payload: Mapping[str, Any]) -> str:
+    return f"Calendly wouldn't make the link, so nothing was sent to {_link_who(payload)}."
+
+
+def relink_offer_line(payload: Mapping[str, Any]) -> str:
+    """Said once after a cancel went through; queues nothing."""
+    who = _guest_of(payload)
+    return f" Want me to email {who} a link to book a new time?"
 
 
 def payload_problem(action_type: str, payload: Any) -> str | None:
@@ -2766,6 +3032,29 @@ def payload_problem(action_type: str, payload: Any) -> str | None:
         return "it was not set up on a call, so it can't be read back here"
     if not _ACCOUNT_ID.match(str(payload.get("account") or "")):
         return "it names no connection"
+    if action_type == LINK_EMAIL:
+        if not _EVENT_TYPE.fullmatch(str(payload["event_type"])):
+            return "it names no Calendly event"
+        if not _EMAIL.match(str(payload["to"])):
+            return "it names no one to email"
+        if payload["sender"] and not _EMAIL.match(str(payload["sender"])):
+            return "it can't be read back"
+        if payload["subject"] != LINK_SUBJECT:
+            return "it can't be read back"
+        if not isinstance(payload["minutes"], int) or isinstance(payload["minutes"], bool):
+            return "it can't be read back"
+        for key, limit in (("kind", 60), ("guest", MAX_NAME), ("note", MAX_NOTE),
+                           ("body", MAX_BODY)):
+            value = payload[key]
+            if not isinstance(value, str) or len(value) > limit or not _printable(value):
+                return "it can't be read back"
+        if not payload["kind"].strip() or payload["body"].count(LINK_SLOT) != 1:
+            return "it can't be read back"
+        if payload["note"] and payload["note"] not in payload["body"]:
+            return "it can't be read back"
+        if not isinstance(payload["source_action_id"], str) or len(payload["source_action_id"]) > 80:
+            return "it can't be read back"
+        return None
     if action_type == CANCEL:
         if not _BOOKING.match(str(payload["uuid"])):
             return "it names no booking"
@@ -3043,6 +3332,8 @@ class AppWriter:
                 return self._message_moved(payload)
             if action_type == CANCEL:
                 return self._booking_moved(payload)
+            if action_type == LINK_EMAIL:
+                return self._event_type_moved(payload)
             if action_type == NEW_INVOICE:
                 return self._invoice_twice(payload)
             if action_type == PAYMENT:
@@ -3204,6 +3495,57 @@ class AppWriter:
             return f"{who} is paid, so cancel it in Calendly. Nothing was cancelled."
         return None
 
+    def _event_type_moved(self, payload: Mapping[str, Any]) -> str | None:
+        """WP79d-2b-2: the event type must still be there, on, one-to-one and
+        named as read back."""
+        types, _ = _event_types(self._root, self._env, self._http, str(payload["account"]))
+        now = [t for t in types if t.uri == payload["event_type"]]
+        if len(now) != 1:
+            return (f"I couldn't find your {payload['kind']} in Calendly any more. "
+                    "Nothing was sent.")
+        if not now[0].active:
+            return f"Your {payload['kind']} is turned off in Calendly now. Nothing was sent."
+        if not now[0].solo or now[0].name != payload["kind"]:
+            return f"Your {payload['kind']} changed in Calendly since I read this back. Ask me again."
+        return None
+
+    def make_link(self, action: Mapping[str, Any]) -> str:
+        """WP79d-2b-2, step one of two under one approval: the one-time link.
+
+        NotAttempted when nothing reached Calendly (the gate, the connection,
+        Composio refusing before the tool ran); LinkUnconfirmed when Calendly
+        was reached but no usable link came back. Other errors propagate."""
+        from action_execution import NotAttempted
+        from workspace_guardrails import confirm_action
+
+        payload = action["payload"]
+        if str(action.get("type") or "") != LINK_EMAIL:
+            raise NotAttempted("not a booking link")
+        if not confirm_action(LINK_EMAIL, config=self._config,
+                              target=str(payload["event_type"])):
+            raise NotAttempted("the approval gate did not allow it")
+        slug, version = TOOLS[LINK_EMAIL]
+        try:
+            client, record = _calendly(self._root, self._env, self._http, str(payload["account"]))
+        except WriteRefused as exc:
+            raise NotAttempted(str(exc)) from None
+        try:
+            data = client.execute_tool(slug, str(record["connected_account_id"]),
+                                       str(record.get("user_id") or ""),
+                                       {"owner": str(payload["event_type"]),
+                                        "owner_type": "EventType", "max_event_count": 1},
+                                       version)
+        except ComposioError as exc:
+            kind = str(exc).split(":", 1)[0]
+            if kind in ("key_refused", "usage_limit", "not_active"):
+                raise NotAttempted(kind) from None
+            raise LinkUnconfirmed(kind[:40]) from None
+        url = booking_url(data)
+        if not url:
+            reads._log_shape("calendly", data)
+            raise LinkUnconfirmed("no calendly.com booking address came back")
+        return url
+
     def _invoice_twice(self, payload: Mapping[str, Any]) -> str | None:
         """No double invoice: a new one for this customer and amount since the
         read-back means this one must not be made too."""
@@ -3250,8 +3592,9 @@ class AppWriter:
 
         action_type = str(action.get("type") or "")
         payload = action["payload"]
-        if action_type not in TOOLS or action_type == BILLING_EMAIL:
-            # WP79d-1d-1: the customer change itself is WP79d-1d-2's.
+        if action_type not in TOOLS or action_type in (BILLING_EMAIL, LINK_EMAIL):
+            # WP79d-1d-1: the customer change itself is WP79d-1d-2's. A
+            # booking link runs only as make_link + the Gmail send, in the bridge.
             raise NotAttempted("not an app write WorkPal runs")
         if not confirm_action(action_type, config=self._config,
                               target=str(action.get("target") or "")):
@@ -3407,7 +3750,7 @@ def planned(action_type: str, payload: dict[str, Any]) -> Planned:
               NEW_DEAL: "dealname", NEW_INVOICE: "customer_id",
               PAYMENT: "invoice_id", NEW_CUSTOMER: "display_name",
               BILLING_EMAIL: "customer_id",
-              INVOICE_MESSAGE: "invoice_id", CANCEL: "uuid"}[action_type]
+              INVOICE_MESSAGE: "invoice_id", CANCEL: "uuid", LINK_EMAIL: "to"}[action_type]
     if action_type == PAYMENT and _split_of(payload) is not None:
         target = "customer_id"
     return Planned(action_type, str(payload[target]), payload)

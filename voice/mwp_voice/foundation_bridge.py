@@ -300,6 +300,7 @@ class ApprovalGateway:
 
 
 _BILLING_LOCK = threading.Lock()   # WP79d-1d: one billing-email item per invoice email
+_RELINK_LOCK = threading.Lock()    # WP79d-2b-2: one new-link item per cancelled booking
 
 
 class VoiceBridge:
@@ -1437,6 +1438,104 @@ class VoiceBridge:
             tz=getattr(zone, "key", None) or str(zone))
         return self._queue_app_write(app_writes.CANCEL, payload)
 
+    def gmail_sender(self) -> str | None:
+        """WP79d-2b-2: the address a booking-link email goes from, "" when it
+        can't be known, or None when the owner's main mailbox isn't Gmail
+        (it is never sent from anywhere else)."""
+        if not (self._provider == "google_api" or (not self._real and self._provider == "demo")):
+            return None
+        identity = getattr(self._mailbox, "acting_identity", None)
+        try:
+            mine = identity("mail") if callable(identity) else None
+        except Exception:  # noqa: BLE001 - the config's address, and the claim checks it
+            logging.getLogger("mwp_voice.foundation_bridge").warning(
+                "gmail sender: acting identity unreadable")
+            mine = None
+        if not mine:
+            cfg = self._config if isinstance(self._config, Mapping) else {}
+            for section, key in (("accounts", "mail"), ("google", "delegate_email"),
+                                 ("user", "email")):
+                block = cfg.get(section)
+                if isinstance(block, Mapping) and block.get(key):
+                    mine = str(block[key])
+                    break
+        return str(mine or "").strip()
+
+    def propose_booking_link(self, event_type: str = "", to: str = "", note: str = "",
+                             name: str = "", *, source_action_id: str = "") -> dict[str, Any]:
+        """WP79d-2b-2: queue emailing one person a one-time link to book one
+        of the owner's Calendly events, from the owner's Gmail. Makes and
+        sends nothing until the owner's yes and PIN."""
+        from . import app_writes
+        from .owner_brief import owner_first_name
+
+        self._offer_or_refuse(app_writes.LINK_EMAIL, "I can't email Calendly links here yet.")
+        sender = self.gmail_sender()
+        if sender is None:
+            raise app_writes.WriteRefused("I can only send booking links from Gmail for now, "
+                                          "and your main email isn't Gmail.")
+        payload = app_writes.plan_booking_link(
+            self._root, event_type, to, note, name, sender=sender,
+            owner=owner_first_name(self._config), source_action_id=source_action_id)
+        return self._queue_app_write(app_writes.LINK_EMAIL, payload)
+
+    def _relinks(self, source_action_id: str) -> list[dict[str, Any]]:
+        """Every new-link item already made after this cancel."""
+        import state_db
+
+        from . import app_writes
+
+        return [a for a in state_db.list_pending_actions(self._config)
+                if str(a.get("type") or "") == app_writes.LINK_EMAIL
+                and str((a.get("payload") or {}).get("source_action_id") or "")
+                == source_action_id
+                and str(a.get("state") or "") not in ("rejected", "dismissed", "cancelled",
+                                                       "expired")]
+
+    def relink_offer(self, action_id: str) -> bool:
+        """WP79d-2b-2: should "email them a link to book a new time?" be
+        offered after this action? Only after a cancel that went through,
+        once, and only where a link can be sent. Read only."""
+        import state_db
+
+        from . import app_writes
+
+        try:
+            if (not app_writes.available(self._root, app_writes.LINK_EMAIL)
+                    or self.gmail_sender() is None):
+                return False
+            source = state_db.get_pending_action(self._config, action_id)
+            if app_writes.relink_source_problem(source) is not None:
+                return False
+            return not self._relinks(action_id)
+        except Exception:   # noqa: BLE001 - the cancel already went; never fail it here
+            logging.getLogger("mwp_voice.foundation_bridge").warning(
+                "relink offer check failed for %s", action_id)
+            return False
+
+    def propose_new_booking_link(self, action_id: str, note: str = "") -> dict[str, Any]:
+        """WP79d-2b-2: after a cancel, queue emailing that guest a link to book
+        the same kind of booking again. Its own read-back, yes and PIN."""
+        import state_db
+
+        from . import app_writes
+
+        self._offer_or_refuse(app_writes.LINK_EMAIL, "I can't email Calendly links here yet.")
+        source_id = str(action_id or "").strip()
+        source = state_db.get_pending_action(self._config, source_id)
+        problem = app_writes.relink_source_problem(source)
+        if problem is not None:
+            raise app_writes.WriteRefused(problem)
+        cancelled = source["payload"]
+        with _RELINK_LOCK:
+            if self._relinks(source_id):
+                # Any earlier one counts, failed included: it may have gone.
+                raise app_writes.WriteRefused(
+                    f"I already set up a new link for {cancelled['guest'] or cancelled['guest_email']} "
+                    "after that cancel. Check your queue and Sent in your Gmail.")
+            return self.propose_booking_link(cancelled["kind"], cancelled["guest_email"], note,
+                                             cancelled["guest"], source_action_id=source_id)
+
     def propose_payment(self, customer: str, amount: str, invoice_number: str = "",
                         paid_on: str = "", method: str = "") -> dict[str, Any]:
         """WP79d-1a: queue a payment on one unpaid QuickBooks invoice (no charge).
@@ -1561,6 +1660,8 @@ class VoiceBridge:
                     "Cancel it and ask me to set it up again.",
                 )
             call = google_files.provider_call
+        elif action_type == app_writes.LINK_EMAIL:
+            return self._run_link_email(action)
         elif action_type in app_writes.WRITE_TYPES:
             # WP79b: checked against the app again BEFORE anything is
             # claimed: same connection, same deal values, invoice still
@@ -1580,6 +1681,9 @@ class VoiceBridge:
                 if self.billing_offer(action_id):
                     # WP79d-1d: offered once, in words; nothing is queued unasked.
                     line += app_writes.billing_offer_line(payload)
+                elif action_type == app_writes.CANCEL and self.relink_offer(action_id):
+                    # WP79d-2b-2: the same, after a cancel: a new link, its own yes.
+                    line += app_writes.relink_offer_line(payload)
                 return ExecutionOutcome(
                     True, "executed", line, made.get("id") or None,
                 )
@@ -1700,6 +1804,93 @@ class VoiceBridge:
         return ExecutionOutcome(
             True, "executed", "Sent through the guarded path.", data.get("message_id")
         )
+
+    def _run_link_email(self, action: Mapping[str, Any]) -> ExecutionOutcome:
+        """WP79d-2b-2: one approval, two writes, in order: Calendly makes the
+        one-time link, then the owner's Gmail sends it to the approved address
+        only (workspace_guardrails' _GRANT_STEPS holds both to that). Run with
+        the mailbox as the client, so the claim checks the Gmail account."""
+        from action_execution import run_approved
+
+        from . import app_writes
+
+        payload = action.get("payload") or {}
+        writer = app_writes.AppWriter(self._root, self._config)
+        # Checked BEFORE anything is claimed: same connection, the event
+        # still on and one-to-one, and the mailbox still Gmail.
+        problem = writer.check(action)
+        if problem is None and self.gmail_sender() is None:
+            problem = "Your main email isn't Gmail any more."
+        if problem is None:
+            # The mailbox's own capability is for the send, not the Calendly
+            # type, so it is checked here, by name, instead of in run_approved.
+            from workspace_capabilities import require_capability
+
+            if require_capability(self._mailbox, "gmail.send", target=str(payload.get("to") or "")):
+                problem = "Your Gmail can't send this here."
+        if problem is not None:
+            return ExecutionOutcome(False, "invalid",
+                                    f"{problem} {app_writes.nothing_line(app_writes.LINK_EMAIL)}")
+        made: dict[str, bool] = {}
+
+        def call(client: Any, a: Mapping[str, Any]) -> dict[str, Any]:
+            from payload_policy import check_payload
+            from workspace_guardrails import grant_refused
+
+            p = a["payload"]
+            url = writer.make_link(a)   # NotAttempted: nothing anywhere
+            made["link"] = True
+            try:
+                body = app_writes.filled_body(p, url)
+            except ValueError:
+                return {"success": False, "error": "link made; no place for it in the email",
+                        "link_made": True, "sent": False}
+            refusal = check_payload(self._config, "gmail.send",
+                                    {"to": p["to"], "subject": p["subject"], "body": body})
+            if refusal:
+                return {"success": False, "error": f"link made; email refused ({refusal})",
+                        "link_made": True, "sent": False}
+            sent = client.mail_send(to=p["to"], subject=p["subject"], body=body)
+            if isinstance(sent, dict) and sent.get("success", True) and not sent.get("error"):
+                data = sent.get("data") if isinstance(sent.get("data"), dict) else sent
+                return {"success": True, "data": {"sent": True, "link_made": True,
+                                                  "message_id": data.get("message_id")
+                                                  or data.get("id")}}
+            error = str((sent or {}).get("error") if isinstance(sent, dict) else sent)[:200]
+            if grant_refused("gmail.send"):
+                return {"success": False, "error": "link made; the email was refused before sending",
+                        "link_made": True, "sent": False}
+            if _needs_reconnect(error):
+                return {"success": False, "error": f"link made; email not sent ({error})",
+                        "link_made": True, "sent": False, "reconnect": True}
+            return {"success": False, "error": f"link made; email unconfirmed ({error})",
+                    "link_made": True, "unconfirmed": True}
+
+        result = run_approved(self._config, action, self._mailbox, call, check_capability=False)
+        if result.ok:
+            data = (result.result or {}).get("data") or {}
+            return ExecutionOutcome(True, "executed",
+                                    app_writes.done_line(app_writes.LINK_EMAIL, payload),
+                                    data.get("message_id") or None)
+        out = result.result if isinstance(result.result, dict) else {}
+        if out.get("reconnect"):
+            self._note_connection_problem("email")
+            told = self.support_told("email")
+            return ExecutionOutcome(
+                False, "reconnect",
+                app_writes.link_not_sent_line(payload) + " Your Google connection needs "
+                "reconnecting. " + reconnect_help(told), support_told=told)
+        if out.get("link_made") and out.get("sent") is False:
+            return ExecutionOutcome(False, result.stage, app_writes.link_not_sent_line(payload))
+        if result.stage in ("call", "provider"):
+            # Calendly or Gmail may have been reached: never "nothing happened".
+            return ExecutionOutcome(False, result.stage, app_writes.unconfirmed_line(
+                app_writes.LINK_EMAIL, payload, created=bool(made.get("link"))))
+        if result.stage == "refused" and str(result.error or "") in (
+                "key_refused", "usage_limit", "not_active"):
+            return ExecutionOutcome(False, result.stage, app_writes.link_not_made_line(payload))
+        return ExecutionOutcome(False, result.stage,
+                                f"It didn't go through. {app_writes.nothing_line(app_writes.LINK_EMAIL)}")
 
     def cancel(self, action_id: str, reason: str = "cancelled by owner on voice call") -> bool:
         """Cancel a still-pending action. Cancelled work can never execute."""

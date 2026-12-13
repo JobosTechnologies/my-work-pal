@@ -6742,7 +6742,8 @@ Sample Co</div>
       hubspot: ['Deal changes', 'Changes a deal\u2019s stage, amount or close date.'],
       hubspot_records: ['New notes, tasks, contacts and deals', 'Adds them to HubSpot.'],
       outlook: ['Email drafts', 'Saves a draft in Outlook. Nothing is sent.'],
-      calendly: ['Booking cancellations', 'Cancels one booking at a time; Calendly emails your guest. Needs your PIN.']
+      calendly: ['Booking cancellations', 'Cancels one booking at a time; Calendly emails your guest. Needs your PIN.'],
+      calendly_links: ['Booking links', 'Emails one person a one-time link to book you, from your Gmail. Needs your PIN.']
     };
     var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     var focusKind = '';
@@ -8784,23 +8785,33 @@ Sample Co</div>
     // queues it: a new card waits for its own approval with the PIN.
     // UI review: o.pending and o.refused live on the kept outcome, so a
     // queue refresh mid-request redraws the same state, not a fresh button.
-    function billingOffer(o, card, msg, foot, dismiss){
+    // WP79d-2b-2: the same button after a cancel, "Send a new link".
+    var OFFERS = {
+      billing_email: { label: 'Save as billing email', busy: 'Checking QuickBooks\u2026', path: 'save_email',
+        meta: 'This only adds a card to your queue. Nothing changes in QuickBooks until you approve it with your PIN.',
+        nothing: 'Nothing was queued. Their record in QuickBooks is unchanged.' },
+      booking_link: { label: 'Send a new link', busy: 'Checking Calendly\u2026', path: 'new_link',
+        meta: 'This only adds a card to your queue. No link is made and nothing is sent until you approve it with your PIN.',
+        nothing: 'Nothing was queued, and nothing was sent.' }
+    };
+    function queueOffer(o, card, msg, foot, dismiss){
+      var O = OFFERS[o.offer];
       if (o.refused){
         msg.textContent = o.refused;
         return;
       }
       var metaId = 'offer-meta-' + o.item.id;
-      var meta = make('p', 'mwp-meta', 'This only adds a card to your queue. Nothing changes in QuickBooks until you approve it with your PIN.');
+      var meta = make('p', 'mwp-meta', O.meta);
       meta.id = metaId;
       card.insertBefore(meta, foot);
-      var save = make('button', 'mwp-btn mwp-btn--primary', 'Save as billing email');
+      var save = make('button', 'mwp-btn mwp-btn--primary', O.label);
       save.type = 'button';
       save.setAttribute('aria-describedby', metaId);
       function busy(on){
         save.disabled = on;
         dismiss.disabled = on;
-        if (on){ save.setAttribute('aria-busy', 'true'); save.textContent = 'Checking QuickBooks\u2026'; }
-        else { save.removeAttribute('aria-busy'); save.textContent = 'Save as billing email'; }
+        if (on){ save.setAttribute('aria-busy', 'true'); save.textContent = O.busy; }
+        else { save.removeAttribute('aria-busy'); save.textContent = O.label; }
       }
       function refused(text){
         o.pending = false;
@@ -8816,7 +8827,7 @@ Sample Co</div>
       save.addEventListener('click', function(){
         o.pending = true;
         busy(true);
-        fetch('/api/queue/' + encodeURIComponent(o.item.id) + '/save_email', {
+        fetch('/api/queue/' + encodeURIComponent(o.item.id) + '/' + O.path, {
           method: 'POST', credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' }, body: '{}'
         }).then(function(r){
@@ -8833,7 +8844,7 @@ Sample Co</div>
             refused('You\u2019ve been signed out. Sign in again, then check your queue. Nothing was queued.');
             return;
           }
-          refused(res.data.message || 'Nothing was queued. Their record in QuickBooks is unchanged.');
+          refused(res.data.message || O.nothing);
         }).catch(function(){
           refused('WorkPal couldn\u2019t confirm that just now. Check your queue before trying again.');
           refresh();
@@ -8933,7 +8944,7 @@ Sample Co</div>
         outcomeOrder = outcomeOrder.filter(function(id){ return id !== o.item.id; });
         refresh();
       });
-      if (o.offer === 'billing_email') billingOffer(o, card, msg, foot, dismiss);
+      if (Object.prototype.hasOwnProperty.call(OFFERS, o.offer || '')) queueOffer(o, card, msg, foot, dismiss);
       foot.appendChild(dismiss);
       if (o.focus){
         // UI review: after approving, focus lands on what happened.
@@ -9045,7 +9056,8 @@ Sample Co</div>
         'quickbooks.customer_create': { approve: 'Approve and add customer', yes: 'Yes, add them', done: 'Customer added', notYet: 'Not added.', where: 'QuickBooks customers', nothing: 'Nothing was added.', pending: 'Nothing is added' },
         'quickbooks.record_payment': { approve: 'Approve and record payment', yes: 'Yes, record it', done: 'Payment recorded', notYet: 'Not recorded.', where: 'the invoice in QuickBooks', nothing: 'Nothing was recorded.', pending: 'Nothing is recorded' },
         'quickbooks.customer_email': { approve: 'Approve and save email', yes: 'Yes, save it', done: 'Email saved', notYet: 'Not saved.', where: 'the customer in QuickBooks', nothing: 'Nothing was changed.', pending: 'Nothing is changed' },
-        'calendly.cancel': { approve: 'Approve and cancel booking', yes: 'Yes, cancel the booking', done: 'Booking cancelled', notYet: 'Not cancelled.', where: 'Calendly', nothing: 'Nothing was cancelled.', pending: 'Nothing is cancelled' }
+        'calendly.cancel': { approve: 'Approve and cancel booking', yes: 'Yes, cancel the booking', done: 'Booking cancelled', notYet: 'Not cancelled.', where: 'Calendly', nothing: 'Nothing was cancelled.', pending: 'Nothing is cancelled' },
+        'calendly.link_email': { approve: 'Approve and send link', yes: 'Yes, send the link', done: 'Link sent', notYet: 'Not sent.', where: 'Sent mail in your Gmail', gate: 'No link is made and nothing is sent', nothing: 'Nothing was sent.', pending: 'Nothing is sent' }
       };
       var isApp = item.kind === 'app' && Object.prototype.hasOwnProperty.call(APP_WORDS, item.app_action);
       if (isApp) kind = 'app';
@@ -9108,10 +9120,13 @@ Sample Co</div>
       }
       var appRows = isApp ? (item.rows || []).filter(function(r){ return r && r.length === 2; }) : [];
       // WP79b-2: a note is shown like an email body, line breaks kept.
+      // WP79d-2b-2: so is a booking link's email.
       var noteBody = '';
-      if (isApp && item.app_action === 'hubspot.note'){
+      var bodyRow = !isApp ? '' : item.app_action === 'hubspot.note' ? 'Note'
+        : item.app_action === 'calendly.link_email' ? 'Message' : '';
+      if (bodyRow){
         appRows = appRows.filter(function(r){
-          if (r[0] === 'Note'){ noteBody = String(r[1]); return false; }
+          if (r[0] === bodyRow){ noteBody = String(r[1]); return false; }
           return true;
         });
       }
@@ -9535,7 +9550,8 @@ Sample Co</div>
         : isFile
         ? 'Nothing is ' + (kind === 'sheet' ? 'added' : 'created') + ' until you approve. WorkPal reads it back and waits for your yes.'
         : isApp
-        ? (item.risk_level === 'high'
+        ? (W.gate ? W.gate + ' until you approve with your PIN.'
+          : item.risk_level === 'high'
           ? 'Nothing changes in ' + W.where.replace(/^your /, '') + ' until you approve with your PIN.'
           : 'Nothing changes in ' + W.where.replace(/^your /, '') + ' until you approve. WorkPal reads it back and waits for your yes.')
         : 'Nothing sends until you approve. WorkPal reads it back and waits for your yes.'));
@@ -9558,6 +9574,12 @@ Sample Co</div>
         }
         if (isApp){
           appRows.forEach(function(r){ lines.push(String(r[0]) + ': ' + String(r[1])); });
+          if (item.app_action === 'calendly.link_email' && noteBody){
+            noteBody.split('\n').forEach(function(line){
+              var t = line.replace(/^\s+|\s+$/g, '');
+              if (t) lines.push(t);
+            });
+          }
           if (item.app_action === 'outlook.draft' && item.body){
             item.body.split('\n').forEach(function(line){
               var t = line.replace(/^\s+|\s+$/g, '');
@@ -9656,9 +9678,9 @@ Sample Co</div>
             setNote((isFile || isApp) ? res.data.execution.message : isCal
               ? ((item.guests || []).length ? 'Done. It is on your calendar, and Google sent the invite.' : 'Done. It is on your calendar.')
               : 'Sent. It is on the record in your audit log.');
-            if (res.data.offer === 'billing_email'){
-              // WP79d-1d: kept on screen after the queue refreshes, with its button.
-              keepOutcome(item, chip.className, W.done, res.data.execution.message, null, 'billing_email');
+            if (res.data.offer === 'billing_email' || res.data.offer === 'booking_link'){
+              // WP79d-1d / 2b-2: kept on screen after the queue refreshes, with its button.
+              keepOutcome(item, chip.className, W.done, res.data.execution.message, null, res.data.offer);
             }
           } else if (isCal && res.data.execution && res.data.execution.message){
             var reached = ['call', 'provider'].indexOf(res.data.execution.stage) >= 0;

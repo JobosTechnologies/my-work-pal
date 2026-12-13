@@ -4,8 +4,9 @@
 For RoseDen to run once on the worker, against a TEST Calendly account
 connected through Composio. Read only unless asked: it cancels one test
 booking only with both ``--cancel-test-booking <uuid>`` and
-``--this-is-a-test-account`` (WP79d-2b-1), and never makes a link. It
-prints only shapes (field names, types, lengths,
+``--this-is-a-test-account`` (WP79d-2b-1), and makes one test booking link
+only with both ``--create-test-link <event type uuid>`` and that flag
+(WP79d-2b-2). It never sends an email. It prints only shapes (field names, types, lengths,
 and whether a string is a link and to which host). It never prints a
 value, a token, the API key, a name, an email or a booking's details.
 Paste the whole output back.
@@ -26,6 +27,14 @@ What it does, in order:
    with ``CALENDLY_CANCEL_SCHEDULED_EVENT`` and prints the reply's shape,
    then reads it again and says whether it now shows as cancelled.
    Calendly emails that booking's guest: use a guest address you control.
+7. (WP79d-2b-2) Lists the user's event types with
+   ``CALENDLY_LIST_EVENT_TYPES`` and says whether WorkPal's parser reads
+   them (how many, how many on). Read only.
+8. (WP79d-2b-2, only with both flags) Makes one single-use link for the
+   named TEST event type with ``CALENDLY_CREATE_SINGLE_USE_SCHEDULING_LINK``
+   and prints the reply's shape and whether WorkPal finds a calendly.com
+   ``booking_url`` in it. The link itself is never printed, and nothing is
+   emailed; an unused link expires on its own.
 
 Usage (on the worker, from the repo root, with COMPOSIO_API_KEY set):
 
@@ -103,6 +112,26 @@ def _get_event(client: Any, account: str, user: str, uuid: str, version: str) ->
     return step
 
 
+def _event_types(client: Any, account: str, user: str, user_uri: str,
+                 version: str) -> dict[str, Any]:
+    """The event types, read as a booking link reads them (counts only)."""
+    import composio_writes as cw
+
+    step, data = _run(client, cw.CALENDLY_TYPES_TOOL, account, user,
+                      {"user": user_uri, "count": cw.MAX_TYPES}, version)
+    if data is None:
+        return step
+    try:
+        types = cw.calendly_event_types(data)
+        step["workpal_reads_event_types"] = True
+        step["event_types_read"] = len(types)
+        step["turned_on"] = sum(1 for t in types if t.active)
+        step["one_to_one"] = sum(1 for t in types if t.solo)
+    except cw.WriteRefused:
+        step["workpal_reads_event_types"] = False
+    return step
+
+
 def main(argv: list[str] | None = None) -> int:
     import composio_apps
     import composio_reads as cr
@@ -113,6 +142,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--account")
     parser.add_argument("--user", default="")
     parser.add_argument("--cancel-test-booking", default="")
+    parser.add_argument("--create-test-link", default="")
     parser.add_argument("--this-is-a-test-account", action="store_true")
     args = parser.parse_args(argv)
     if args.root:
@@ -129,6 +159,10 @@ def main(argv: list[str] | None = None) -> int:
     cancel = str(args.cancel_test_booking or "")
     if cancel and (not args.this_is_a_test_account or not re.match(r"^[A-Za-z0-9-]{6,64}$", cancel)):
         print("A cancel needs a booking uuid and --this-is-a-test-account. Nothing was run.")
+        return 2
+    link = str(args.create_test_link or "")
+    if link and (not args.this_is_a_test_account or not re.match(r"^[A-Za-z0-9-]{6,64}$", link)):
+        print("A test link needs an event type uuid and --this-is-a-test-account. Nothing was run.")
         return 2
     try:
         client = ComposioClient.from_env()
@@ -165,11 +199,21 @@ def main(argv: list[str] | None = None) -> int:
             step["workpal_found_a_name"] = bool(cr.calendly_invitee_name(data)) if data else False
             report["list_invitees"] = step
             report["get_event"] = _get_event(client, account, user, events[0].uuid, version)
+        report["list_event_types"] = _event_types(client, account, user, found, version)
     if cancel:
         step, data = _run(client, "CALENDLY_CANCEL_SCHEDULED_EVENT", account, user,
                           {"event_uuid": cancel, "reason": "WorkPal probe test"}, version)
         report["cancel_test_booking"] = step
         report["after_cancel"] = _get_event(client, account, user, cancel, version)
+    if link:
+        import composio_writes as cw
+
+        step, data = _run(client, cw.TOOLS[cw.LINK_EMAIL][0], account, user,
+                          {"owner": f"https://api.calendly.com/event_types/{link}",
+                           "owner_type": "EventType", "max_event_count": 1}, version)
+        if data is not None:
+            step["workpal_found_booking_url"] = bool(cw.booking_url(data))
+        report["create_test_link"] = step
     print(json.dumps(report, indent=2, default=str))
     return 0
 

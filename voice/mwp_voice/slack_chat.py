@@ -144,6 +144,22 @@ SLACK_TOOLS: dict[str, dict[str, Any]] = {
         guest=dict(_STR, optional=True), day=dict(_STR, optional=True),
         time=dict(_STR, optional=True), reason=dict(_STR, optional=True),
     ),
+    "propose_booking_link": _spec(
+        "Queue emailing one person a one-time link to book one of the owner's Calendly "
+        "events, from the owner's Gmail, for the owner's approval and PIN: to (one exact email "
+        "address; look the person up first, never guess one), event_type (the event's name, "
+        "empty if they have only one), name (the person's name, if known), note (the owner's "
+        "own words, up to 300 characters, if given). Nothing is made or sent now.",
+        to=dict(_STR), event_type=dict(_STR, optional=True), name=dict(_STR, optional=True),
+        note=dict(_STR, optional=True),
+    ),
+    "propose_new_booking_link": _spec(
+        "Only after the owner says yes to emailing a new booking link (the result of a cancel "
+        "offered it): action_id is that cancelled booking's action id; note is the owner's own "
+        "words, if any. It goes to that guest only. Queued for its own approval; nothing is "
+        "made or sent. If the owner says no or moves on, don't call it or ask again.",
+        action_id=dict(_STR), note=dict(_STR, optional=True),
+    ),
     "propose_payment": _spec(
         "Queue recording a payment a customer already made on one or more of their unpaid "
         "QuickBooks invoices, for the owner's approval: amount, invoice_number (if more than "
@@ -215,7 +231,8 @@ _PROPOSALS = {"propose_email", "propose_calendar_invite", "propose_sheet_row", "
               "propose_outlook_draft", "propose_deal_update", "propose_invoice_send",
               "propose_deal_note", "propose_deal_task", "propose_new_contact", "propose_new_deal",
               "propose_invoice", "propose_payment", "propose_customer",
-              "propose_billing_email", "propose_invoice_message", "propose_booking_cancel"}
+              "propose_billing_email", "propose_invoice_message", "propose_booking_cancel",
+              "propose_booking_link", "propose_new_booking_link"}
 _ACTION_ID = re.compile(r"Action id (\S+) is waiting")
 
 

@@ -585,7 +585,7 @@ with QuickBooks first, and the changes are folded in below.
 | Outlook as the owner's main mailbox | WP73 on the Composio connection | the week of 2026-12-21 |
 | Calendly reads (new bookings, cancellations, the week's bookings) | WP79d-2a (built) | the week of 2026-12-21 |
 | Calendly cancel, behind the owner's yes and PIN | WP79d-2b-1 (built) | the week of 2026-12-28 |
-| Calendly one-time booking links, emailed from the owner's Gmail, behind the yes and PIN | WP79d-2b-2 | the week of 2027-01-04 |
+| Calendly one-time booking links, emailed from the owner's Gmail, behind the yes and PIN | WP79d-2b-2 (built) | the week of 2027-01-04 |
 | Calendly no-shows, two-time links, paid and group cancels | WP79d-2b-3 | the week of 2027-01-11 |
 | A per-app off for reads and writes (one app's auth config variable) | WP79a-3 | the week of 2026-12-28 |
 | Calendly bookings heard as they happen (webhooks), and Calendly names on Google calendar titles | WP79d-2c | the week of 2027-01-11 |
@@ -2304,7 +2304,7 @@ Until the proof runs, report WP79d-2a as built, not proven.
 | Gap | WP | Date |
 |---|---|---|
 | Cancelling a booking, after the owner's yes and PIN | WP79d-2b-1 (built) | the week of 2026-12-28 |
-| Emailing a one-time booking link, after the owner's yes and PIN | WP79d-2b-2 | the week of 2027-01-04 |
+| Emailing a one-time booking link, after the owner's yes and PIN | WP79d-2b-2 (built) | the week of 2027-01-04 |
 | Marking a no-show | WP79d-2b-3 | the week of 2027-01-11 |
 | A one-time link that offers two chosen times | WP79d-2b-3 | the week of 2027-01-11 |
 | Cancelling paid and group bookings | WP79d-2b-3 | the week of 2027-01-11 |
@@ -2433,10 +2433,201 @@ Until the proof runs, report WP79d-2b-1 as built, not proven.
 
 | Gap | WP | Date |
 |---|---|---|
-| Emailing a one-time booking link from the owner's Gmail, after the yes and PIN | WP79d-2b-2 | the week of 2027-01-04 |
-| "Send them a new link?" offered after a cancel | WP79d-2b-2 | the week of 2027-01-04 |
+| Emailing a one-time booking link from the owner's Gmail, after the yes and PIN | WP79d-2b-2 (built) | the week of 2027-01-04 |
+| "Send them a new link?" offered after a cancel | WP79d-2b-2 (built) | the week of 2027-01-04 |
 | Cancelling paid and group bookings | WP79d-2b-3 | the week of 2027-01-11 |
 | Marking a no-show | WP79d-2b-3 | the week of 2027-01-11 |
 | A one-time link that offers two chosen times | WP79d-2b-3 | the week of 2027-01-11 |
 | Rescheduling a booking for the guest (Calendly has no reschedule call; today: cancel, then a link) | WP79d-2b-3 | the week of 2027-01-11 |
 | A per-app off for reads and writes | WP79a-3 | the week of 2026-12-28 |
+
+### WP79d-2b-2: emailing a one-time booking link, after the owner's yes and PIN
+
+Someone asks for a time, or a booking was just cancelled: the owner says
+"send Dana a link to book a consultation" and WorkPal emails one
+single-use Calendly link from the owner's own Gmail. It is ONE item: one
+read-back, one yes, one PIN, one audit row. It runs two writes, in this
+order: Calendly makes the link, then Gmail sends it to the approved
+address.
+
+This branch is built on WP79d-2b-1's (PR #55). It is **not to be merged**
+until #55 and #50 to #52 are in. It is then rebased onto `unified-main`
+and the full suite rerun. At the rebase, add `calendly.link_email` to
+#50's voice list of kinds and #57's per-app off (`app_on` in `check`).
+That rebase diff is new code: it goes back for a short code review
+before the merge. The guardrail change (`_GRANT_STEPS`) is its own commit
+on this branch, with its own security review.
+
+**Do (built):**
+
+- **Proposing it.** `propose_booking_link(to, event_type, name, note)` on a
+  call, in Slack and in the app's queue. The event type is found in code
+  among the owner's Calendly event types (`CALENDLY_LIST_EVENT_TYPES`):
+  - with only one turned on, it needs no name;
+  - an exact name wins over a partial one;
+  - several matches are listed and nothing is queued ("you have 2 that
+    match: Site walk (60 min) and Site walk long (90 min). Which one?").
+- **The address** is one exact email address, looked up first (WP60) and
+  never guessed. The note is optional and up to 300 characters.
+- **Refused, nothing queued:**
+  - an event type that is turned off, unknown, or a group, round-robin or
+    collective type;
+  - a note that is too long or has characters that can't be sent;
+  - a main mailbox that isn't Gmail ("I can only send booking links from
+    Gmail for now, and your main email isn't Gmail.").
+- **The item** is `calendly.link_email`, high risk, so it needs the PIN:
+  the email can't be unsent. The read-back:
+
+  > Email Dana, at dana@example.com, a one-time link to book your
+  > Consultation? It goes from your Gmail. Your note says: "…". Send it?
+
+  The subject and "the link is made only after your yes" are on the card,
+  not said (product call: shorter on a call).
+
+  The card shows From (Your Gmail, with the address), To, Calendly event
+  ("Consultation (30 min)"), Link ("Made after your yes; works for one
+  booking"), Subject, and the Message, with the link's place shown as
+  `[one-time booking link]`, shown like an email body. Nothing on it is
+  editable. The button is "Approve and send link"; the card says "No link
+  is made and nothing is sent until you approve with your PIN."
+- **The email:** subject "A link to book a time"; "Hi {first name, or
+  there}", the note, "Here's a link to book a Consultation with me. It
+  works for one booking:", the link, then the owner's first name.
+- **Checked before the claim:**
+  - the same Calendly connection;
+  - the event type still there, turned on, one-to-one, and with the same
+    name;
+  - the main mailbox still Gmail, and able to send.
+- **The run** uses the mailbox as its client, so the claim checks the
+  approved Gmail account. `calendly.link_email` binds the mail account,
+  as a send does. Calendly cancels stay unbound.
+  1. `CALENDLY_CREATE_SINGLE_USE_SCHEDULING_LINK` with `owner` (the event
+     type), `owner_type: EventType` and `max_event_count: 1`.
+  2. The link is taken only from the reply's `booking_url`, and only as a
+     plain `https://calendly.com/…` address. It fills the email's one
+     placeholder, exactly once. Otherwise nothing is sent.
+  3. Gmail sends to the approved address.
+- **One approval, two writes (a guardrail change, reviewed on its own).**
+  On a signed store a grant allows one write. `_GRANT_STEPS` in
+  `workspace_guardrails.py` gives this one type two steps: the Calendly
+  link, then `gmail.send` to exactly the payload's `to`, each once, in
+  order. The grant refuses:
+  - a send before the link;
+  - a second link or a second send;
+  - a send to anyone else, or with no recipient;
+  - any other write.
+
+  Every other type keeps its one write.
+- **What the owner hears:**
+  - Done: "Sent from your Gmail. Dana can book a Consultation with the
+    link; it works once."
+  - Link made, email unconfirmed: "I made the link, but I couldn't confirm
+    the email went. Please check Sent in your Gmail before asking again."
+  - Link made, email refused before it went: "I made the link, but the
+    email didn't go. Nothing reached Dana."
+  - Composio refused before running: "Calendly wouldn't make the link, so
+    nothing was sent to Dana."
+  - No usable link came back: "I couldn't confirm Calendly made the link,
+    so nothing was emailed to Dana."
+
+  All of these are final, never retried. An unused link does no harm.
+- **After a cancel** that went through, WorkPal offers once: "Cancelled.
+  Calendly is emailing Dana that the Site walk is off. Want me to email
+  Dana a link to book a new time?"
+  - In the app, a "Send a new link" button. In Slack and on a call, the
+    model calls `propose_new_booking_link(action_id)`.
+  - Either way it only proposes. The new item goes to that guest, for the
+    same kind of booking, with its own read-back, yes and PIN. It is
+    offered once.
+  - It is not offered when links are switched off, the mailbox isn't
+    Gmail, or the cancel didn't run.
+- **Registered** as high risk, in the guardrail's write and destructive
+  lists, and final on failure.
+- **Its own switch:** `calendly_links` in `MWP_COMPOSIO_WRITES`, on top of
+  `calendly`. Settings shows it as "Booking links" (not ready until the
+  week of 2027-01-04, this package's proof). The owner's own switch
+  (WP79g) applies.
+- **The probe** gains two steps:
+  - it reads the event types (counts only);
+  - only with both `--create-test-link <event type uuid>` and
+    `--this-is-a-test-account`, it makes one test link and says whether
+    WorkPal finds a calendly.com `booking_url`. It never prints the link
+    and never sends an email.
+
+**Needed from the operator (names only):**
+
+1. WP79d-2b-1's items, done and its proof run.
+2. On the test Calendly account: one one-to-one event type, one turned
+   off, and one group type. MetaMuse needs a team test inbox to receive
+   the link. No real addresses go in the repo.
+3. The pilot's main mailbox is Gmail (`google_api`). No new variable.
+4. RoseDen confirms, before the probe, that the Calendly connection the
+   probe and the proof use on Railway is the **test** account
+   (`--this-is-a-test-account` is only the operator's own word), and whose
+   Gmail sends during the proof. If it is the pilot owner's real Gmail,
+   the owner agrees first and enters the PIN themselves, or the proof runs
+   on a test business. MetaMuse never approves on the owner's behalf.
+
+**Deploy (RoseDen):**
+
+1. After #55 and #50 to #52 merge, this branch is rebased on
+   `unified-main`, the two additions above are made, and the suite is
+   rerun. Then merge; deploy the worker, then the web.
+   `MWP_COMPOSIO_WRITES` has no `calendly_links`, so nothing is offered
+   and nothing changes.
+2. On the worker, run the probe with
+   `--create-test-link <uuid> --this-is-a-test-account` against the test
+   event type. It must show `create_test_link.ok: true`,
+   `workpal_found_booking_url: true` and
+   `list_event_types.workpal_reads_event_types: true`. If not, stop: the
+   reply has no `booking_url`, and the code needs a change before the
+   switch. The output goes to MetaMuse; the uuid is never committed.
+3. Add `calendly_links` to `MWP_COMPOSIO_WRITES` on the worker and the
+   web (after `calendly`), both in the same window, outside the owner's
+   call time.
+4. After the proof, a follow-up commit removes `calendly_links` from
+   `NOT_READY_UNTIL` in `app_switches.py`.
+
+**Rollback:** take `calendly_links` out of `MWP_COMPOSIO_WRITES`. No code
+change. The variable change restarts the service, so do it outside the
+owner's call time. Cancels stay as they are. Anything waiting is refused
+before the claim. An email already sent stays sent; an unused link can
+only make one booking. To remove the code, also reject any waiting
+`calendly.link_email` items, then revert and redeploy.
+
+**Proof** (on Railway, with the switch on, the test Calendly account and
+the team test inbox; MetaMuse records it):
+
+1. On a call, ask to send the test inbox a link to book the test event,
+   with a short note. Hear the full read-back, approve with the PIN. The
+   inbox gets one email from the owner's Gmail with the note and one
+   `calendly.com` link. Sent in the sending Gmail shows exactly one
+   message, to the test inbox. The test Calendly account has one new link
+   and no extras. Booking with the link works once; a second try with the
+   same link is refused by Calendly. The audit log has one row. Cancel the
+   test booking afterwards.
+2. Cancel a test booking, then say yes to the offered new link. A new
+   item waits for its own yes; approve it with the PIN in the web app. The
+   guest's inbox gets the link.
+3. Turn the test event type off in Calendly after queueing a link, then
+   approve. It is refused before the claim, and nothing is made or sent.
+4. Ask for a link to the group type and to the turned-off type: each is
+   refused with nothing queued.
+5. From Slack, queue a link and approve it in the web app: the shared
+   queue and its card work, and the audit row records the Gmail account
+   check.
+6. Rollback: queue a link, take `calendly_links` out (outside call time),
+   then approve. It is refused before the claim, with nothing made or
+   sent. Then put the switch back.
+
+Until the proof runs, report WP79d-2b-2 as built, not proven.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| Booking link from Outlook | WP79d-2b-3 | the week of 2027-01-11 |
+| Calendly card and connect copy updated to say cancels and links work (with the switch-on: "It can cancel a booking or email a one-time link from your Gmail, only after your yes and PIN.") | the WP79d-2b-1/2b-2 switch-on follow-up | the week of 2027-01-04 |
+| Links for group, round-robin and collective event types | WP79d-2b-3 | the week of 2027-01-11 |
+| Changing the link email's words before the yes (today: reject and ask again) | WP79d-2b-3 | the week of 2027-01-11 |
+| A one-time link that offers two chosen times | WP79d-2b-3 | the week of 2027-01-11 |
