@@ -2008,7 +2008,7 @@ Until the proof runs, report WP79g-1 as built, not proven.
 |---|---|---|
 | The owner's own on/off in use (today: built, dark; the flag is set with the card) | WP79g-2 | the week of 2026-12-21 |
 | The Settings card: "What WorkPal can change", one switch per kind, "2 of 4 on" per app, "Not ready yet. Coming the week of …", "Paused by WorkPal…", and a confirm before turning off when something is waiting | WP79g-2 (built) | the week of 2026-12-21 |
-| Turning a kind on or off on a call or in Slack ("turn off QuickBooks messages"); until then the call says where in Settings | WP79g-3 | the week of 2026-12-28 |
+| Turning a kind on or off on a call or in Slack ("turn off QuickBooks messages"); until then the call says where in Settings | WP79g-3a | the week of 2026-12-28 |
 | A lock that also covers a second process | WP79g-2 (built) | the week of 2026-12-21 |
 | A standing yes for recurring work (the owner's yes, shaped by the owner) | WP79e | the week of 2026-12-21 |
 
@@ -2117,10 +2117,88 @@ Until the proof runs, report WP79g-2 as built, not proven.
 
 | Gap | WP | Date |
 |---|---|---|
-| Turning a kind on or off on a call or in Slack (on: just done; off with something waiting: one yes first) | WP79g-3 | the week of 2026-12-28 |
-| A "New" tag for 7 days on a kind that just became available, from a stamp the worker records when it first offers it (today: no tag, never a guess) | WP79g-3 | the week of 2026-12-28 |
-| Listing the waiting items in the confirm, not only their number | WP79g-3 | the week of 2026-12-28 |
-| The Settings Disconnect confirm inline, like the switch's (today: the browser's confirm box) | WP79g-3 | the week of 2026-12-28 |
+| Turning a kind on or off on a call or in Slack (on: just done; off with something waiting: one yes first) | WP79g-3a (built, dark) | the week of 2026-12-28 |
+| A "New" tag for 7 days on a kind that just became available, from a stamp the worker records at startup (today: no tag, never a guess) | WP79g-3b | the week of 2026-12-28 |
+| Listing the waiting items in the confirm, not only their number | WP79g-3b | the week of 2026-12-28 |
+| The Settings Disconnect confirm inline, like the switch's (today: the browser's confirm box) | WP79g-3c (from `unified-main`, not stacked) | the week of 2026-12-28 |
+
+### WP79g-3a: switching a kind on or off on a call or in Slack (the week of 2026-12-28)
+
+Stacked on PR #49 (WP79g-2), then #48 and #47. Split by the program manager
+into three: **3a** (this: calls and Slack), **3b** (the "New" tag and the
+list of waiting items, both in status and the card), **3c** (the inline
+Disconnect confirm, web only, from `unified-main`).
+
+**Do (built):**
+
+- **The tools.** `switch_app_change(app, change, on)` and
+  `apply_app_switch()`, on calls and in Slack. The owner says "turn off
+  QuickBooks messages" or types it.
+  - **On:** done at once: "Done. {label} is on. Each one still waits for
+    your yes." It only widens what WorkPal may suggest.
+  - **Off, nothing waiting:** done at once: "Done. {label} is off. Nothing
+    was waiting."
+  - **Off, something waiting:** the cancellations can't be undone, so it
+    asks once: "That cancels {n} waiting. Turn off {label}?"
+    `apply_app_switch` acts only on the owner's own clear yes heard after
+    the question, within ten minutes (the brief-question rule). A yes heard
+    before the question, or on the other channel, doesn't count. After:
+    "Done. {label} is off. I cancelled the one waiting." / "I cancelled
+    {n} waiting."
+  - **Other replies (product manager):** "{label} is already on." / "…
+    off."; "{label} isn't ready yet. It's due the week of January 4.";
+    "WorkPal has paused {label} for now. Your choice is kept."; "Which one?
+    For QuickBooks I can switch …" (kinds not ready are left out).
+  - An unverified caller can switch nothing.
+- **The question is kept on disk**, one per channel
+  (`connected-apps/switch-hold.json`), because Slack builds fresh state for
+  every message. It is claimed once, by an atomic rename.
+- **One path.** The app, calls and Slack all save through
+  `composio_writes.switch_kind`: the ceiling check, the owner's choice,
+  then cancelling waiting items of that kind.
+- **Audit.** A call or Slack switch is recorded with `actor` and `via` set
+  to "call" or "slack". It never records a phone number or Slack user id,
+  and never an owner id copied from the web.
+- **Prompt.** One line on calls and in Slack, only while the flag is on. In
+  Slack, the owner's typed yes is enough: switching is not an approval.
+
+**Flag:** `MWP_SWITCH_BY_VOICE=1` on the LiveKit agent and Slack chat (with
+`MWP_COMPOSIO_OWNER_SWITCHES=1`). Unset, the tools answer "I can't switch
+that here yet. You can switch it in the app: Settings, then Connected apps."
+and the prompt doesn't mention them.
+
+**Deploy (RoseDen):**
+1. #47, #48 and #49 are merged, and WP79g-2's step 3 is done (the owner
+   layer is on).
+2. Merge this with `MWP_SWITCH_BY_VOICE` unset. Deploy the worker. Nothing
+   changes.
+3. RoseDen confirms that the LiveKit agent and Slack chat share the
+   worker's volume (the switches file and `state.db`), and that their
+   `MWP_COMPOSIO_WRITES` is the same as the worker's.
+4. Set `MWP_SWITCH_BY_VOICE=1` on them and restart.
+
+**Rollback:** unset `MWP_SWITCH_BY_VOICE` and restart. To remove the code,
+revert the merge and redeploy.
+
+**Proof** (MetaMuse, on the pilot, with a kind `MWP_COMPOSIO_WRITES` names
+today and one item waiting):
+1. On a call, "turn off HubSpot deal changes" gets the cancel question.
+   After the owner's yes, the card shows Off, the item shows cancelled in
+   the web and phone queues, and the audit line has `via: call`.
+2. In Slack, "turn it back on" turns it on, and the card shows On. Then
+   "turn it off" and "yes" as two messages: the question survives between
+   them.
+3. A yes from before the question is refused, and an unverified number is
+   refused.
+
+Until then, report WP79g-3a as built, not proven.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| The "New" tag and the list of waiting items in the card's confirm | WP79g-3b | the week of 2026-12-28 |
+| The Settings Disconnect confirm inline | WP79g-3c | the week of 2026-12-28 |
 
 ### WP79e: owner-set routines (week of 2026-12-21)
 

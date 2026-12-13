@@ -41,6 +41,9 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 FLAG = "MWP_COMPOSIO_OWNER_SWITCHES"
+VOICE_FLAG = "MWP_SWITCH_BY_VOICE"     # WP79g-3a: switching on a call or in Slack
+HOLD = Path("connected-apps") / "switch-hold.json"
+HOLD_SECONDS = 600
 FILE = Path("connected-apps") / "switches.json"
 AUDIT = Path(".audit") / "app-switches.log"
 VERSION = 1
@@ -58,6 +61,20 @@ KINDS: dict[str, str] = {
     "hubspot_records": "hubspot",          # new notes, tasks, contacts, deals
     "outlook": "outlook",                  # email drafts
 }
+
+# What the owner hears and reads for each kind (the product manager's labels,
+# the same as the Settings card), and each app's name.
+LABELS: dict[str, str] = {
+    "quickbooks": "Email invoices to customers",
+    "quickbooks_records": "New invoices and payments",
+    "quickbooks_messages": "Your message on an invoice",
+    "quickbooks_customers": "Customer email addresses",
+    "hubspot": "Deal changes",
+    "hubspot_records": "New notes, tasks, contacts and deals",
+    "outlook": "Email drafts",
+}
+APP_NAMES: dict[str, str] = {"quickbooks": "QuickBooks", "hubspot": "HubSpot",
+                             "outlook": "Outlook"}
 
 # Kinds not built or not yet checked: the week they are due, so the app
 # never guesses a date. A kind the ceiling stops that is not listed here is
@@ -204,7 +221,7 @@ def _stamp(clock: float | None) -> str:
 
 
 def set_choice(root: Path, kind: str, on: bool, owner_id: str, *,
-               clock: float | None = None) -> dict[str, Any]:
+               clock: float | None = None, via: str = "app") -> dict[str, Any]:
     """Save the owner's choice for one kind, and audit it. Whether the
     ceiling allows the kind is the caller's check (turning on something
     WorkPal hasn't checked is refused there)."""
@@ -225,8 +242,11 @@ def set_choice(root: Path, kind: str, on: bool, owner_id: str, *,
         before = stored.get(kind, {}).get("on")
         stored[kind] = {"on": on, "by": owner, "at": at}
         _write(root, stored)
-        _audit(root, {"timestamp": at, "kind": kind, "on": on, "before": before,
-                      "actor": owner, "action": "switch"})
+        entry = {"timestamp": at, "kind": kind, "on": on, "before": before,
+                 "actor": owner, "action": "switch"}
+        if via != "app":
+            entry["via"] = via   # WP79g-3a: "call" or "slack"; never a number or user id
+        _audit(root, entry)
     return {"kind": kind, "on": on}
 
 
@@ -252,6 +272,59 @@ def migrate(root: Path, allowed: Iterable[str], *, dry_run: bool = False,
             _audit(root, {"timestamp": at, "kind": k, "on": True, "before": None,
                           "actor": "migrated", "action": "migrate"})
     return todo
+
+
+# -- WP79g-3a: a turn-off asked about on a call or in Slack ---------------------------------
+# Slack builds fresh state for every message, so the question waiting for the
+# owner's yes is kept on disk, one per channel, like a brief question.
+
+
+def voice_enabled(env: Mapping[str, str] | None = None) -> bool:
+    env = os.environ if env is None else env
+    return enabled(env) and str(env.get(VOICE_FLAG, "")).strip() == "1"
+
+
+def hold(root: Path, kind: str, via: str, now: float) -> None:
+    if kind not in KINDS:
+        raise SwitchRefused("That isn't a kind of change WorkPal knows.")
+    target = Path(root) / HOLD
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=target.name + ".", suffix=".tmp", dir=str(target.parent))
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump({"kind": kind, "via": via, "at": now}, fh)
+    os.replace(tmp, target)
+
+
+def held(root: Path, via: str, now: float) -> tuple[str, float] | None:
+    """The kind waiting for a yes on this channel, held in the last ten
+    minutes, and when it was asked."""
+    try:
+        data = json.loads((Path(root) / HOLD).read_text(encoding="utf-8"))
+        kind, at = str(data["kind"]), float(data["at"])
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+    if data.get("via") != via or kind not in KINDS or not 0 <= now - at <= HOLD_SECONDS:
+        return None
+    return kind, at
+
+
+def take_hold(root: Path, via: str, now: float) -> tuple[str, float] | None:
+    """Claim the held question once, in any process (an atomic rename)."""
+    found = held(root, via, now)
+    if found is None:
+        return None
+    path = Path(root) / HOLD
+    claimed = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.claimed")
+    try:
+        os.replace(path, claimed)
+    except OSError:
+        return None
+    claimed.unlink(missing_ok=True)
+    return found
+
+
+def drop_hold(root: Path) -> None:
+    (Path(root) / HOLD).unlink(missing_ok=True)
 
 
 # -- the one-off step before the layer is switched on ---------------------------------------

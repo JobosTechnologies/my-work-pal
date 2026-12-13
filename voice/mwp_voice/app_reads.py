@@ -134,6 +134,23 @@ _WRITE_TOOLS = {
 }
 
 
+def switches_line(env: Mapping[str, str] | None = None, *, slack: bool = False) -> str:
+    """WP79g-3a: the bullet for switching a kind of change on or off by voice
+    or in Slack, or nothing until MWP_SWITCH_BY_VOICE=1 (with the owner layer)."""
+    _reads()
+    import app_switches
+
+    if not app_switches.voice_enabled(env):
+        return ""
+    return ("- What WorkPal may suggest in the owner's connected apps: when they ask to turn a "
+            "kind of change on or off (for example \"turn off QuickBooks messages\"), call "
+            "switch_app_change and say what it returns. If it asks a question, ask exactly "
+            "that, and call apply_app_switch only after their clear yes. Turning a kind on "
+            "never approves anything: each change still waits for their yes."
+            + (" Switching is not an approval, so the owner's typed yes is enough for it."
+               if slack else "") + "\n")
+
+
 def writes_line(env: Mapping[str, str] | None = None, root: Any = None) -> str:
     """The instruction bullet for app writes, or nothing while they're off,
     so the live prompt is unchanged until the switch is set. Given the

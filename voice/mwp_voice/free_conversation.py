@@ -66,6 +66,18 @@ from .foundation_bridge import ApprovalRefused, SpokenPreview, VoiceBridge
 from .pin_gate import PinGate, is_critical_risk
 from .voice_config import DEFAULT_OPENING_STYLE, OPENING_STYLES
 
+_MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",
+           "September", "October", "November", "December")
+
+
+def _week_words(iso: str) -> str:
+    """'2027-01-04' -> 'January 4' (WP79g-3)."""
+    try:
+        year, month, day = (int(x) for x in str(iso).split("-"))
+        return f"{_MONTHS[month - 1]} {day}"
+    except (ValueError, IndexError):
+        return ""
+
 
 def _today_line(now: Any = None, tz: Any = None) -> str:
     """'It is Wednesday, December 3, 2026, 7:31 AM (America/New_York). '"""
@@ -254,7 +266,7 @@ says the action is not approved, do not argue and do not retry: tell the \
 caller it has not gone out, and ask again.
 - If the caller asks why something happened, check the audit trail and \
 answer from it, not from memory.
-{_hub_line()}{_writes_line(root)}{_brief_line()}- Past meetings: to answer what was said or decided in a meeting (for example "what did Dana say about pricing?"), use search_meetings. Answer only from what it returns, name the meeting and the date, and if it finds nothing, say so; never guess.
+{_hub_line()}{_writes_line(root)}{_switches_line()}{_brief_line()}- Past meetings: to answer what was said or decided in a meeting (for example "what did Dana say about pricing?"), use search_meetings. Answer only from what it returns, name the meeting and the date, and if it finds nothing, say so; never guess.
 - Meeting notes: WorkPal can join an online meeting as a notes bot. To see which meetings are coming up and whether notes are on, use upcoming_meetings. When the owner says to take notes in a meeting (or not), use take_meeting_notes or skip_meeting_notes with that meeting's id, then say what the tool says.
 - WorkPal works with the owner's Google mail and calendar today. If the \
 owner asks for something that needs another tool you cannot already \
@@ -932,6 +944,110 @@ class FreeCallState:
             return f"Nothing was added. Say: \"{exc}\""
         return f"Added. Say: \"Done. You'll hear '{checked.question}' in tomorrow's brief.\""
 
+    # -- WP79g-3: the owner's own on/off for each kind, by voice or Slack ----
+
+    def _switch_off(self) -> str | None:
+        import app_switches
+
+        if not app_switches.voice_enabled():
+            return ("Say: \"I can't switch that here yet. You can switch it in the app: "
+                    "Settings, then Connected apps.\"")
+        return None
+
+    def switch_app_change(self, app: str = "", change: str = "", on: bool = True) -> str:
+        """Turn one kind of change on or off for this business."""
+        import time
+
+        import app_switches
+
+        if (refusal := self._refused() or self._switch_off()) is not None:
+            return refusal
+        kinds = self._bridge.app_kinds()
+        change = str(change or "").strip().lower()
+        app = str(app or "").strip().lower()
+        if change not in kinds:
+            choices = [k for k, e in kinds.items()
+                       if (not app or e["app"] == app) and e["state"] != "not_ready"]
+            names = [app_switches.LABELS[k] for k in choices]
+            where = app_switches.APP_NAMES.get(app, "your apps")
+            if not names:
+                return "Say: \"There's nothing to switch there yet.\""
+            listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " or " + names[-1]
+            return f"Say: \"Which one? For {where} I can switch {listed}.\""
+        label = app_switches.LABELS[change]
+        entry = kinds[change]
+        if entry["state"] == "not_ready":
+            week = entry.get("ready_week") or ""
+            return (f"Say: \"{label} isn't ready yet."
+                    + (f" It's due the week of {_week_words(week)}." if week else "") + "\"")
+        if entry["state"] == "paused":
+            return f"Say: \"WorkPal has paused {label} for now. Your choice is kept.\""
+        if (entry["state"] == "on") == bool(on):
+            return f"Say: \"{label} is already {'on' if on else 'off'}.\""
+        if on:
+            return self._do_switch(change, True)
+        waiting = self._bridge.app_kind_waiting(change)
+        if waiting == 0:
+            return self._do_switch(change, False)
+        # The cancellations can't be undone: ask once, and act only on the
+        # owner's own clear yes heard after this (the brief-question rule).
+        # Kept on disk: Slack builds fresh state for every message.
+        app_switches.hold(self._bridge.root, change, self.brief_via, time.time())
+        many = "anything waiting" if waiting is None else f"{waiting} waiting"
+        return (f"Ask: \"That cancels {many}. Turn off {label}?\" Only after the owner's "
+                "clear yes, call apply_app_switch. If they say no, leave it on.")
+
+    def apply_app_switch(self) -> str:
+        """Turn off the kind just asked about, after the owner's clear yes."""
+        import time
+
+        if (refusal := self._refused() or self._switch_off()) is not None:
+            return refusal
+        import app_switches
+
+        root = self._bridge.root
+        now = time.time()
+        hold = app_switches.held(root, self.brief_via, now)
+        if hold is None:
+            return ("Nothing was switched: there is nothing waiting to turn off from the last "
+                    "ten minutes. Ask again with switch_app_change.")
+        heard = self._owner_heard
+        if heard is None or heard[0] <= hold[1] or classify_decision(heard[1]) != "clear_yes":
+            return ("Nothing was switched yet: it needs the owner's own clear yes after the "
+                    "question. Ask them again.")
+        if app_switches.take_hold(root, self.brief_via, now) is None:
+            return "Nothing was switched: that was already done."
+        return self._do_switch(hold[0], False)
+
+    def _do_switch(self, kind: str, on: bool) -> str:
+        import app_switches
+
+        from . import app_writes
+
+        label = app_switches.LABELS[kind]
+        try:
+            out = self._bridge.switch_app_kind(kind, on, self.brief_via)
+        except app_writes.SwitchBlocked as exc:
+            if exc.code == "paused":
+                return f"Say: \"WorkPal has paused {label} for now. Your choice is kept.\""
+            if exc.code == "not_ready":
+                return f"Say: \"{label} isn't ready yet.\""
+            return "Say: \"I couldn't switch that just now. Nothing changed.\""
+        if on:
+            return f"Say: \"Done. {label} is on. Each one still waits for your yes.\""
+        n = int(out.get("cancelled") or 0)
+        if n == 0 and not out.get("cancel_failed"):
+            tail = " Nothing was waiting."
+        elif n == 1:
+            tail = " I cancelled the one waiting."
+        elif n:
+            tail = f" I cancelled {n} waiting."
+        else:
+            tail = ""
+        if out.get("cancel_failed"):
+            tail += " A few still show as waiting. They won't run while this is off."
+        return f"Say: \"Done. {label} is off.{tail}\""
+
     def remove_brief_question(self, question: str) -> str:
         """WP79c-2: remove one of the owner's brief questions, by their words."""
         from . import brief_questions as bq
@@ -1271,6 +1387,12 @@ def _hub_line() -> str:
     from .hub_reads import prompt_line
 
     return prompt_line()
+
+
+def _switches_line() -> str:
+    from .app_reads import switches_line
+
+    return switches_line()
 
 
 def _writes_line(root: Any = None) -> str:

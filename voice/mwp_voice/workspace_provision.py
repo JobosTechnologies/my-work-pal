@@ -628,22 +628,16 @@ class WorkspaceProvisioner:
             return 404, {"error": "not_found"}
         kind = str(body.get("kind") or "")
         on = body.get("on")
-        if kind not in app_switches.KINDS:
-            return 400, {"error": "unknown_kind"}
-        if not isinstance(on, bool):
-            return 400, {"error": "on_must_be_true_or_false"}
-        if on and kind not in composio_writes.allowed_kinds():
-            return 409, {"error": composio_writes.blocked(kind)}
+        listed = self._waiting(root)
         try:
-            app_switches.set_choice(root, kind, on, str(body.get("owner_id") or ""))
-        except app_switches.SwitchRefused as exc:
-            return 400, {"error": "refused", "detail": str(exc)}
-        out: dict[str, Any] = {"kind": kind, "on": on}
-        if not on:
-            cancelled, failed = self._cancel_waiting_of(root, composio_writes.types_of(kind))
-            out["cancelled"] = cancelled
-            if failed:
-                out["cancel_failed"] = True
+            out = composio_writes.switch_kind(root, listed[0] if listed else None, kind, on,
+                                              str(body.get("owner_id") or ""))
+        except composio_writes.SwitchBlocked as exc:
+            if exc.code in ("not_ready", "paused"):
+                return 409, {"error": exc.code}
+            if exc.code == "refused":
+                return 400, {"error": "refused", "detail": str(exc)}
+            return 400, {"error": exc.code}
         logger.info("composio apps: %s switched %s for %s", kind, "on" if on else "off",
                     business_id)
         return 200, out
@@ -680,28 +674,6 @@ class WorkspaceProvisioner:
                 kinds = composio_writes.types_of(entry["kind"])
                 entry["waiting"] = sum(1 for t in types if t in kinds)
         return status
-
-    def _cancel_waiting_of(self, root: Path, types: tuple[str, ...]) -> tuple[int, bool]:
-        """Cancel this business's items of these types still waiting for a
-        decision. (count, whether anything went wrong)."""
-        import state_db
-
-        listed = self._waiting(root)
-        if listed is None:
-            return 0, True
-        config, waiting = listed
-        cancelled, failed = 0, False
-        for action in waiting:
-            if action.get("type") not in types:
-                continue
-            try:
-                if state_db.cancel_waiting_action(
-                        config, str(action["id"]),
-                        reason="Cancelled: you switched this off in Settings.") is not None:
-                    cancelled += 1
-            except Exception:  # noqa: BLE001
-                failed = True
-        return cancelled, failed
 
     def import_google_token(
         self, body: Mapping[str, Any]
