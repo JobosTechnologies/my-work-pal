@@ -71,6 +71,7 @@ NON_IDEMPOTENT_ACTIONS = frozenset({
     "quickbooks.create_invoice", "quickbooks.record_payment",
     "quickbooks.customer_create",   # WP79d-1b
     "quickbooks.customer_email",    # WP79d-1d: a change that failed may have landed
+    "quickbooks.invoice_message",   # WP79d-1c-3a: a change that failed may have landed
 })
 _EXTERNAL_PREFIXES = ("gmail.", "mail.", "calendar.", "drive.", "files.", "contacts.", "notion.")
 _CREATING_VERBS = ("send", "create", "draft", "upload", "add_property")

@@ -1405,6 +1405,18 @@ class VoiceBridge:
         return self._quickbooks_record(app_writes.NEW_CUSTOMER, app_writes.plan_customer,
                                        name, email, company, phone)
 
+    def propose_invoice_message(self, customer: str, message: str,
+                                invoice_number: str = "") -> dict[str, Any]:
+        """WP79d-1c-3a: queue the owner's message on one unpaid QuickBooks
+        invoice, the one the customer sees on it. Emails nothing."""
+        from . import app_writes
+
+        if not app_writes.available(self._root, app_writes.INVOICE_MESSAGE):
+            raise app_writes.WriteRefused("I can't put messages on QuickBooks invoices here "
+                                          "yet.")
+        payload = app_writes.plan_invoice_message(self._root, customer, invoice_number, message)
+        return self._queue_app_write(app_writes.INVOICE_MESSAGE, payload)
+
     def propose_payment(self, customer: str, amount: str, invoice_number: str = "",
                         paid_on: str = "", method: str = "") -> dict[str, Any]:
         """WP79d-1a: queue a payment on one unpaid QuickBooks invoice (no charge).

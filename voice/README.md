@@ -1803,6 +1803,19 @@ Phase C):
   tool. Its switch name will be `quickbooks_customers`.
 - No switch; nothing is turned on.
 
+**WP79d-1c-3a: the owner's message on an invoice.**
+
+- `propose_invoice_message(customer, message, invoice_number)` queues
+  `quickbooks.invoice_message` (PIN): the message the customer sees on one
+  unpaid invoice (QuickBooks invoices have no private note). The read-back
+  speaks the whole message, what it replaces, and whether the invoice was
+  already emailed. Nothing is emailed.
+- Before the claim the invoice is read again: unpaid, the same SyncToken
+  and the same message. The call is `QUICKBOOKS_UPDATE_SPARSE_INVOICE`,
+  sparse, `CustomerMemo` only.
+- Switch: `quickbooks_messages` in `MWP_COMPOSIO_WRITES`, with
+  `quickbooks`. Off until RoseDen adds it.
+
 ## Run the proof
 
 From the repo root, with the foundation venv:
