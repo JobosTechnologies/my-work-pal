@@ -2104,6 +2104,13 @@ def main(argv: list[str] | None = None) -> int:
 
         if start_daily_loop_in_background() is not None:
             print("Daily loop: running (foundation daily loop on a timer).")
+        # Routines (WP79e-1): the owner's scheduled jobs, on their own
+        # thread, over EVERY business (the registry's, else the one
+        # workspace). Off unless MWP_ROUTINES=1. They only draft.
+        from .routines import start_routines_in_background
+
+        if start_routines_in_background() is not None:
+            print("Routines: running (scheduled drafts for every business).")
         # The workspace API (WP30): the app's road to the real queue.
         # It serves this worker's workspace (queue, latest scan, and
         # approvals through the same gateway as a call's) to the web

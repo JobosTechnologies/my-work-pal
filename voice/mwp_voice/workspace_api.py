@@ -1046,6 +1046,163 @@ class WorkspaceApiService:
         return 200, {"added": {"id": q["id"], "question": q["question"], "name": q["name"]},
                      "message": bq.added_line(checked)}
 
+    # -- routines (WP79e-1) -------------------------------------------------
+
+    def _routines_tz(self) -> Any:
+        from datetime import timezone
+
+        zone = getattr(self._bridge, "owner_timezone", None)
+        try:
+            tz = zone() if callable(zone) else None
+        except Exception:  # noqa: BLE001 - an unreadable zone is UTC
+            tz = None
+        return tz or timezone.utc
+
+    def routines(self) -> tuple[int, dict[str, Any]]:
+        """The owner's routines as the Everyday jobs card shows them,
+        each with the last run's drafts still waiting for a yes."""
+        from datetime import datetime, timezone
+
+        from . import routines as rt
+
+        if not rt.on(self._voice_env()):
+            return 404, {"error": "not_found"}
+        now = datetime.now(timezone.utc)
+        tz = self._routines_tz()
+        rows = []
+        for routine in rt.RoutinesStore(self._bridge.root).all():
+            row = rt.card_row(routine, now, tz)
+            waiting = rt.waiting_items(Path(self._bridge.root), None, routine,
+                                       state_of=self._bridge.action_state)
+            if waiting:
+                last = routine.get("last_run") or {}
+                when = rt._parse(last.get("at")) or now
+                run_day = when.astimezone(tz).date()
+                row["waiting"] = [{"id": i["id"], "who": i.get("who") or "",
+                                   "amount": i.get("amount") or ""} for i in waiting]
+                row["notice"] = rt.ready_line(run_day, waiting)
+                row["ask"] = rt.ask_line(len(waiting))
+            rows.append(row)
+        return 200, {"enabled": True, "max": rt.MAX_ROUTINES, "routines": rows,
+                     "kinds": [{"kind": k, "name": v} for k, v in rt.KINDS.items()]}
+
+    def change_routines(self, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """preview / create / pause / resume / remove one routine.
+
+        ``preview`` returns the read-back (written here, not by the app).
+        ``create`` needs ``readback_confirmed: true``: the owner saw the
+        read-back and said yes to it. Nothing here sends anything.
+        """
+        from datetime import datetime, timezone
+
+        from . import routines as rt
+
+        if not rt.on(self._voice_env()):
+            return 404, {"error": "not_found"}
+        now = datetime.now(timezone.utc)
+        tz = self._routines_tz()
+        store = rt.RoutinesStore(self._bridge.root)
+        action = body.get("action")
+        try:
+            if action in ("preview", "create"):
+                kind = body.get("kind") or "chase_invoices"
+                if kind not in rt.KINDS:
+                    return 400, {"error": "unknown_kind"}
+                schedule = rt.clean_schedule(body)
+                draft = {"kind": kind, **schedule}
+                if action == "preview":
+                    first = rt.next_run({**draft, "created_at": now.isoformat()}, now, tz)
+                    return 200, {"readback": rt.readback(draft), "schedule": schedule,
+                                 "first": rt.day_words(first) if first else None}
+                if body.get("readback_confirmed") is not True:
+                    return 409, {"error": "readback_required"}
+                with self._mutation_lock:
+                    made = store.create(kind, schedule, now=now)
+                return 200, {"routine": rt.card_row(made, now, tz),
+                             "message": rt.created_line(made, now, tz)}
+            if action in ("pause", "resume", "remove"):
+                routine_id = str(body.get("id") or "")[:40]
+                with self._mutation_lock:
+                    if action == "remove":
+                        gone = store.remove(routine_id)
+                        return 200, {"removed": routine_id, "message": rt.removed_line(gone)}
+                    changed = store.set_paused(routine_id, action == "pause")
+                line = (rt.paused_line(changed) if action == "pause"
+                        else rt.resumed_line(changed, now, tz))
+                return 200, {"routine": rt.card_row(changed, now, tz), "message": line}
+        except rt.ScheduleError as exc:
+            return 400, {"error": "bad_schedule", "message": str(exc)}
+        except rt.RoutineError as exc:
+            status = 404 if exc.code == "not_found" else 409
+            return status, {"error": exc.code, "message": exc.message}
+        return 400, {"error": "bad_action"}
+
+    def approve_run(self, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """The batch yes: one yes for the named drafts of one routine run.
+
+        Not ``approve --all``: that refuses anything above low risk and
+        filters by type. This approves exactly the items the owner saw by
+        name and amount, all from one run, and nothing else:
+
+        * ``ids`` must equal the run's drafts still waiting, as the server
+          reads them now. Anything else is 409 ``run_changed`` with the
+          current list, and nothing is approved.
+        * ``readback_confirmed: true``, as for one item.
+        * The PIN is asked once and covers only these items. A held item
+          or an account lock refuses the whole batch.
+        * Each item then goes through the same door as a single approve
+          (gateway clear yes, then the guarded execute). What was sent is
+          reported from each execution's recorded outcome.
+        """
+        from . import routines as rt
+
+        if not rt.on(self._voice_env()):
+            return 404, {"error": "not_found"}
+        run_id = str(body.get("run_id") or "")[:40]
+        ids = body.get("ids")
+        if not run_id or not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+            return 400, {"error": "bad_request"}
+        with self._mutation_lock:
+            routine = next((r for r in rt.RoutinesStore(self._bridge.root).all()
+                            if (r.get("last_run") or {}).get("run_id") == run_id), None)
+            if routine is None:
+                return 404, {"error": "not_found"}
+            waiting = rt.waiting_items(Path(self._bridge.root), None, routine,
+                                       state_of=self._bridge.action_state)
+            problem_of = getattr(self._bridge, "action_problem", None)
+            runnable = [i for i in waiting
+                        if not (problem_of(i["id"]) if problem_of is not None else None)]
+            current = [{"id": i["id"], "who": i.get("who") or "", "amount": i.get("amount") or ""}
+                       for i in runnable]
+            if not ids or sorted(ids) != sorted(i["id"] for i in runnable):
+                return 409, {"error": "run_changed", "waiting": current}
+            if body.get("readback_confirmed") is not True:
+                return 409, {"error": "readback_required", "waiting": current}
+            critical = [i for i in ids if is_critical_risk(self._bridge.risk_level(i))]
+            if critical:
+                if self._pin_configured and self._pin_hash is not None:
+                    gate = self._bridge.make_pin_gate(self._pin_hash)
+                    for other in critical[1:]:
+                        if gate.is_locked(other):
+                            gate.record_hold(other)
+                            return 409, {"error": "pin_locked", "scope": "item"}
+                refusal = self._critical_pin_refusal(critical[0], body)
+                if refusal is not None:
+                    return 409, refusal
+            results = []
+            for action_id in ids:
+                try:
+                    self._bridge.gateway.confirm(action_id, "clear_yes", self._approver)
+                except ApprovalRefused as exc:
+                    results.append({"id": action_id, "ok": False, "stage": "approval",
+                                    "message": str(exc)})
+                    continue
+                outcome = self._bridge.execute(action_id)
+                results.append({"id": action_id, "ok": bool(outcome.ok), "stage": outcome.stage,
+                                "message": outcome.message})
+        sent = sum(1 for r in results if r["ok"])
+        return 200, {"run_id": run_id, "sent": sent, "total": len(ids), "results": results}
+
     # -- usage (WP48) ------------------------------------------------------
 
     def usage(self) -> tuple[int, dict[str, Any]]:
@@ -1706,6 +1863,16 @@ def make_handler(service: WorkspaceApiService, token: str) -> type[BaseHTTPReque
                         status, payload = 400, {"error": "bad_json"}
                     else:
                         status, payload = service.create_job(body)
+                elif method == "GET" and path == "/internal/routines":
+                    status, payload = service.routines()
+                elif method == "POST" and path in ("/internal/routines",
+                                                   "/internal/routines/approve-run"):
+                    if body is None:
+                        status, payload = 400, {"error": "bad_json"}
+                    elif path == "/internal/routines":
+                        status, payload = service.change_routines(body)
+                    else:
+                        status, payload = service.approve_run(body)
                 elif method == "GET" and path == "/internal/settings":
                     status, payload = service.settings()
                 elif method == "POST" and path == "/internal/settings":
