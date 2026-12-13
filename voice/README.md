@@ -1860,6 +1860,17 @@ Phase C):
   Audited as "call" / "slack", never a number or user id.
 - Dark until `MWP_SWITCH_BY_VOICE=1` (with `MWP_COMPOSIO_OWNER_SWITCHES=1`).
 
+**WP79g-3b: the "New" tag and the waiting items in the confirm.**
+
+- `switches.json` records when each kind was first offered
+  (`offered`). The first status read writes a quiet baseline; a kind the
+  ceiling allows later is "New" for 7 days or until the owner switches it.
+- Status adds up to three `waiting_items` per kind (the queue's title,
+  plain text, near 60 characters, never a body). The card's confirm lists
+  them and sends `expect_waiting`; if the list changed, the worker answers
+  409 `waiting_changed` with the fresh list and nothing is saved.
+- Behind `MWP_COMPOSIO_OWNER_SWITCHES` (live once WP79g-2 is on).
+
 ## Run the proof
 
 From the repo root, with the foundation venv:

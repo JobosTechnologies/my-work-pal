@@ -902,7 +902,8 @@ class Handler(SimpleHTTPRequestHandler):
         payload = payload if isinstance(payload, dict) else {}
         try:
             status, result = self._auth.app_switch_for(
-                owner_id, payload.get("kind"), payload.get("on"))
+                owner_id, payload.get("kind"), payload.get("on"),
+                payload.get("expect_waiting"))
         except AuthError as exc:
             self._send_json(400, {"error": str(exc)})
             return

@@ -1300,6 +1300,14 @@ body[data-view="customize"] .customview { display: block; }
 .mwp-switch[aria-disabled="true"] .mwp-switch__knob { background: var(--ink-subtle); }
 .mwp-switch[aria-busy="true"] { cursor: progress; }
 .capp-confirm { padding: var(--space-4); border: 1px solid var(--amber-border); border-radius: var(--radius-lg); background: var(--surface-200); }
+.capp-confirm__ask { margin: 0; font: 600 15px/22px var(--font-sans); color: var(--ink); }
+.capp-confirm__list { margin: var(--space-2) 0; padding: 0; list-style: none; }
+.capp-confirm__list li { margin: var(--space-1) 0; font: var(--text-body); color: var(--ink); overflow-wrap: anywhere; }
+.capp-confirm__list li::before { content: "\00b7\00a0"; color: var(--ink-muted); }
+.capp-confirm__changed { margin: 0 0 var(--space-2); font: var(--text-caption); color: var(--amber-text); }
+.capp-kind__head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.capp-kind__head .routine-row__name { display: inline; }
+.capp-kind__new { display: inline-block; padding: 0 var(--space-2); border: 1px solid var(--teal-border); border-radius: var(--radius-pill); background: var(--teal-surface); font: 600 12px/20px var(--font-sans); color: var(--ink); }
 @media (max-width: 760px) { .capp-confirm .account-actions .mwp-btn { flex: 1 1 100%; } }
 
 /* Meetings */
@@ -6796,18 +6804,36 @@ Sample Co</div>
       var main = make('div', 'routine-row__main');
       var name = make('span', 'routine-row__name', words[0]);
       name.id = id + '-n';
+      // WP79g-3b: a kind WorkPal newly offers, for a week or until the
+      // owner touches it. "New" never means it is on.
+      var pill = null;
+      if (e.new === true && (e.state === 'on' || e.state === 'off')){
+        pill = make('span', 'capp-kind__new');
+        pill.id = id + '-new';
+        var seen = make('span', '', 'New');
+        seen.setAttribute('aria-hidden', 'true');
+        pill.appendChild(seen);
+        pill.appendChild(make('span', 'visually-hidden', 'New: WorkPal can now suggest this.'));
+      }
       var desc = make('span', 'routine-row__desc', words[1]);
       desc.id = id + '-d';
       var reason = make('span', 'capp-kind__reason');
       reason.id = id + '-r';
-      main.appendChild(name);
+      if (pill){
+        var nameRow = make('div', 'capp-kind__head');
+        nameRow.appendChild(name);
+        nameRow.appendChild(pill);
+        main.appendChild(nameRow);
+      } else {
+        main.appendChild(name);
+      }
       main.appendChild(desc);
       main.appendChild(reason);
       var btn = make('button', 'mwp-switch');
       btn.type = 'button';
       btn.setAttribute('role', 'switch');
       btn.setAttribute('aria-labelledby', name.id);
-      btn.setAttribute('aria-describedby', desc.id + ' ' + reason.id);
+      btn.setAttribute('aria-describedby', (pill ? pill.id + ' ' : '') + desc.id + ' ' + reason.id);
       btn.appendChild(make('span', 'mwp-switch__knob'));
       var on = e.state === 'on' || (e.state === 'paused' && e.chosen === true);
       btn.setAttribute('aria-checked', on ? 'true' : 'false');
@@ -6829,8 +6855,11 @@ Sample Co</div>
       listEl.appendChild(row);
       var confirmBox = make('div', 'capp-confirm');
       confirmBox.hidden = true;
-      var ask = make('p', 'settings-note');
-      ask.tabIndex = -1;
+      confirmBox.setAttribute('role', 'group');
+      var ask = make('div', '');
+      ask.id = id + '-ask';
+      confirmBox.setAttribute('aria-labelledby', ask.id);
+      var expect = null;   // the count the owner was shown
       var actions = make('div', 'account-actions');
       var yes = make('button', 'mwp-btn mwp-btn--primary', 'Turn off');
       yes.type = 'button';
@@ -6847,10 +6876,39 @@ Sample Co</div>
       }
       no.addEventListener('click', closeConfirm);
       confirmBox.addEventListener('keydown', function(ev){ if (ev.key === 'Escape') closeConfirm(); });
+      // WP79g-3b: the confirm names what will be cancelled (product
+      // manager's words). Titles are shown as text, never as markup.
+      function showConfirm(w, changed){
+        while (ask.firstChild) ask.removeChild(ask.firstChild);
+        if (changed) ask.appendChild(make('p', 'capp-confirm__changed', 'The list changed while you were looking. Here it is now.'));
+        var n = w ? w.n : null;
+        expect = typeof n === 'number' ? n : null;
+        if (n === 0){
+          ask.appendChild(make('p', 'capp-confirm__ask', 'Turn off \u201c' + words[0] + '\u201d? Nothing is waiting now.'));
+        } else if (typeof n !== 'number'){
+          ask.appendChild(make('p', 'capp-confirm__ask', 'Turn off \u201c' + words[0] + '\u201d? Anything waiting will be cancelled.'));
+        } else {
+          ask.appendChild(make('p', 'capp-confirm__ask', 'Turn off \u201c' + words[0] + '\u201d?'));
+          ask.appendChild(make('p', 'settings-note', 'This cancels ' + changes(n) + ':'));
+          var titles = Array.isArray(w.items) ? w.items.slice(0, 3) : [];
+          if (titles.length){
+            var ul = make('ul', 'capp-confirm__list');
+            titles.forEach(function(t){ ul.appendChild(make('li', '', String(t))); });
+            if (n > titles.length) ul.appendChild(make('li', '', '\u2026and ' + (n - titles.length) + ' more'));
+            ask.appendChild(ul);
+          }
+          ask.appendChild(make('p', 'settings-note', 'None of these have gone out. Cancelled changes can\u2019t be brought back.'));
+        }
+        confirmBox.hidden = false;
+        no.focus();   // the safe choice: cancelling can't be undone
+      }
       yes.addEventListener('click', function(){
         confirmBox.hidden = true;
         btn.focus();
-        saveKind(key, e, false, btn);
+        saveKind(key, e, false, btn, expect, function(fresh){
+          // Nothing was saved: the list changed. Show it as it is now.
+          showConfirm(fresh, true);
+        });
       });
       btn.addEventListener('click', function(){
         if (locked || btn.getAttribute('aria-busy') === 'true') return;
@@ -6862,17 +6920,13 @@ Sample Co</div>
         // (something may have been queued since the page loaded), and ask
         // once if anything is, or if the count can't be read.
         btn.setAttribute('aria-busy', 'true');
-        freshWaiting(key, e.kind).then(function(n){
+        freshWaiting(key, e.kind).then(function(w){
           btn.removeAttribute('aria-busy');
-          if (n === 0){
-            saveKind(key, e, false, btn);
+          if (w && w.n === 0){
+            saveKind(key, e, false, btn, 0, function(fresh){ showConfirm(fresh, true); });
             return;
           }
-          ask.textContent = typeof n === 'number'
-            ? 'Turn off \u201c' + words[0] + '\u201d? ' + changes(n) + ' will be cancelled.'
-            : 'Turn off \u201c' + words[0] + '\u201d? Anything waiting will be cancelled.';
-          confirmBox.hidden = false;
-          ask.focus();
+          showConfirm(w, false);
         });
       });
     }
@@ -6885,7 +6939,8 @@ Sample Co</div>
       return loadApps().then(function(s){
         var one = s && s.apps && s.apps[key];
         var found = one && Array.isArray(one.switches) ? one.switches.filter(function(x){ return x && x.kind === kind; })[0] : null;
-        return found && typeof found.waiting === 'number' ? found.waiting : null;
+        if (!found || typeof found.waiting !== 'number') return null;
+        return { n: found.waiting, items: Array.isArray(found.waiting_items) ? found.waiting_items : [] };
       });
     }
     function adopt(s){
@@ -6895,8 +6950,10 @@ Sample Co</div>
         if (one && state[key]) state[key].switches = Array.isArray(one.switches) ? one.switches : null;
       });
     }
-    function saveKind(key, e, on, btn){
+    function saveKind(key, e, on, btn, expect, onChanged){
       var label = KINDS[e.kind][0];
+      var payload = { kind: e.kind, on: on };
+      if (!on && typeof expect === 'number') payload.expect_waiting = expect;
       btn.setAttribute('aria-busy', 'true');
       btn.setAttribute('aria-checked', on ? 'true' : 'false');   // the knob moves now
       rowError = { kind: '', text: '' };
@@ -6904,15 +6961,25 @@ Sample Co</div>
       fetch('/api/apps/switch', {
         method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kind: e.kind, on: on })
+        body: JSON.stringify(payload)
       }).then(function(r){
         // A refusal (4xx) means nothing was saved; anything else may have been.
         return r.json().catch(function(){ return null; }).then(function(body){
-          return { refused: r.status >= 400 && r.status < 500, body: r.ok ? body : null };
+          var changed = r.status === 409 && body && body.error === 'waiting_changed' ? body : null;
+          return { refused: r.status >= 400 && r.status < 500, body: r.ok ? body : null, changed: changed };
         });
       }).catch(function(){ return { refused: false, body: null }; })
         .then(function(out){
           var res = out.body;
+          if (out.changed && onChanged){
+            // WP79g-3b: nothing was saved; the knob goes back and the
+            // owner sees the list as it is now.
+            btn.removeAttribute('aria-busy');
+            btn.setAttribute('aria-checked', 'true');
+            onChanged({ n: typeof out.changed.waiting === 'number' ? out.changed.waiting : null,
+                        items: Array.isArray(out.changed.waiting_items) ? out.changed.waiting_items : [] });
+            return;
+          }
           focusKind = e.kind;
           if (!res || res.on !== on){
             var text = out.refused

@@ -86,7 +86,6 @@ def test_the_card_names_every_kind_the_owner_can_switch():
     "Paused by WorkPal while we fix a problem. ",
     "It comes back on when we\\u2019re done.",
     "It stays off when we\\u2019re done.",
-    "' will be cancelled.'",
     "? Anything waiting will be cancelled.'",
     "' waiting change' + (n === 1 ? '' : 's')",
     "'Turned on: ' + label + '. Each change still waits for your yes.'",

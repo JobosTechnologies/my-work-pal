@@ -72,6 +72,7 @@ BRIDGE_FILES = frozenset({
     "tests/test_app_switches_wp79g1.py",
     "tests/test_app_switches_wp79g2.py",
     "tests/test_app_switches_wp79g3a.py",
+    "tests/test_app_switches_wp79g3b.py",
     "tests/test_composio_writes_wp79d1c3a.py",
     # WP79d-1c-3: the sandbox probe RoseDen runs once, and its test.
     "shared/scripts/probe_quickbooks_wp79d1c3.py",

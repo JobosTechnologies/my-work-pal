@@ -2120,8 +2120,8 @@ Until the proof runs, report WP79g-2 as built, not proven.
 | Gap | WP | Date |
 |---|---|---|
 | Turning a kind on or off on a call or in Slack (on: just done; off with something waiting: one yes first) | WP79g-3a (built, dark) | the week of 2026-12-28 |
-| A "New" tag for 7 days on a kind that just became available, from a stamp the worker records at startup (today: no tag, never a guess) | WP79g-3b | the week of 2026-12-28 |
-| Listing the waiting items in the confirm, not only their number | WP79g-3b | the week of 2026-12-28 |
+| A "New" tag for 7 days on a kind that just became available (today: no tag, never a guess) | WP79g-3b (built; recorded lazily per kind, not at startup) | the week of 2026-12-28 |
+| Listing the waiting items in the confirm, not only their number | WP79g-3b (built) | the week of 2026-12-28 |
 | The Settings Disconnect confirm inline, like the switch's (today: the browser's confirm box) | WP79g-3c (from `unified-main`, not stacked) | the week of 2026-12-28 |
 
 ### WP79g-3a: switching a kind on or off on a call or in Slack (the week of 2026-12-28)
@@ -2236,7 +2236,75 @@ Until then, report WP79g-3a as built, not proven.
 
 | Gap | WP | Date |
 |---|---|---|
-| The "New" tag and the list of waiting items in the card's confirm | WP79g-3b | the week of 2026-12-28 |
+| The "New" tag and the list of waiting items in the card's confirm | WP79g-3b (built) | the week of 2026-12-28 |
+| The Settings Disconnect confirm inline | WP79g-3c | the week of 2026-12-28 |
+
+### WP79g-3b: the "New" tag and the waiting items in the confirm (the week of 2026-12-28)
+
+Stacked on WP79g-3a (#50), then #49, #48 and #47. Web card and worker
+status only; calls and Slack are unchanged.
+
+**Do (built):**
+
+- **"New" tag (program manager: lazily, per kind).** `switches.json` gains
+  `offered: {kind: time first offered}`.
+  - The first status read with no record writes every kind allowed now as
+    the quiet baseline (0). No business sees a burst of tags.
+  - After that, a kind the ceiling newly allows gets the time it was first
+    seen. A kind that leaves the ceiling and comes back keeps its first
+    time, so it is never tagged twice.
+  - A kind is "New" while it is allowed (never not ready or paused), was
+    first offered less than 7 days ago (product manager), and the owner
+    hasn't switched it since.
+  - The record is written under the same lock as the switches, atomically.
+    Every write (`set_choice`, `migrate`) keeps it. If it can't be read or
+    saved, no tag shows: never a guess.
+  - The card shows a small "New" pill next to the label. Screen readers
+    hear "New: WorkPal can now suggest this." Nothing near it says on or
+    ready: "New" never means it is switched on.
+- **Waiting items in the confirm (product manager's words).**
+  - The status step adds up to three `waiting_items` per kind: the queue's
+    own title, oldest first, plain text, cut at a word near 60
+    characters. Never a message body. Titles can come from an inbound email
+    subject, so the page shows them as text only, never as markup.
+  - The confirm reads: 'Turn off "{label}"?' / "This cancels {n} waiting
+    changes:" / up to three titles / "…and {n−3} more" when there are more
+    / "None of these have gone out. Cancelled changes can't be brought
+    back." "Keep on" has the focus.
+  - **The confirm and the cancel agree (program manager: the 409).** The
+    card sends the count it showed. If the list changed since, nothing is
+    saved: the worker answers 409 `waiting_changed` with the fresh list,
+    the knob goes back, and the card shows "The list changed while you were
+    looking. Here it is now." above the new confirm ('Turn off "{label}"?
+    Nothing is waiting now.' when it emptied).
+    The check and the cancel run in the same request, and the result line
+    always reports what was actually cancelled.
+
+**Flag:** none new. Both sit behind `MWP_COMPOSIO_OWNER_SWITCHES`, like the
+card. **Not dark:** that flag is already on after WP79g-2 step 3, so merging
+3b changes the live card at once. That is acceptable only because of the
+quiet baseline: no business sees a tag on the day it ships.
+
+**Deploy (RoseDen):** merge after #50 and deploy the worker and the web
+together (the web passes `expect_waiting` and the new fields through).
+
+**Rollback:** revert the merge and redeploy. The `offered` record stays in
+the file, unused and harmless.
+
+**Proof** (MetaMuse, on the pilot):
+1. RoseDen adds one kind to `MWP_COMPOSIO_WRITES`. The card shows "New"
+   only on that kind; no other kind or business gains a tag.
+2. The owner switches it, reloads, and the pill is gone.
+3. With one real item waiting, the confirm shows the same title as the
+   web queue and the phone. After the turn-off, the queue shows it as
+   cancelled and the count matches.
+
+Until then, report WP79g-3b as built, not proven.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
 | The Settings Disconnect confirm inline | WP79g-3c | the week of 2026-12-28 |
 
 ### WP79e: owner-set routines (week of 2026-12-21)

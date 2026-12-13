@@ -628,7 +628,19 @@ class WorkspaceProvisioner:
             return 404, {"error": "not_found"}
         kind = str(body.get("kind") or "")
         on = body.get("on")
+        expect = body.get("expect_waiting")
+        if expect is not None and (not isinstance(expect, int) or isinstance(expect, bool)
+                                   or expect < 0):
+            return 400, {"error": "expect_waiting_must_be_a_count"}
         listed = self._waiting(root)
+        if (on is False and expect is not None and listed is not None
+                and kind in app_switches.KINDS):
+            # WP79g-3b: the owner confirmed a list; if it changed since,
+            # nothing is saved and the card shows the list as it is now.
+            mine = self._of_kind(listed[1], kind)
+            if len(mine) != expect:
+                return 409, {"error": "waiting_changed", "waiting": len(mine),
+                             "waiting_items": self._titles(mine)}
         try:
             out = composio_writes.switch_kind(root, listed[0] if listed else None, kind, on,
                                               str(body.get("owner_id") or ""))
@@ -660,20 +672,35 @@ class WorkspaceProvisioner:
 
     def _with_waiting(self, root: Path, status: dict[str, Any]) -> dict[str, Any]:
         """WP79g-2: each kind's count of waiting items, so the card can say
-        what turning it off cancels. Left out when they can't be counted."""
-        import composio_writes
-
+        what turning it off cancels, and the first few titles (WP79g-3b).
+        Left out when they can't be counted."""
         if not any("switches" in one for one in status.get("apps", {}).values()):
             return status
         listed = self._waiting(root)
         if listed is None:
             return status
-        types = [str(a.get("type") or "") for a in listed[1]]
         for one in status["apps"].values():
             for entry in one.get("switches", []):
-                kinds = composio_writes.types_of(entry["kind"])
-                entry["waiting"] = sum(1 for t in types if t in kinds)
+                mine = self._of_kind(listed[1], entry["kind"])
+                entry["waiting"] = len(mine)
+                if mine:
+                    entry["waiting_items"] = self._titles(mine)
         return status
+
+    @staticmethod
+    def _of_kind(waiting: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
+        import composio_writes
+
+        types = composio_writes.types_of(kind)
+        return [a for a in waiting if str(a.get("type") or "") in types]
+
+    @staticmethod
+    def _titles(items: list[dict[str, Any]]) -> list[str]:
+        """WP79g-3b: the first few waiting items' short titles, oldest
+        first, as the queue lists them. Plain text, never a body."""
+        import composio_writes
+
+        return [composio_writes.short_title(a) for a in items[:composio_writes.SHOWN_TITLES]]
 
     def import_google_token(
         self, body: Mapping[str, Any]
