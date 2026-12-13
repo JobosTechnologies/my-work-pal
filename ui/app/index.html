@@ -6741,7 +6741,8 @@ Sample Co</div>
       quickbooks_customers: ['Customer email addresses', 'Saves a new billing email for a customer. Needs your PIN.'],
       hubspot: ['Deal changes', 'Changes a deal\u2019s stage, amount or close date.'],
       hubspot_records: ['New notes, tasks, contacts and deals', 'Adds them to HubSpot.'],
-      outlook: ['Email drafts', 'Saves a draft in Outlook. Nothing is sent.']
+      outlook: ['Email drafts', 'Saves a draft in Outlook. Nothing is sent.'],
+      calendly: ['Booking cancellations', 'Cancels one booking at a time; Calendly emails your guest. Needs your PIN.']
     };
     var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     var focusKind = '';
@@ -9043,7 +9044,8 @@ Sample Co</div>
         'quickbooks.invoice_message': { approve: 'Approve and add message', yes: 'Yes, add it', done: 'Message on invoice', notYet: 'Not changed.', where: 'the invoice in QuickBooks', nothing: 'Nothing was changed.', pending: 'Nothing is changed' },
         'quickbooks.customer_create': { approve: 'Approve and add customer', yes: 'Yes, add them', done: 'Customer added', notYet: 'Not added.', where: 'QuickBooks customers', nothing: 'Nothing was added.', pending: 'Nothing is added' },
         'quickbooks.record_payment': { approve: 'Approve and record payment', yes: 'Yes, record it', done: 'Payment recorded', notYet: 'Not recorded.', where: 'the invoice in QuickBooks', nothing: 'Nothing was recorded.', pending: 'Nothing is recorded' },
-        'quickbooks.customer_email': { approve: 'Approve and save email', yes: 'Yes, save it', done: 'Email saved', notYet: 'Not saved.', where: 'the customer in QuickBooks', nothing: 'Nothing was changed.', pending: 'Nothing is changed' }
+        'quickbooks.customer_email': { approve: 'Approve and save email', yes: 'Yes, save it', done: 'Email saved', notYet: 'Not saved.', where: 'the customer in QuickBooks', nothing: 'Nothing was changed.', pending: 'Nothing is changed' },
+        'calendly.cancel': { approve: 'Approve and cancel booking', yes: 'Yes, cancel the booking', done: 'Booking cancelled', notYet: 'Not cancelled.', where: 'Calendly', nothing: 'Nothing was cancelled.', pending: 'Nothing is cancelled' }
       };
       var isApp = item.kind === 'app' && Object.prototype.hasOwnProperty.call(APP_WORDS, item.app_action);
       if (isApp) kind = 'app';
@@ -9130,7 +9132,9 @@ Sample Co</div>
       }
       if (item.body) card.appendChild(make('div', 'mwp-draft', item.body));
       if (item.why) card.appendChild(make('p', 'mwp-meta', 'Why: ' + item.why));
-      if (isApp && item.undo) card.appendChild(make('p', 'mwp-meta', 'Undo: ' + item.undo));
+      // "can't be undone" / "can't be unsent" is a warning, never an "Undo:" step.
+      if (isApp && item.undo) card.appendChild(make('p', 'mwp-meta', /^can.t be un/i.test(item.undo)
+        ? item.undo.charAt(0).toUpperCase() + item.undo.slice(1) : 'Undo: ' + item.undo));
       if (isApp && item.app_action === 'quickbooks.send_invoice'){
         card.appendChild(make('p', 'mwp-meta', 'The email wording comes from QuickBooks.'));
       }

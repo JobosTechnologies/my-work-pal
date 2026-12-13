@@ -344,6 +344,8 @@ class ProbeClient:
             return EVENTS
         if slug == "CALENDLY_LIST_EVENT_INVITEES":
             return {"collection": [{"name": "Sam Lee", "email": "never-read@example.com"}]}
+        if slug == "CALENDLY_GET_EVENT":       # WP79d-2b-1: the check before a cancel
+            return {"resource": EVENTS["collection"][0]}
         raise AssertionError(slug)
 
 
@@ -362,7 +364,8 @@ def test_the_probe_is_read_only_and_prints_shapes_never_names(monkeypatch, capsy
     out = json.loads(text)
     ran = [c[0] for c in client.calls if c[0] != "GET"]
     assert ran == ["CALENDLY_GET_USER", "CALENDLY_LIST_SCHEDULED_EVENTS",
-                   "CALENDLY_LIST_EVENT_INVITEES"]
+                   "CALENDLY_LIST_EVENT_INVITEES", "CALENDLY_GET_EVENT"]
+    assert out["get_event"]["workpal_reads_event"] is True
     assert {c[2] for c in client.calls if c[0] != "GET"} == {cr.CALENDLY_VERSION}
     assert out["get_user"]["workpal_found_user_uri"] is True
     assert out["list_events"]["workpal_reads_events"] is True

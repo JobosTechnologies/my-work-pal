@@ -1096,6 +1096,10 @@ class FreeCallState:
         return self._app_write(self._bridge.propose_invoice_message, customer, message,
                                invoice_number)
 
+    def propose_booking_cancel(self, guest: str = "", day: str = "", time: str = "",
+                               reason: str = "") -> str:
+        return self._app_write(self._bridge.propose_booking_cancel, guest, day, time, reason)
+
     def propose_payment(self, customer: str, amount: str, invoice_number: str = "",
                         paid_on: str = "", method: str = "") -> str:
         return self._app_write(self._bridge.propose_payment, customer, amount, invoice_number,
