@@ -2,7 +2,9 @@
 
 Proven here, on a real sample workspace with Slack and the model faked:
 the Slack tool list is a fixed allowlist with no approve, execute,
-cancel or read-back; a proposal made in Slack waits in the queue and a
+cancel or read-back (the one way it cancels is switching a kind off,
+WP79g-3a, after the owner's typed yes to that question); a proposal made
+in Slack waits in the queue and a
 "yes" typed in Slack approves nothing; the owner's answers only ever go
 to the owner's own DM (a channel @mention included); a teammate gets one
 fixed line and no data, the model never runs for them, and the owner

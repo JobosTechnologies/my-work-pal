@@ -1854,7 +1854,8 @@ Phase C):
 - `switch_app_change(app, change, on)`: on is done at once; off with
   nothing waiting is done at once; off with items waiting asks once, and
   `apply_app_switch()` acts only on the owner's own clear yes heard after
-  the question (ten minutes; one per channel, kept on disk for Slack).
+  the question (ten minutes; one file per channel, kept on disk for Slack).
+  On a call the question must finish playing first; a clear no drops it.
 - One save path for the app, calls and Slack: `composio_writes.switch_kind`.
   Audited as "call" / "slack", never a number or user id.
 - Dark until `MWP_SWITCH_BY_VOICE=1` (with `MWP_COMPOSIO_OWNER_SWITCHES=1`).

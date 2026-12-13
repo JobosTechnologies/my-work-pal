@@ -7,7 +7,10 @@ structural, not a prompt:
 
 * The allowlist (:data:`SLACK_TOOLS`) has reads and proposals only.
   There is no approve, execute, cancel or read-back tool, so nothing the
-  model does in Slack can approve, send, book or cancel anything.
+  model does in Slack can approve, send or book anything. Slack never
+  approves or sends. It may cancel waiting items only by switching a kind
+  off (WP79g-3a, behind MWP_SWITCH_BY_VOICE), after the owner's typed yes
+  to that question.
 * ``FreeCallState.note_owner_utterance`` (the only road from words to
   the approval gateway) is never called from Slack. A "yes" typed in
   Slack changes nothing; approvals stay in the app or on a call.
@@ -45,7 +48,9 @@ def _spec(summary: str, /, **props: Any) -> dict[str, Any]:
 
 # The allowlist. Adding a tool here is a reviewed code change, and a
 # test pins the exact list. Never add approve, execute, cancel or
-# read_back: Slack cannot approve.
+# read_back: Slack cannot approve. The one way it cancels is
+# apply_app_switch (WP79g-3a): switching a kind off, after the owner's
+# typed yes to that question.
 SLACK_TOOLS: dict[str, dict[str, Any]] = {
     "morning_brief": _spec("Today's brief: schedule, inbox highlights, money, and what is waiting."),
     "review_queue": _spec("The actions waiting in the owner's review queue, with their ids."),
@@ -203,7 +208,8 @@ SLACK_TOOLS: dict[str, dict[str, Any]] = {
         app=dict(_STR, optional=True), change=dict(_STR, optional=True),
         on={"type": "boolean"}),
     "apply_app_switch": _spec(
-        "Turn off the kind of change just asked about, only after the owner's yes to it."),
+        "Turn off the kind of change just asked about, only after the owner's typed yes to that "
+        "question, in a later message. If they say no, call nothing."),
     "search_meetings": _spec(
         "Search the owner's past meeting notes to answer what was said or decided. "
         "person: a name if asked about someone. since: YYYY-MM-DD if a time frame was given.",

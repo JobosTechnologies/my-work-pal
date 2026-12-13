@@ -275,6 +275,14 @@ def waiting_of(config: Any, kind: str) -> list[dict[str, Any]] | None:
     return [a for a in waiting if a.get("type") in types]
 
 
+# What a cancelled item says, by where the owner switched its kind off.
+CANCEL_REASONS: dict[str, str] = {
+    "app": "Cancelled: you switched this kind of change off.",
+    "call": "Cancelled: you switched this kind of change off on a call.",
+    "slack": "Cancelled: you switched this kind of change off in Slack.",
+}
+
+
 def switch_kind(root: Path, config: Any, kind: Any, on: Any, actor: str,
                 env: Mapping[str, str] | None = None, via: str = "app") -> dict[str, Any]:
     """WP79g: save the owner's on/off for one kind, from the app, a call or
@@ -301,14 +309,13 @@ def switch_kind(root: Path, config: Any, kind: Any, on: Any, actor: str,
         return out
     waiting = waiting_of(config, kind) if config is not None else None
     if waiting is None:
-        out.update(cancelled=0, cancel_failed=True)
+        out.update(cancelled=0, cancel_failed=True, list_failed=True)
         return out
+    reason = CANCEL_REASONS.get(via, CANCEL_REASONS["app"])
     cancelled, failed = 0, False
     for action in waiting:
         try:
-            if state_db.cancel_waiting_action(
-                    config, str(action["id"]),
-                    reason="Cancelled: you switched this off in Settings.") is not None:
+            if state_db.cancel_waiting_action(config, str(action["id"]), reason=reason) is not None:
                 cancelled += 1
         except Exception:  # noqa: BLE001 - the choice is saved; the check is the backstop
             failed = True

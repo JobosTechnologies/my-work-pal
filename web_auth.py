@@ -2355,6 +2355,8 @@ class AuthService:
             out["cancelled"] = int(result.get("cancelled") or 0)
             if result.get("cancel_failed"):
                 out["cancel_failed"] = True
+            if result.get("list_failed"):
+                out["list_failed"] = True
         return 200, out
 
     def app_start_for(self, owner_id: str, app: str) -> tuple[int, dict]:

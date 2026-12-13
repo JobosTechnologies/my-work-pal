@@ -42,7 +42,9 @@ from typing import Any, Iterable, Mapping
 
 FLAG = "MWP_COMPOSIO_OWNER_SWITCHES"
 VOICE_FLAG = "MWP_SWITCH_BY_VOICE"     # WP79g-3a: switching on a call or in Slack
-HOLD = Path("connected-apps") / "switch-hold.json"
+# One question waiting for a yes per channel: a question asked in Slack never
+# replaces one asked on a call.
+HOLD_VIAS = ("call", "slack")
 HOLD_SECONDS = 600
 FILE = Path("connected-apps") / "switches.json"
 AUDIT = Path(".audit") / "app-switches.log"
@@ -75,6 +77,16 @@ LABELS: dict[str, str] = {
 }
 APP_NAMES: dict[str, str] = {"quickbooks": "QuickBooks", "hubspot": "HubSpot",
                              "outlook": "Outlook"}
+# What WorkPal says on a call or in Slack: works mid-sentence and names the app.
+SPOKEN: dict[str, str] = {
+    "quickbooks": "QuickBooks invoice emails",
+    "quickbooks_records": "new QuickBooks invoices and payments",
+    "quickbooks_messages": "your note on QuickBooks invoices",
+    "quickbooks_customers": "QuickBooks customer email updates",
+    "hubspot": "HubSpot deal changes",
+    "hubspot_records": "new HubSpot notes, tasks, contacts and deals",
+    "outlook": "Outlook email drafts",
+}
 
 # Kinds not built or not yet checked: the week they are due, so the app
 # never guesses a date. A kind the ceiling stops that is not listed here is
@@ -284,47 +296,90 @@ def voice_enabled(env: Mapping[str, str] | None = None) -> bool:
     return enabled(env) and str(env.get(VOICE_FLAG, "")).strip() == "1"
 
 
-def hold(root: Path, kind: str, via: str, now: float) -> None:
-    if kind not in KINDS:
-        raise SwitchRefused("That isn't a kind of change WorkPal knows.")
-    target = Path(root) / HOLD
+def hold_path(root: Path, via: str) -> Path:
+    if via not in HOLD_VIAS:
+        raise SwitchRefused("Switching by voice works only on a call or in Slack.")
+    return Path(root) / "connected-apps" / f"switch-hold.{via}.json"
+
+
+def _write_hold(target: Path, data: dict[str, Any]) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=target.name + ".", suffix=".tmp", dir=str(target.parent))
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump({"kind": kind, "via": via, "at": now}, fh)
+        json.dump(data, fh)
     os.replace(tmp, target)
 
 
-def held(root: Path, via: str, now: float) -> tuple[str, float] | None:
-    """The kind waiting for a yes on this channel, held in the last ten
-    minutes, and when it was asked."""
+def hold(root: Path, kind: str, via: str, now: float, heard: bool = True) -> None:
+    """Keep the question "turn this off?" for this channel. On a call it
+    counts as heard only once it has finished playing (mark_heard)."""
+    if kind not in KINDS:
+        raise SwitchRefused("That isn't a kind of change WorkPal knows.")
+    _write_hold(hold_path(root, via), {"kind": kind, "via": via, "at": now, "heard": heard})
+
+
+def _valid(data: Any, via: str, now: float) -> tuple[str, float, bool] | None:
     try:
-        data = json.loads((Path(root) / HOLD).read_text(encoding="utf-8"))
-        kind, at = str(data["kind"]), float(data["at"])
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        kind, at, heard = str(data["kind"]), float(data["at"]), data.get("heard") is True
+    except (ValueError, TypeError, KeyError, AttributeError):
         return None
     if data.get("via") != via or kind not in KINDS or not 0 <= now - at <= HOLD_SECONDS:
         return None
-    return kind, at
+    return kind, at, heard
 
 
-def take_hold(root: Path, via: str, now: float) -> tuple[str, float] | None:
-    """Claim the held question once, in any process (an atomic rename)."""
-    found = held(root, via, now)
-    if found is None:
+def held(root: Path, via: str, now: float) -> tuple[str, float, bool] | None:
+    """The kind waiting for a yes on this channel, held in the last ten
+    minutes, when it was asked (or finished playing), and whether the
+    owner has heard it."""
+    try:
+        data = json.loads(hold_path(root, via).read_text(encoding="utf-8"))
+    except (OSError, ValueError, SwitchRefused):
         return None
-    path = Path(root) / HOLD
+    return _valid(data, via, now)
+
+
+def mark_heard(root: Path, via: str, now: float) -> bool:
+    """The question finished playing on the call: a yes from now on counts."""
+    found = held(root, via, now)
+    if found is None or found[2]:
+        return False
+    if held(root, via, now) != found:    # replaced since the read: leave it unheard
+        return False
+    hold(root, found[0], via, now, heard=True)
+    return True
+
+
+def take_hold(root: Path, via: str, now: float, at: float) -> str | None:
+    """Claim the held question once, in any process: rename first, then act
+    only if the claimed file is the very question the yes was checked
+    against (asked at ``at``, heard). Returns its kind."""
+    try:
+        path = hold_path(root, via)
+    except SwitchRefused:
+        return None
     claimed = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.claimed")
     try:
         os.replace(path, claimed)
     except OSError:
         return None
-    claimed.unlink(missing_ok=True)
-    return found
+    try:
+        data = json.loads(claimed.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = None
+    finally:
+        claimed.unlink(missing_ok=True)
+    found = _valid(data, via, now)
+    if found is None or not found[2] or found[1] != at:
+        return None
+    return found[0]
 
 
-def drop_hold(root: Path) -> None:
-    (Path(root) / HOLD).unlink(missing_ok=True)
+def drop_hold(root: Path, via: str) -> None:
+    try:
+        hold_path(root, via).unlink(missing_ok=True)
+    except (OSError, SwitchRefused):
+        pass
 
 
 # -- the one-off step before the layer is switched on ---------------------------------------

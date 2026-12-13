@@ -6938,7 +6938,8 @@ Sample Co</div>
             var n = res.cancelled > 0 ? res.cancelled : 0;
             e.waiting = 0;
             line = 'Turned off: ' + label + '.' + (n ? ' ' + changes(n) + ' cancelled.' : '');
-            if (res.cancel_failed) line += ' A few still show as waiting. They won\u2019t run while this is off.';
+            if (res.list_failed) line += ' If anything of that kind is still waiting, it won\u2019t run while this is off.';
+            else if (res.cancel_failed) line += ' Some still show as waiting. None of them will run while this is off.';
           }
           if (saved) saved.textContent = line;
           render();

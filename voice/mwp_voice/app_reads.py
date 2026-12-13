@@ -145,10 +145,12 @@ def switches_line(env: Mapping[str, str] | None = None, *, slack: bool = False) 
     return ("- What WorkPal may suggest in the owner's connected apps: when they ask to turn a "
             "kind of change on or off (for example \"turn off QuickBooks messages\"), call "
             "switch_app_change and say what it returns. If it asks a question, ask exactly "
-            "that, and call apply_app_switch only after their clear yes. Turning a kind on "
-            "never approves anything: each change still waits for their yes."
-            + (" Switching is not an approval, so the owner's typed yes is enough for it."
-               if slack else "") + "\n")
+            "that, and call apply_app_switch only after their clear yes to it. If they say no, "
+            "call nothing. Turning a kind on never approves anything: each change still waits "
+            "for their yes."
+            + (" Switching is not an approval, so the owner's typed yes to that question is "
+               "enough for it. Switching a kind off is the one way Slack may cancel waiting "
+               "items." if slack else "") + "\n")
 
 
 def writes_line(env: Mapping[str, str] | None = None, root: Any = None) -> str:
