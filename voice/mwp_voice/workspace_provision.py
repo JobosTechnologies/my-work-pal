@@ -588,7 +588,7 @@ class WorkspaceProvisioner:
             return refusal
         business_id = str(body["business_id"]).strip()
         if step == "status":
-            return 200, composio_apps.status(root)
+            return 200, self._with_waiting(root, composio_apps.status(root))
         if step == "switch":
             return self._app_switch(root, business_id, body)
         app_key = str(body.get("app") or "")
@@ -649,20 +649,47 @@ class WorkspaceProvisioner:
         return 200, out
 
     @staticmethod
-    def _cancel_waiting_of(root: Path, types: tuple[str, ...]) -> tuple[int, bool]:
-        """Cancel this business's items of these types still waiting for a
-        decision. (count, whether anything went wrong)."""
+    def _waiting(root: Path) -> tuple[Any, list[dict[str, Any]]] | None:
+        """(config, this business's items still waiting for a decision), or
+        None when they can't be listed."""
         import config_loader
         import state_db
 
         try:
             config = config_loader.load_config(Path(root) / "company.yaml")
             if config is None:
-                return 0, True
-            waiting = state_db.list_pending_actions(config, state="requested")
-        except Exception:  # noqa: BLE001 - the choice is saved; the check is the backstop
-            logger.exception("composio apps: waiting items not listed for a switch-off")
+                return None
+            return config, state_db.list_pending_actions(config, state="requested")
+        except Exception:  # noqa: BLE001
+            logger.exception("composio apps: waiting items not listed")
+            return None
+
+    def _with_waiting(self, root: Path, status: dict[str, Any]) -> dict[str, Any]:
+        """WP79g-2: each kind's count of waiting items, so the card can say
+        what turning it off cancels. Left out when they can't be counted."""
+        import composio_writes
+
+        if not any("switches" in one for one in status.get("apps", {}).values()):
+            return status
+        listed = self._waiting(root)
+        if listed is None:
+            return status
+        types = [str(a.get("type") or "") for a in listed[1]]
+        for one in status["apps"].values():
+            for entry in one.get("switches", []):
+                kinds = composio_writes.types_of(entry["kind"])
+                entry["waiting"] = sum(1 for t in types if t in kinds)
+        return status
+
+    def _cancel_waiting_of(self, root: Path, types: tuple[str, ...]) -> tuple[int, bool]:
+        """Cancel this business's items of these types still waiting for a
+        decision. (count, whether anything went wrong)."""
+        import state_db
+
+        listed = self._waiting(root)
+        if listed is None:
             return 0, True
+        config, waiting = listed
         cancelled, failed = 0, False
         for action in waiting:
             if action.get("type") not in types:

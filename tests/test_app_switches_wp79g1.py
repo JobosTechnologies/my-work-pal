@@ -226,7 +226,7 @@ def test_switching_off_cancels_only_that_kinds_waiting_items(worker, layer):
     # The other business is untouched.
     assert not sw.path(other).exists()
     assert svc.connected_app("status", {"business_id": BIZ})[1]["apps"]["quickbooks"][
-        "switches"][2] == {"kind": "quickbooks_messages", "state": "off"}
+        "switches"][2] == {"kind": "quickbooks_messages", "state": "off", "waiting": 0}
 
 
 def test_switching_on_works_with_the_apps_switch_off_too(worker, layer, monkeypatch):

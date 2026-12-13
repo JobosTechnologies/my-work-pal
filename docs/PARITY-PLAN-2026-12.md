@@ -2007,10 +2007,106 @@ Until the proof runs, report WP79g-1 as built, not proven.
 | Gap | WP | Date |
 |---|---|---|
 | The owner's own on/off in use (today: built, dark; the flag is set with the card) | WP79g-2 | the week of 2026-12-21 |
-| The Settings card: "What WorkPal can change", one switch per kind, "2 of 4 on" per app, "Not ready yet. Coming the week of …", "Paused by WorkPal…", a "New" tag for 7 days, and before turning off: "Turning this off cancels 2 waiting items." then "Off. 2 waiting items cancelled." | WP79g-2 | the week of 2026-12-21 |
-| Turning a kind on or off on a call or in Slack ("turn off QuickBooks messages"); until then the call says where in Settings | WP79g-2 | the week of 2026-12-21 |
-| A lock that also covers a second process (today: the migration runs before the flag is set) | WP79g-2 | the week of 2026-12-21 |
+| The Settings card: "What WorkPal can change", one switch per kind, "2 of 4 on" per app, "Not ready yet. Coming the week of …", "Paused by WorkPal…", and a confirm before turning off when something is waiting | WP79g-2 (built) | the week of 2026-12-21 |
+| Turning a kind on or off on a call or in Slack ("turn off QuickBooks messages"); until then the call says where in Settings | WP79g-3 | the week of 2026-12-28 |
+| A lock that also covers a second process | WP79g-2 (built) | the week of 2026-12-21 |
 | A standing yes for recurring work (the owner's yes, shaped by the owner) | WP79e | the week of 2026-12-21 |
+
+### WP79g-2: the owner's switch card in Settings (the week of 2026-12-21)
+
+Stacked on PR #48 (WP79g-1), which is stacked on PR #47. Merge in order:
+#47, then #48, then this, rebasing onto `unified-main` after each.
+
+Split by the program manager: switching a kind by call or in Slack is
+WP79g-3, so the card and the flag don't wait on it.
+
+**Do (built):**
+
+- **The card.** Settings → Connected apps, under each connected app's
+  Disconnect row: "What WorkPal can change", "Each change still waits for
+  your yes.", "2 of 4 on", then one row per kind with its label, one line,
+  and a switch. The labels and lines are the product manager's (WP79g).
+  - "2 of 4 on" counts the kinds the owner can switch now: kinds WorkPal
+    hasn't checked, or has paused, are left out of both numbers.
+  - Not ready: the switch is locked, with "Not ready yet. Coming the week
+    of Jan 4." (from `NOT_READY_UNTIL`).
+  - Paused: the switch shows the owner's saved choice, locked, with "Paused
+    by WorkPal while we fix a problem. Your choice is saved: on."
+  - Shown only when the worker sends each kind's state, so it stays hidden
+    until the flag is on.
+- **Turning off.**
+  - Nothing waiting: it just turns off, with no confirm, because one tap
+    turns it back on.
+  - Something waiting: one inline confirm, because the cancellations can't
+    be undone: "Turn off {label}? {n} waiting will be cancelled.", with
+    "Turn off" / "Keep on" (Esc keeps it on).
+  - After: "{label} off." or "{label} off. {n} waiting cancelled." The count
+    is what the worker actually cancelled. If a cancel failed: "Some waiting
+    items couldn't be cancelled, so they won't run." (The check before the
+    claim refuses them.)
+- **Turning on:** "{label} on. Each still waits for your yes." No confirm and
+  no PIN: turning on changes nothing outside WorkPal.
+- **Save fails:** "Couldn't save. Nothing changed. Try again." The switch
+  goes back to where it was.
+- **The Apps page dialog** gets one line, not a second card: "What WorkPal
+  can change: 2 of 4 on · Change in Settings". One place to change it, so
+  the two can never disagree.
+- **Waiting counts.** The worker's status step counts each kind's items
+  still waiting for a decision, from that business's `state.db`, once per
+  status call. Nothing is written during the status read.
+- **The lock.** Every read-change-write of the switches file holds a thread
+  lock and a lock file (`switches.json.lock`; `flock` on Linux, `msvcrt` on
+  Windows), so the worker, the voice process and the migration never lose
+  each other's writes. Tested with seven real processes.
+- **Accessibility (UI designer):** `button role="switch"` with
+  `aria-checked`; locked rows use `aria-disabled` and stay focusable so the
+  reason is read out; a 44px tap area; the heading names the app for screen
+  readers; focus returns to the switch after a save.
+
+**Flag:** this package sets `MWP_COMPOSIO_OWNER_SWITCHES=1`, on every service
+that runs worker code (see WP79g-1).
+
+**Deploy (RoseDen):**
+1. #47 and #48 are merged and deployed with the flag unset, and WP79g-1's
+   migration has run (WP79g-1 deploy steps 1–4).
+2. Merge this, still with the flag unset. Deploy the worker, then the web.
+   The card stays hidden. Nothing changes.
+3. Set `MWP_COMPOSIO_OWNER_SWITCHES=1` on every service RoseDen listed in
+   WP79g-1 step 3, in one change, and restart them all. MetaMuse confirms
+   that `status` shows the same kinds on as before.
+
+**Rollback:**
+- Unset the flag everywhere and restart. The card hides and the ceiling
+  decides alone again. Kinds the owner turned off can then be offered again
+  (each still needs their yes). To keep one off, take it out of
+  `MWP_COMPOSIO_WRITES`.
+- To remove the code, revert the merge and redeploy the worker and the web.
+
+**Proof** (MetaMuse, on the pilot, through the card; it is also WP79g-1's
+proof):
+1. Before and after the flag, `status` shows the same kinds on.
+2. With one waiting and one approved item of a kind `MWP_COMPOSIO_WRITES`
+   names today (such as `quickbooks` or `hubspot`): turning it off asks
+   "Turn off {label}? 1 waiting will be cancelled.", then says "{label}
+   off. 1 waiting cancelled."
+3. The item shows cancelled in the web queue and the phone queue. Running
+   the approved item is refused with the Settings line, and nothing changes
+   in the app. The audit line has the `own_` id.
+4. On the next call it isn't offered.
+5. Turned back on, one change the owner approves runs.
+6. The QuickBooks rows show "Not ready yet" for messages and customer
+   emails, with the week.
+
+Until the proof runs, report WP79g-2 as built, not proven.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| Turning a kind on or off on a call or in Slack (on: just done; off with something waiting: one yes first) | WP79g-3 | the week of 2026-12-28 |
+| A "New" tag for 7 days on a kind that just became available, from a stamp the worker records when it first offers it (today: no tag, never a guess) | WP79g-3 | the week of 2026-12-28 |
+| Listing the waiting items in the confirm, not only their number | WP79g-3 | the week of 2026-12-28 |
+| The Settings Disconnect confirm inline, like the switch's (today: the browser's confirm box) | WP79g-3 | the week of 2026-12-28 |
 
 ### WP79e: owner-set routines (week of 2026-12-21)
 

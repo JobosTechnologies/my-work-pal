@@ -21,12 +21,13 @@ on something the owner turned off. Every change of a choice is one line in
 ``.audit/app-switches.log`` under the same root: who (the owner's id, never
 an email), which kind, on or off, and when.
 
-The lock below is per process. The migration is a separate process, so it
-runs before the layer is switched on (the worker's route answers 404 until
-then), never while owners can change their choices.
+Every read-change-write holds a thread lock and a lock file next to the
+switches file (``switches.json.lock``), so the worker, the voice process and
+the one-off migration never lose each other's writes (WP79g-2).
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -65,6 +66,37 @@ NOT_READY_UNTIL: dict[str, str] = {
 
 _OWNER = re.compile(r"^[A-Za-z0-9._:|-]{1,128}$")   # an id, never an email
 _LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _locked(root: Path):
+    """This process's thread lock and a lock file other processes honour."""
+    target = path(root)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with _LOCK, open(str(target) + ".lock", "a+b") as fh:
+        if os.name == "nt":
+            import msvcrt
+
+            fh.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+                    break
+                except OSError:   # LK_LOCK gives up after ~10s; keep waiting
+                    continue
+            try:
+                yield
+            finally:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 class SwitchRefused(ValueError):
@@ -180,7 +212,7 @@ def set_choice(root: Path, kind: str, on: bool, owner_id: str, *,
     if not _OWNER.match(owner):
         raise SwitchRefused("I couldn't tell who is signed in.")
     at = _stamp(clock)
-    with _LOCK:
+    with _locked(root):
         stored = read(root)
         if stored is None:
             # A damaged file counts as every kind off; start again from
@@ -201,7 +233,7 @@ def migrate(root: Path, allowed: Iterable[str], *, dry_run: bool = False,
     the layer on changes nothing the business has now. Choices already
     stored are left alone. Returns the kinds it wrote (or would write)."""
     allowed = [k for k in allowed if k in KINDS]
-    with _LOCK:
+    with _locked(root):
         stored = read(root)
         if stored is None:
             return []   # unreadable: left for a person to look at, never overwritten

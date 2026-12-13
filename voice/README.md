@@ -1838,6 +1838,17 @@ Phase C):
   … --root …` in the worker's shell (with `--dry-run` first): it records
   today's kinds as on, so the switch itself changes nothing.
 
+**WP79g-2: the owner's switch card.**
+
+- Settings → Connected apps shows "What WorkPal can change" under each
+  connected app: one switch per kind, "2 of 4 on", locked rows for kinds
+  not ready (with the week) or paused by WorkPal. The Apps dialog shows one
+  line with a link to Settings.
+- Turning off with items waiting asks once, naming the count; the worker's
+  status step counts them from the business's `state.db`.
+- The switches file is written under a lock file as well as a thread lock,
+  so separate processes never lose each other's writes.
+
 ## Run the proof
 
 From the repo root, with the foundation venv:
