@@ -754,8 +754,8 @@ def test_real_batch_yes_through_the_gateway_and_pin(real, monkeypatch):
     assert {real.action_state(i) for i in ids} == {"requested"}
     status, body = svc.approve_run({**ask, "pin": "135790"})
     assert status == 200 and body["total"] == 2
-    assert {real.action_state(i) for i in ids} <= {"executed", "failed"}
-    assert body["sent"] == sum(1 for i in ids if real.action_state(i) == "executed")
+    assert {real.action_state(i) for i in ids} == {"executed"}
+    assert body["sent"] == 2
 
 
 def test_business_tz_prefers_the_business_over_the_worker(monkeypatch):

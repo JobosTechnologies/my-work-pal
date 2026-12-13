@@ -1068,9 +1068,12 @@ class WorkspaceApiService:
         read = getattr(self._bridge, "email_readback", None)
         out = []
         for item in waiting:
-            if problem_of is not None and problem_of(item["id"]):
+            try:
+                if problem_of is not None and problem_of(item["id"]):
+                    continue
+                fresh = read(item["id"]) if read is not None else None
+            except Exception:  # noqa: BLE001 - an unreadable draft is not offered
                 continue
-            fresh = read(item["id"]) if read is not None else None
             if not fresh or not fresh.get("to"):
                 continue          # nothing to show, so never offered for one yes
             out.append({"id": item["id"], "who": item.get("who") or "",

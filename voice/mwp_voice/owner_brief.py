@@ -930,7 +930,7 @@ def build_for_workspace(
 
     if routines.on(env):
         meeting_lines = list(meeting_lines) + _contained(
-            lambda: routines.brief_sentences(root, config, now, tz), [])
+            lambda: routines.brief_sentences(root, config, now, routines.business_tz(config)), [])
     notes_offer = _contained(
         lambda: meeting_followup.notes_offer(config, briefing, root, now, tz)
         if meeting_notes_enabled() and briefing else None,

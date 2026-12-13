@@ -2203,6 +2203,9 @@ before trying again.", never "not sent". This is not
 **Handoff for RoseDen and MetaMuse.**
 
 - Before the proof: the owner's PIN is set on the pilot (MetaMuse checks).
+  Routines follow the business's `delivery.timezone`; the daily loop
+  follows `MWP_TIMEZONE`. RoseDen checks the two agree on the pilot before
+  setting `MWP_ROUTINES=1`.
 - Deploy: the worker, then the web service, both with the flag off.
   Then RoseDen sets `MWP_ROUTINES=1` on railway-worker and railway-web.
   No other variables. No new secrets.
