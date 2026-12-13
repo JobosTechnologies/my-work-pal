@@ -54,6 +54,9 @@ def sources_text(hub: Any, root: Any, env: Mapping[str, str] | None = None) -> s
     if any(r.id == "calendly.week" for r in apps):
         lines.append("(Calendly bookings usually also show on the owner's calendar: never "
                      "count the same meeting twice.)")
+    if any(r.app == "square" for r in apps) and any(r.app == "quickbooks" for r in apps):
+        lines.append("(Square and QuickBooks may hold the same invoice: never add their "
+                     "totals together; answer from the app the owner named.)")
     if hub.enabled():
         hub_text = hub_reads.sources_text(hub)
         if hub_text.startswith("You can look these up"):

@@ -313,6 +313,17 @@ def calendly_lines(root: str | Path, *, now: datetime, tz: Any,
     return ([spoken] if spoken else []), [shown]
 
 
+def square_lines(root: str | Path, *, now: datetime, tz: Any,
+                 env: Mapping[str, str] | None = None) -> Any:
+    """WP79d-3: Square's takings and overdue invoices. The line is made
+    once QuickBooks has answered (``render``), so a debt both hold is said
+    once."""
+    from .app_reads import _reads
+
+    zone = getattr(tz, "key", None) or str(tz)
+    return _reads().square_brief(Path(root), now=now, tz=zone, env=env)
+
+
 class AppLines(tuple):
     """(spoken, full), plus what QuickBooks answered for (``covered``),
     so the brief's own money section never says the same debt twice."""
@@ -371,6 +382,8 @@ def start(config: Any, root: str | Path, *, now: datetime, tz: Any,
         threading.Thread(target=run, name="hub-brief-hubspot", daemon=True,
                          args=("hubspot", lambda: hubspot_lines(config, root, now=now, tz=tz,
                                                                  env=env))),
+        threading.Thread(target=run, name="hub-brief-square", daemon=True,
+                         args=("square", lambda: square_lines(root, now=now, tz=tz, env=env))),
         threading.Thread(target=run, name="hub-brief-calendly", daemon=True,
                          args=("calendly", lambda: calendly_lines(root, now=now, tz=tz, env=env))),
         threading.Thread(target=run, name="hub-brief-start", daemon=True,
@@ -391,11 +404,19 @@ def start(config: Any, root: str | Path, *, now: datetime, tz: Any,
         spoken: list[str] = []
         full: list[str] = []
         # QuickBooks first (its "covered" keeps the money section from saying a
-        # debt twice), then the owner's own questions, then HubSpot, then the
-        # operator's hub questions.
+        # debt twice), then Square, then the owner's own questions, then
+        # HubSpot, then Calendly, then the operator's hub questions.
         covered = getattr(boxes.get("apps"), "covered", None)
-        for name in ("apps", "owner", "hubspot", "calendly", "hub"):
-            said, shown = boxes.get(name) or ([], [])
+        for name in ("apps", "square", "owner", "hubspot", "calendly", "hub"):
+            got = boxes.get(name)
+            if name == "square":
+                try:
+                    line, shown_line = got.render(covered) if got is not None else (None, None)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("hub brief: square failed (%s)", type(exc).__name__)
+                    line, shown_line = None, None
+                got = (([line] if line else []), ([shown_line] if shown_line else []))
+            said, shown = got or ([], [])
             if name == "owner":
                 # WP79c: a debt QuickBooks' line already said is not said again.
                 said = [line for line in said if not _says_covered(line, covered)]

@@ -77,6 +77,8 @@ APPS: dict[str, App] = {
     "outlook": App("outlook", "outlook", "Outlook", "MWP_COMPOSIO_AUTH_OUTLOOK"),
     # WP79d-2a: bookings, read only (cancel and links are WP79d-2b).
     "calendly": App("calendly", "calendly", "Calendly", "MWP_COMPOSIO_AUTH_CALENDLY"),
+    # WP79d-3: payments and invoices, read only.
+    "square": App("square", "square", "Square", "MWP_COMPOSIO_AUTH_SQUARE"),
 }
 
 

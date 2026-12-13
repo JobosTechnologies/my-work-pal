@@ -992,6 +992,344 @@ def _name_lookup(root: Path, env: Mapping[str, str] | None, http: Any = None) ->
 
     return lookup
 
+# -- Square (WP79d-3): payments and invoices, read only ------------------------------------
+#
+# Inputs from Composio's published Square toolkit (version below):
+# SQUARE_LIST_LOCATIONS takes no inputs; SQUARE_LIST_INVOICES needs
+# ``location_id`` (limit 1-200, cursor); SQUARE_LIST_PAYMENTS takes
+# begin_time / end_time (RFC 3339), location_id (else the main location
+# only), limit (1-100), cursor and sort_order. So every Square read lists the
+# locations first, then reads each one. Square gives money in the smallest
+# unit (cents). No refunds-list tool is published (a gap row, WP79d-3b).
+# The reply shapes are checked by probe_square_wp79d3.py on the worker before
+# the auth config is set; a shape WorkPal doesn't recognise is a failure.
+
+SQUARE_VERSION = "20261203_00"
+SQUARE_LOCATIONS_TOOL = "SQUARE_LIST_LOCATIONS"
+MAX_LOCATIONS = 5          # locations read in one answer
+MAX_PAYMENT_PAGES = 3      # pages of 100 payments per location
+MAX_INVOICE_PAGES = 2      # pages of 200 invoices per location
+MAX_NAMED_SQUARE = 3       # customers named in one Square answer
+_SQUARE_OWED = ("UNPAID", "PARTIALLY_PAID")   # never DRAFT, SCHEDULED or PAYMENT_PENDING
+_ZERO_DECIMAL = {"JPY", "KRW", "VND", "CLP", "ISK", "UGX", "XAF", "XOF", "PYG", "RWF"}
+_SQUARE_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_SQUARE_LOCATIONS = AppRead("square.locations", "square", "locations (Square)",
+                            SQUARE_LOCATIONS_TOOL, SQUARE_VERSION,
+                            lambda q, today, tz: {}, lambda *a, **k: "")
+
+
+def _square_money(value: Any) -> tuple[Decimal, str]:
+    """Square's {amount: 125000, currency: "USD"} as (1250.00, "USD")."""
+    if not isinstance(value, Mapping) or "amount" not in value:
+        raise ReadFailed("bad_amount")
+    currency = str(value.get("currency") or "").upper()[:3]
+    if not re.fullmatch(r"[A-Z]{3}", currency):
+        raise ReadFailed("bad_amount")
+    raw = value.get("amount")
+    if isinstance(raw, bool) or not isinstance(raw, (int, str)) or not str(raw).lstrip("-").isdigit():
+        raise ReadFailed("bad_amount")
+    amount = Decimal(int(raw))
+    return (amount if currency in _ZERO_DECIMAL else amount / 100), currency
+
+
+def square_locations(data: Any, active_only: bool = True) -> tuple[list[str], bool]:
+    """(location ids, up to MAX_LOCATIONS; were there more?). Payments are
+    read at active locations; invoices at every location, since a closed
+    shop's customers can still owe."""
+    rows = _find_rows(data, ("id", "status"))
+    if rows is None:
+        _log_shape("square", data)
+        raise ReadFailed("unknown_shape")
+    ids = [str(r["id"]) for r in rows
+           if not active_only or str(r.get("status") or "").upper() == "ACTIVE"]
+    if any(not _SQUARE_ID.match(i) for i in ids):
+        raise ReadFailed("bad_location")
+    if not ids:
+        raise ReadFailed("no_locations")
+    return ids[:MAX_LOCATIONS], len(ids) > MAX_LOCATIONS
+
+
+def _square_cursor(data: Any) -> str:
+    """The reply's next-page cursor ("" when it is the last page)."""
+    for _ in range(3):
+        if not isinstance(data, Mapping):
+            return ""
+        if data.get("cursor"):
+            return str(data["cursor"])[:512]
+        inner = data.get("data") if isinstance(data.get("data"), Mapping) else data.get("response_data")
+        data = inner
+    return ""
+
+
+def _square_empty(data: Any, key: str) -> bool:
+    """Square's own empty list: nothing at all, or the list key absent or
+    empty (Square leaves empty lists out), with no other keys but a cursor."""
+    for _ in range(3):
+        if data is None or data == {} or data == []:
+            return True
+        if not isinstance(data, Mapping):
+            return False
+        if set(data) <= {key, "cursor"} and data.get(key) in (None, []):
+            return True
+        if len(data) == 1 and next(iter(data)) in ("response_data", "data"):
+            data = next(iter(data.values()))
+            continue
+        return False
+    return False
+
+
+def _square_pages(root: Path, read: AppRead, base: Mapping[str, Any], *, pages: int,
+                  env: Mapping[str, str] | None, http: Any, active_only: bool = True,
+                  places: Any = None) -> tuple[list[Any], bool]:
+    """(every location's replies, was anything left unread?). Locations
+    first (``places``: a locations reply already read), then each
+    location's pages, following Square's cursor."""
+    if places is None:
+        places = _execute(root, _SQUARE_LOCATIONS, "", env=env, http=http)
+    locations, more = square_locations(places, active_only)
+    replies: list[Any] = []
+    for location in locations:
+        cursor = ""
+        for _page in range(pages):
+            args = {**base, "location_id": location, **({"cursor": cursor} if cursor else {})}
+            data = _execute(root, read, "", env=env, http=http, arguments=args)
+            replies.append(data)
+            cursor = _square_cursor(data)
+            if not cursor:
+                break
+        if cursor:
+            more = True
+    return replies, more
+
+
+@dataclass(frozen=True)
+class SquareInvoice:
+    customer: str
+    number: str
+    balance: Decimal
+    currency: str
+    due: date | None
+
+
+def _recipient(row: Mapping[str, Any]) -> str:
+    who = row.get("primary_recipient")
+    if not isinstance(who, Mapping):
+        return "a customer"
+    name = who.get("company_name") or " ".join(
+        str(who.get(k) or "").strip() for k in ("given_name", "family_name")).strip()
+    return _plain(name)[:NAME_CHARS].strip() or "a customer"
+
+
+def square_invoices(replies: list[Any]) -> list[SquareInvoice]:
+    """Unpaid and partly paid invoices, with what is still owed on each."""
+    out: list[SquareInvoice] = []
+    for data in replies:
+        rows = _find_rows(data, ("status", "payment_requests"))
+        if rows is None:
+            if _square_empty(data, "invoices"):
+                continue
+            _log_shape("square", data)
+            raise ReadFailed("unknown_shape")
+        for row in rows:
+            if str(row.get("status") or "").upper() not in _SQUARE_OWED:
+                continue
+            requests = row.get("payment_requests")
+            if not isinstance(requests, list) or not requests:
+                raise ReadFailed("partial_rows")
+            owed: dict[str, Decimal] = {}
+            due = None
+            for req in requests:
+                if not isinstance(req, Mapping) or "computed_amount_money" not in req:
+                    raise ReadFailed("partial_rows")
+                total, cur = _square_money(req["computed_amount_money"])
+                paid = Decimal(0)
+                if req.get("total_completed_amount_money") is not None:
+                    paid, paid_cur = _square_money(req["total_completed_amount_money"])
+                    if paid_cur != cur:
+                        raise ReadFailed("bad_amount")
+                left = total - paid
+                if left <= 0:
+                    continue
+                owed[cur] = owed.get(cur, Decimal(0)) + left
+                if req.get("due_date"):
+                    try:
+                        d = date.fromisoformat(str(req["due_date"])[:10])
+                    except ValueError:
+                        raise ReadFailed("bad_date") from None
+                    due = d if due is None else min(due, d)
+            if len(owed) > 1:
+                raise ReadFailed("bad_amount")     # one invoice, one currency
+            for cur, left in owed.items():
+                out.append(SquareInvoice(_recipient(row), _plain(row.get("invoice_number") or ""),
+                                         left, cur, due))
+    return out
+
+
+def _square_totals(invoices: list[Any], more: bool, whole: bool = False) -> str:
+    sums: dict[str, Decimal] = {}
+    for inv in invoices:
+        sums[inv.currency] = sums.get(inv.currency, Decimal(0)) + inv.balance
+    text = " and ".join(say_money(v, k, whole) for k, v in sorted(sums.items()))
+    return ("at least " + text) if more else text   # never a quietly low total
+
+
+def _late_by(inv: Any, today: date) -> str:
+    late = (today - inv.due).days
+    return f"{late} day{'s' if late != 1 else ''} late"
+
+
+def _whose(inv: Any, today: date, whole: bool) -> str:
+    """"Juniper Cafe's, $500, 22 days late"."""
+    who = f"{inv.customer}'s" if inv.customer != "a customer" else "one from a customer"
+    bits = [who, say_money(inv.balance, inv.currency, whole)]
+    if inv.due is not None:
+        bits.append(_late_by(inv, today) if inv.due < today else f"due {_day(inv.due)}")
+    return ", ".join(bits)
+
+
+def _square_owed_answer(data: Any, query: str, today: date, quiet_after: int = 14,
+                        tz: str = "UTC") -> str:
+    replies, more = data
+    invoices = square_invoices(replies)
+    least = "at least " if more else ""
+    if not invoices:
+        if more:
+            raise ReadFailed("more_pages")        # never "nobody" from part of the list
+        return "Nobody owes you on Square right now."
+    late = overdue(invoices, today)
+    n = len(invoices)
+    lines = [f"{least}{n} unpaid invoice{'s' if n != 1 else ''} on Square, "
+             f"{_square_totals(invoices, more)} in all."]
+    if late:
+        lines.append(f"{least}{len(late)} {'are' if len(late) != 1 else 'is'} overdue, "
+                     f"{_square_totals(late, more)}.")
+        named = late[:MAX_NAMED_SQUARE]
+        lines.append(f"The oldest{' I saw' if more else ''} is {_whose(named[0], today, False)}.")
+    else:
+        named = sorted(invoices, key=lambda i: -i.balance)[:MAX_NAMED_SQUARE]
+        lines.append(f"The biggest is {_whose(named[0], today, False)}.")
+    if len(named) > 1:
+        rest = [f"{i.customer} {say_money(i.balance, i.currency)}" for i in named[2:]]
+        first = named[1]
+        lines.append(f"{first.customer} also owes {say_money(first.balance, first.currency)}"
+                     + (", and " + " and ".join(rest) if rest else "") + ".")
+    return "\n".join(line[:1].upper() + line[1:] for line in lines)
+
+
+@dataclass(frozen=True)
+class Takings:
+    sums: dict
+    count: int
+    more: bool
+    counts: dict | None = None      # payments per currency (the most is said first)
+
+
+def square_takings(replies: list[Any], more: bool) -> Takings:
+    """Completed payments only, per currency (never added across currencies).
+    A refund Square records on a payment (``refunded_money``) is taken off
+    that payment; there is no refunds-list tool to read refunds by day."""
+    sums: dict[str, Decimal] = {}
+    counts: dict[str, int] = {}
+    count = 0
+    for data in replies:
+        rows = _find_rows(data, ("id", "status", "amount_money"))
+        if rows is None:
+            if _square_empty(data, "payments"):
+                continue
+            _log_shape("square", data)
+            raise ReadFailed("unknown_shape")
+        for row in rows:
+            if str(row.get("status") or "").upper() != "COMPLETED":
+                continue
+            amount, cur = _square_money(row.get("total_money") or row["amount_money"])
+            if row.get("refunded_money") is not None:
+                back, back_cur = _square_money(row["refunded_money"])
+                if back_cur != cur or back < 0 or back > amount:
+                    raise ReadFailed("bad_amount")
+                amount -= back
+                if amount == 0:
+                    continue                 # fully refunded: not a payment taken
+            sums[cur] = sums.get(cur, Decimal(0)) + amount
+            counts[cur] = counts.get(cur, 0) + 1
+            count += 1
+    return Takings(sums, count, more, counts)
+
+
+def _took(t: Takings, whole: bool = False) -> str:
+    """"$1,240 from 23 payments"; "$645, plus £10 and 1,500 JPY, from 5
+    payments" (the currency with the most payments first); "at least ..."
+    when part was unread."""
+    least = "at least " if t.more else ""
+    counts = t.counts or {}
+    order = sorted(t.sums, key=lambda k: (-counts.get(k, 0), k))
+    said = [say_money(t.sums[k], k, whole) for k in order]
+    money = said[0] if len(said) == 1 else f"{said[0]}, plus {' and '.join(said[1:])},"
+    return (f"{least}{money} from {least}{t.count} payment{'s' if t.count != 1 else ''}")
+
+
+def _square_span(query: str, today: date, tz: str) -> tuple[str, date, date]:
+    """(how it is said, first day, day after the last) in the owner's zone.
+    "today", "last week" and "week" are the owner's words; anything else
+    is yesterday (the answer always names its period)."""
+    from datetime import timedelta
+
+    words = str(query or "").lower()
+    monday = today - timedelta(days=today.weekday())
+    if "today" in words:
+        return "So far today", today, today + timedelta(days=1)
+    if "last week" in words:
+        return "Last week", monday - timedelta(days=7), monday
+    if "week" in words:
+        return "This week so far", today - timedelta(days=today.weekday()), today + timedelta(days=1)
+    return "Yesterday", today - timedelta(days=1), today
+
+
+def _rfc3339(day: date, tz: str) -> str:
+    from datetime import datetime as _dt, timezone as _tz
+    from zoneinfo import ZoneInfo
+
+    local = _dt(day.year, day.month, day.day, tzinfo=ZoneInfo(tz))
+    return local.astimezone(_tz.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _payments_args(first: date, end: date, tz: str) -> dict[str, Any]:
+    return {"begin_time": _rfc3339(first, tz), "end_time": _rfc3339(end, tz),
+            "limit": 100, "sort_order": "ASC"}
+
+
+def _square_sales_args(query: str, today: date, tz: str) -> dict[str, Any]:
+    _said, first, end = _square_span(query, today, tz)
+    return _payments_args(first, end, tz)
+
+
+def _square_sales_answer(data: Any, query: str, today: date, quiet_after: int = 14,
+                         tz: str = "UTC") -> str:
+    replies, more = data
+    said, _first, _end = _square_span(query, today, tz)
+    t = square_takings(replies, more)
+    if not t.count:
+        if more:
+            raise ReadFailed("more_pages")
+        return {"Yesterday": "No payments on Square yesterday.",
+                "So far today": "No payments on Square so far today.",
+                "Last week": "No payments on Square last week.",
+                "This week so far": "No payments on Square this week so far."}[said]
+    on = " on Square" if said in ("Yesterday", "Last week") else ""
+    return f"{said}{on}: {_took(t)}."
+
+
+def _square_fetch(root: Path, read: AppRead, query: str, *, today: date, tz: str,
+                  env: Mapping[str, str] | None, http: Any = None,
+                  arguments: Mapping[str, Any] | None = None,
+                  places: Any = None) -> tuple[list[Any], bool]:
+    if read.id == "square.owed":
+        return _square_pages(root, read, {"limit": 200}, pages=MAX_INVOICE_PAGES,
+                             env=env, http=http, active_only=False, places=places)
+    base = dict(arguments) if arguments is not None else read.arguments(query, today, tz)
+    return _square_pages(root, read, base, pages=MAX_PAYMENT_PAGES,
+                         env=env, http=http, places=places)
+
+
 READS: dict[str, AppRead] = {r.id: r for r in (
     AppRead(
         "quickbooks.owed", "quickbooks", "who owes you money (QuickBooks)",
@@ -1024,6 +1362,14 @@ READS: dict[str, AppRead] = {r.id: r for r in (
     AppRead(
         "calendly.week", "calendly", "bookings in the next 7 days (Calendly)",
         "CALENDLY_LIST_SCHEDULED_EVENTS", CALENDLY_VERSION, _week_args, _week_answer),
+    AppRead(
+        "square.owed", "square", "who owes you on Square, and what's overdue (Square)",
+        "SQUARE_LIST_INVOICES", SQUARE_VERSION, lambda q, today, tz: {"limit": 200},
+        _square_owed_answer),
+    AppRead(
+        "square.sales", "square", "how much you took: completed payments (Square)",
+        "SQUARE_LIST_PAYMENTS", SQUARE_VERSION, _square_sales_args, _square_sales_answer,
+        query_hint="yesterday, today or this week"),
 )}
 
 
@@ -1060,6 +1406,10 @@ def run(root: Path, read_id: str, query: str = "", *, today: date, tz: str = "UT
         raise ReadFailed("not_listed")
     if not on(env):
         raise ReadFailed("off")
+    if read.app == "square":
+        # Every location, then each one's pages (Square reads one location at a time).
+        data = _square_fetch(Path(root), read, query, today=today, tz=tz, env=env, http=http)
+        return read, read.answer(data, query, today, quiet_after, tz)
     data = _execute(Path(root), read, query, env=env, http=http, today=today, tz=tz)
     if read.id == "hubspot.deals":
         # The owner's own stage names (WP79b-3), as a read-back would say them.
@@ -1101,9 +1451,11 @@ def _execute(root: Path, read: AppRead, query: str, *, env: Mapping[str, str] | 
 @dataclass(frozen=True)
 class Covered:
     """What QuickBooks answered for in the brief: the overdue invoices'
-    numbers and customers, so the brief says each debt once."""
+    numbers and customers, so the brief says each debt once; ``debts``
+    (customer, amount, due day) lets Square's line skip the same debt."""
     numbers: frozenset
     customers: frozenset
+    debts: frozenset = frozenset()
 
 
 def brief_line(root: Path | None, *, today: date, env: Mapping[str, str] | None = None,
@@ -1124,7 +1476,9 @@ def brief_line(root: Path | None, *, today: date, env: Mapping[str, str] | None 
         return None, cant
     if covered is not None:
         covered.append(Covered(frozenset(i.number.lower() for i in late if i.number),
-                               frozenset(i.customer.lower() for i in late)))
+                               frozenset(i.customer.lower() for i in late),
+                               frozenset((i.customer.lower()[:NAME_CHARS].strip(), i.balance, i.due,
+                           i.currency) for i in late)))
     if not late:
         return None, "From QuickBooks: nothing is overdue."
 
@@ -1220,6 +1574,135 @@ def calendly_brief_line(root: Path | None, *, now: Any, tz: str,
         line += (f" {who} cancelled the {b.kind} {on} at {say_clock(b.start)}." if who else
                  f" The {b.kind} {on} at {say_clock(b.start)} was cancelled.")
     return line, line
+
+
+@dataclass(frozen=True)
+class SquareBrief:
+    """What Square answered for the brief; the line is made by ``render``
+    once QuickBooks has answered, so a debt both apps hold is said once."""
+    label: str                         # "yesterday", "Friday to Sunday"
+    takings: Takings | None            # None: the payments read failed
+    late: tuple                        # overdue SquareInvoices, oldest first
+    late_more: bool
+    invoices_failed: bool
+    today: date
+
+    def render(self, covered: Any = None) -> tuple[str | None, str]:
+        """(spoken line or None, app line). ``covered`` is QuickBooks'
+        ``Covered`` when its line answered."""
+        if self.takings is None and self.invoices_failed:
+            return None, "I couldn't get a clear answer from Square today."
+        debts = getattr(covered, "debts", frozenset()) or frozenset()
+        # The same customer, amount and due day (and currency, when
+        # QuickBooks names one) is the same debt.
+        late = [i for i in self.late
+                if (i.customer.lower(), i.balance, i.due, i.currency) not in debts
+                and (i.customer.lower(), i.balance, i.due, "") not in debts]
+        oldest = "oldest I saw" if self.late_more else "oldest"
+        also = bool(debts)
+
+        def line(whole: bool, speak: bool) -> str | None:
+            parts: list[str] = []
+            t = self.takings
+            if t is not None and t.count:
+                parts.append(f"{self.label} you took {_took(t, whole)}.")
+            elif t is not None and not speak:
+                if t.more:
+                    parts.append("I couldn't read all your Square payments today.")
+                else:
+                    parts.append(f"no payments {self.label}.")
+            elif t is None and not speak:
+                parts.append("I couldn't read your Square payments today.")
+            if late:
+                n = len(late)
+                total = _square_totals(late, self.late_more, whole)
+                least = "at least " if self.late_more else ""
+                if also:
+                    if n == 1 and not self.late_more:
+                        i = late[0]
+                        bit = (f"1 overdue invoice, {say_money(i.balance, i.currency, whole)}, "
+                               f"from {i.customer}.")
+                    else:
+                        bit = (f"{least}{n} overdue invoices, {total} in all. The {oldest} is "
+                               f"{_whose(late[0], self.today, whole)}.")
+                    parts.append(("Also on Square: " if parts else "") + bit)
+                else:
+                    verb = "invoice is" if n == 1 and not self.late_more else "invoices are"
+                    parts.append(f"{least}{n} {verb} overdue, {total} in all. "
+                                 f"The {oldest} is {_whose(late[0], self.today, whole)}.")
+            elif not speak:
+                if self.invoices_failed:
+                    parts.append("I couldn't read your Square invoices today.")
+                elif self.late_more and not self.late:
+                    parts.append("I couldn't read all your Square invoices today.")
+                elif not self.late:
+                    parts.append("Nothing is overdue.")
+            if not parts:
+                return None
+            text = " ".join([parts[0]] + [p[:1].upper() + p[1:] for p in parts[1:]])
+            if also and late and len(parts) == 1:
+                return "Also on Square: " + text
+            return "From Square: " + text
+
+        spoken = line(True, True)
+        shown = line(False, False) or "From Square: nothing new."
+        return spoken, shown
+
+
+def square_brief(root: Path | None, *, now: Any, tz: str, env: Mapping[str, str] | None = None,
+                 http: Any = None) -> SquareBrief | None:
+    """Square's part of the brief (takings since the last working day and
+    overdue invoices), or None when Square isn't connected. Built in code."""
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+
+    if "square.sales" not in {r.id for r in connected_reads(root, env)}:
+        return None
+    today = now.astimezone(ZoneInfo(tz)).date()
+    monday = today.weekday() == 0
+    first = today - timedelta(days=3 if monday else 1)      # Monday: since Friday
+    label = "from Friday to Sunday" if monday else "yesterday"
+    try:
+        places = _execute(Path(root), _SQUARE_LOCATIONS, "", env=env, http=http)
+    except ReadFailed as exc:
+        logger.warning("app brief: square locations failed (%s)", exc.kind)
+        return SquareBrief(label, None, (), False, True, today)
+    def sales() -> Takings | None:
+        try:
+            replies, more = _square_fetch(Path(root), READS["square.sales"], "", today=today,
+                                          tz=tz, env=env, http=http, places=places,
+                                          arguments=_payments_args(first, today, tz))
+            return square_takings(replies, more)
+        except ReadFailed as exc:
+            logger.warning("app brief: square.sales failed (%s)", exc.kind)
+            return None
+
+    def owed() -> tuple[list, bool] | None:
+        try:
+            replies, more = _square_fetch(Path(root), READS["square.owed"], "", today=today,
+                                          tz=tz, env=env, http=http, places=places)
+            return overdue(square_invoices(replies), today), more
+        except ReadFailed as exc:
+            logger.warning("app brief: square.owed failed (%s)", exc.kind)
+            return None
+
+    # Side by side: the brief's budget covers every source at once.
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="square-brief") as pool:
+        got_sales, got_owed = pool.submit(sales), pool.submit(owed)
+        takings, debts = got_sales.result(), got_owed.result()
+    late, late_more = debts if debts is not None else ([], False)
+    return SquareBrief(label, takings, tuple(late), late_more, debts is None, today)
+
+
+def square_brief_line(root: Path | None, *, now: Any, tz: str,
+                      env: Mapping[str, str] | None = None, http: Any = None,
+                      covered: Any = None) -> tuple[str | None, str] | None:
+    """(spoken line or None, app line) for Square, or None when it isn't
+    connected."""
+    got = square_brief(root, now=now, tz=tz, env=env, http=http)
+    return None if got is None else got.render(covered)
 
 
 def quiet_after(config: Any) -> int:

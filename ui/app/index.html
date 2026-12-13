@@ -3426,6 +3426,21 @@ Sample Co</div>
                 <span class="app-card__connect">Connect</span>
               </div>
             </article>
+            <article class="app-card" data-app-tile data-app-key="square" data-name="square payments sales takings tips receipts till invoices card reader point of sale pos" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Square details">
+              <div class="app-card__head">
+                <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="2.5" width="19" height="19" rx="4.5" fill="#1A1A1A" stroke="#fff" stroke-opacity=".2" stroke-width="1"/><rect x="7.5" y="7.5" width="9" height="9" rx="1.6" fill="none" stroke="#fff" stroke-width="2"/></svg></span>
+                <div class="app-card__titles">
+                  <span class="app-card__name">Square</span>
+                  <span class="app-card__sub">Payments and invoices</span>
+                </div>
+                <span class="app-status app-status--off"><span class="app-status__dot"></span>Available</span>
+              </div>
+              <span class="app-card__use">WorkPal tells you what you took and who owes you on Square.</span>
+              <div class="app-card__foot">
+                <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Reads only &middot; nothing changes without your yes</span>
+                <span class="app-card__connect">Connect</span>
+              </div>
+            </article>
             <article class="app-card" data-app-tile data-app-key="stripe" data-name="stripe payments cards charges" tabindex="0" role="button" aria-haspopup="dialog" aria-label="Stripe details">
               <div class="app-card__head">
                 <span class="app-card__mark"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="4" fill="#635BFF"/><text x="12" y="16.9" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="12" font-weight="700" fill="#fff">S</text></svg></span>
@@ -5784,6 +5799,8 @@ Sample Co</div>
                       "change": ["Creates and updates records when you ask"] },
       "zoho":       { "read": ["Your leads, contacts and deals"],
                       "change": ["Adds new leads and updates deals when you ask"] },
+      "square":     { "read": ["What you took: completed payments", "Unpaid and overdue invoices"],
+                      "change": ["Nothing yet. WorkPal can’t charge, refund or change anything in Square."] },
       "calendly":   { "read": ["New bookings and cancellations", "Your bookings this week"],
                       "change": ["Nothing yet. Next: cancel a booking or send a one-time booking link, only after your yes."] },
       "mailchimp":  { "read": ["Your audiences and campaigns, and how they did"],
@@ -6578,6 +6595,18 @@ Sample Co</div>
         ],
         connected: 'Calendly is connected. Ask WorkPal “what’s booked this week?” on a call or in Slack. Your next brief includes new bookings and cancellations.',
         stops: 'WorkPal stops reading your bookings. Nothing in Calendly changes.'
+      },
+      square: {
+        name: 'Square',
+        body: 'WorkPal connects to Square through Composio, our connection partner. Next, Square asks you to sign in.',
+        data: [
+          'WorkPal only reads your payments and invoices. It can’t charge, refund or change anything.',
+          'Your morning brief says yesterday’s takings out loud. Worth knowing if you take the call on speaker.',
+          'Composio holds the connection and passes WorkPal’s requests to Square.',
+          'Disconnect any time in Settings.'
+        ],
+        connected: 'Square is connected. Ask WorkPal “how much did I take yesterday?” or “who owes me on Square?” on a call or in Slack. Your next brief includes yesterday’s takings and overdue invoices.',
+        stops: 'WorkPal stops reading your payments and invoices. Nothing in Square changes.'
       }
     };
     var state = null;
