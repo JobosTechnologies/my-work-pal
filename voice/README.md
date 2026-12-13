@@ -1867,8 +1867,10 @@ Phase C):
   ceiling allows later is "New" for 7 days or until the owner switches it.
 - Status adds up to three `waiting_items` per kind (the queue's title,
   plain text, near 60 characters, never a body). The card's confirm lists
-  them and sends `expect_waiting`; if the list changed, the worker answers
-  409 `waiting_changed` with the fresh list and nothing is saved.
+  them and sends back the count and a fingerprint of which items it showed
+  (`expect_waiting`, `expect_key`); if the list changed, the worker answers
+  409 `waiting_changed` with the fresh list and nothing is saved. Otherwise
+  only the items shown are cancelled.
 - Behind `MWP_COMPOSIO_OWNER_SWITCHES` (live once WP79g-2 is on).
 
 ## Run the proof

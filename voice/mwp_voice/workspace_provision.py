@@ -48,6 +48,7 @@ from .business_registry import BusinessRecord, FileBusinessRegistry
 from .voice_config import OPENING_STYLES
 
 logger = logging.getLogger("mwp_voice.workspace_provision")
+_KEY = re.compile(r"[0-9a-f]{16}")   # WP79g-3b: which waiting items the owner saw
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _DEFAULT_TEMPLATES_DIR = _REPO_ROOT / "shared" / "config"
@@ -632,18 +633,28 @@ class WorkspaceProvisioner:
         if expect is not None and (not isinstance(expect, int) or isinstance(expect, bool)
                                    or expect < 0):
             return 400, {"error": "expect_waiting_must_be_a_count"}
+        key = body.get("expect_key")
+        if key is not None and not (isinstance(key, str) and _KEY.fullmatch(key)):
+            return 400, {"error": "expect_key_must_be_a_key"}
         listed = self._waiting(root)
-        if (on is False and expect is not None and listed is not None
+        only = None
+        if (on is False and (expect is not None or key is not None) and listed is not None
                 and kind in app_switches.KINDS):
-            # WP79g-3b: the owner confirmed a list; if it changed since,
-            # nothing is saved and the card shows the list as it is now.
+            # WP79g-3b: the owner confirmed a list. If it changed since (by
+            # count or by which items), nothing is saved and the card shows
+            # it as it is now. Otherwise only the items shown are cancelled.
             mine = self._of_kind(listed[1], kind)
-            if len(mine) != expect:
-                return 409, {"error": "waiting_changed", "waiting": len(mine),
-                             "waiting_items": self._titles(mine)}
+            if ((expect is not None and len(mine) != expect)
+                    or (key is not None and self._key(mine) != key)):
+                changed = {"error": "waiting_changed", "waiting": len(mine),
+                           "waiting_items": self._titles(mine)}
+                if mine:
+                    changed["waiting_key"] = self._key(mine)
+                return 409, changed
+            only = [str(a.get("id")) for a in mine]
         try:
             out = composio_writes.switch_kind(root, listed[0] if listed else None, kind, on,
-                                              str(body.get("owner_id") or ""))
+                                              str(body.get("owner_id") or ""), only=only)
         except composio_writes.SwitchBlocked as exc:
             if exc.code in ("not_ready", "paused"):
                 return 409, {"error": exc.code}
@@ -685,6 +696,7 @@ class WorkspaceProvisioner:
                 entry["waiting"] = len(mine)
                 if mine:
                     entry["waiting_items"] = self._titles(mine)
+                    entry["waiting_key"] = self._key(mine)
         return status
 
     @staticmethod
@@ -693,6 +705,15 @@ class WorkspaceProvisioner:
 
         types = composio_writes.types_of(kind)
         return [a for a in waiting if str(a.get("type") or "") in types]
+
+    @staticmethod
+    def _key(items: list[dict[str, Any]]) -> str:
+        """WP79g-3b: a short fingerprint of exactly which items are waiting,
+        so the card can say "these" without the page ever holding ids."""
+        import hashlib
+
+        ids = "\n".join(sorted(str(a.get("id")) for a in items))
+        return hashlib.sha256(ids.encode("utf-8")).hexdigest()[:16]
 
     @staticmethod
     def _titles(items: list[dict[str, Any]]) -> list[str]:

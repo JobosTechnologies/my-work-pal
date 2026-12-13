@@ -2290,6 +2290,9 @@ class AuthService:
                 titles = cls._clean_titles(one.get("waiting_items"))
                 if titles:
                     entry["waiting_items"] = titles
+                key = one.get("waiting_key")
+                if isinstance(key, str) and re.fullmatch(r"[0-9a-f]{16}", key):
+                    entry["waiting_key"] = key
             if one["state"] in ("on", "off") and one.get("new") is True:
                 entry["new"] = True
             out.append(entry)
@@ -2349,7 +2352,7 @@ class AuthService:
         return 200, {"apps": out}
 
     def app_switch_for(self, owner_id: str, kind: Any, on: Any,
-                       expect_waiting: Any = None) -> tuple[int, dict]:
+                       expect_waiting: Any = None, expect_key: Any = None) -> tuple[int, dict]:
         """(status, payload) for POST /api/apps/switch (WP79g). The owner's
         own on/off for one kind of change; the business is always the
         signed-in owner's. Works with the apps switch off: turning a kind
@@ -2362,12 +2365,17 @@ class AuthService:
                 not isinstance(expect_waiting, int) or isinstance(expect_waiting, bool)
                 or not 0 <= expect_waiting < 10000):
             return 400, {"error": "expect_waiting_must_be_a_count"}
+        if expect_key is not None and not (
+                isinstance(expect_key, str) and re.fullmatch(r"[0-9a-f]{16}", expect_key)):
+            return 400, {"error": "expect_key_must_be_a_key"}
         client, business_id = self._google_data_road(owner_id)
         if client is None or business_id is None:
             return 503, {"error": "not_ready"}
         body = {"business_id": business_id, "kind": kind, "on": on, "owner_id": owner_id}
         if expect_waiting is not None and not on:
             body["expect_waiting"] = expect_waiting
+        if expect_key is not None and not on:
+            body["expect_key"] = expect_key
         try:
             status, result = client.connected_app("switch", body)
         except WorkerApiUnreachable:
@@ -2381,6 +2389,9 @@ class AuthService:
             titles = self._clean_titles(result.get("waiting_items"))
             if titles:
                 changed["waiting_items"] = titles
+            key = result.get("waiting_key")
+            if isinstance(key, str) and re.fullmatch(r"[0-9a-f]{16}", key):
+                changed["waiting_key"] = key
             return 409, changed
         if status in (400, 404, 409):
             return status, {"error": str(result.get("error") or "refused")}

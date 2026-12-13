@@ -2248,18 +2248,23 @@ status only; calls and Slack are unchanged.
 
 - **"New" tag (program manager: lazily, per kind).** `switches.json` gains
   `offered: {kind: time first offered}`.
-  - The first status read with no record writes every kind allowed now as
-    the quiet baseline (0). No business sees a burst of tags.
+  - The first status read with no record writes every kind that is
+    allowed or built (paused ones too) as the quiet baseline (0). No
+    business sees a burst of tags, even if the ceiling is empty or partial
+    on that first read (code review).
   - After that, a kind the ceiling newly allows gets the time it was first
     seen. A kind that leaves the ceiling and comes back keeps its first
     time, so it is never tagged twice.
   - A kind is "New" while it is allowed (never not ready or paused), was
     first offered less than 7 days ago (product manager), and the owner
-    hasn't switched it since.
+    hasn't switched it since. A migration or recovery entry is not the
+    owner touching it. The card clears the pill as soon as the owner's
+    switch saves.
   - The record is written under the same lock as the switches, atomically.
     Every write (`set_choice`, `migrate`) keeps it. If it can't be read or
     saved, no tag shows: never a guess.
-  - The card shows a small "New" pill next to the label. Screen readers
+  - The card shows a small "New" pill (`mwp-badge--new`, added to the
+    design system) next to the label. Screen readers
     hear "New: WorkPal can now suggest this." Nothing near it says on or
     ready: "New" never means it is switched on.
 - **Waiting items in the confirm (product manager's words).**
@@ -2270,34 +2275,56 @@ status only; calls and Slack are unchanged.
   - The confirm reads: 'Turn off "{label}"?' / "This cancels {n} waiting
     changes:" / up to three titles / "…and {n−3} more" when there are more
     / "None of these have gone out. Cancelled changes can't be brought
-    back." "Keep on" has the focus.
-  - **The confirm and the cancel agree (program manager: the 409).** The
-    card sends the count it showed. If the list changed since, nothing is
-    saved: the worker answers 409 `waiting_changed` with the fresh list,
-    the knob goes back, and the card shows "The list changed while you were
-    looking. Here it is now." above the new confirm ('Turn off "{label}"?
-    Nothing is waiting now.' when it emptied).
-    The check and the cancel run in the same request, and the result line
-    always reports what was actually cancelled.
+    back." For one item: "This hasn't gone out. A cancelled change can't
+    be brought back." With no titles, the count line ends in a full stop,
+    not a colon.
+  - Buttons (UI designer): "Keep on" (secondary) comes first on screen and
+    in tab order, and has the focus. "Turn off" uses the new
+    `mwp-btn--danger` style, never the amber primary, because it can't be
+    undone.
+  - **The confirm and the cancel agree (program manager and code review).**
+    Status sends a short fingerprint of exactly which items are waiting
+    (`waiting_key`, a hash, so the page never holds ids). The card sends
+    back the count and the fingerprint it showed.
+    - If the list changed since, by count or by which items, nothing is
+      saved: the worker answers 409 `waiting_changed` with the fresh list,
+      the knob goes back, and the card shows "The list changed while you
+      were looking. Here it is now." above the new confirm ('Turn off
+      "{label}"? Nothing is waiting now.' when it emptied).
+    - Otherwise only the items shown are cancelled. Anything queued after
+      the check stays waiting, and the check before the claim refuses it
+      while the kind is off. So the owner never loses an item they didn't
+      see.
 
 **Flag:** none new. Both sit behind `MWP_COMPOSIO_OWNER_SWITCHES`, like the
 card. **Not dark:** that flag is already on after WP79g-2 step 3, so merging
 3b changes the live card at once. That is acceptable only because of the
 quiet baseline: no business sees a tag on the day it ships.
 
-**Deploy (RoseDen):** merge after #50 and deploy the worker and the web
-together (the web passes `expect_waiting` and the new fields through).
+**Deploy (RoseDen):** merge after #50. Deploy the worker first, then the
+web. Both mixed versions are safe: an old web sends no check and drops the
+new fields; an old worker ignores the check. **Not dark:** it is live the
+moment it is deployed if `MWP_COMPOSIO_OWNER_SWITCHES=1` (WP79g-2 step 3).
+RoseDen confirms that variable's live value before deploying.
 
 **Rollback:** revert the merge and redeploy. The `offered` record stays in
 the file, unused and harmless.
 
-**Proof** (MetaMuse, on the pilot):
-1. RoseDen adds one kind to `MWP_COMPOSIO_WRITES`. The card shows "New"
-   only on that kind; no other kind or business gains a tag.
-2. The owner switches it, reloads, and the pill is gone.
-3. With one real item waiting, the confirm shows the same title as the
+**Proof** (MetaMuse, on the pilot; the order matters):
+1. After the deploy, the owner opens Settings once, so the quiet baseline
+   is written. No pill shows.
+2. Only then does RoseDen add one kind to `MWP_COMPOSIO_WRITES`, a kind
+   never offered on the pilot. The card shows "New" only on that kind.
+   RoseDen checks on the volume that no other business gained a tag.
+3. The owner switches it: the pill goes at once, and stays gone after a
+   reload.
+4. With one real item waiting, the confirm shows the same title as the
    web queue and the phone. After the turn-off, the queue shows it as
    cancelled and the count matches.
+5. The 409: open the confirm, queue one more real item from a call, then
+   press Turn off. "The list changed while you were looking. Here it is
+   now." appears, nothing is cancelled, and the web queue still shows both
+   items waiting.
 
 Until then, report WP79g-3b as built, not proven.
 

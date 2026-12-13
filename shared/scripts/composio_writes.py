@@ -243,7 +243,8 @@ def switches(root: Path, env: Mapping[str, str] | None = None) -> dict[str, list
     allowed = set(allowed_kinds(env))
     mine = app_switches.choices(Path(root))
     try:
-        fresh = app_switches.new_kinds(Path(root), allowed, time.time())
+        built = [k for k in app_switches.KINDS if blocked(k) != "not_ready"]
+        fresh = app_switches.new_kinds(Path(root), allowed, time.time(), built)
     except Exception:  # noqa: BLE001 - a tag is never worth a failed status
         logger.exception("app switches: new kinds not worked out")
         fresh = set()
@@ -312,14 +313,18 @@ CANCEL_REASONS: dict[str, str] = {
 
 
 def switch_kind(root: Path, config: Any, kind: Any, on: Any, actor: str,
-                env: Mapping[str, str] | None = None, via: str = "app") -> dict[str, Any]:
+                env: Mapping[str, str] | None = None, via: str = "app",
+                only: Any = None) -> dict[str, Any]:
     """WP79g: save the owner's on/off for one kind, from the app, a call or
     Slack. "On" only means WorkPal may propose it; every change still waits
     for the owner's yes. Turning on a kind WorkPal hasn't checked here is
     refused (a stored "on" would switch it on later without the owner
     choosing again). Turning off always saves, then cancels this business's
     waiting items of that kind; anything already approved is refused by the
-    check before the claim. Raises SwitchBlocked."""
+    check before the claim. Given ``only`` (the ids the owner was shown,
+    WP79g-3b), only those are cancelled: anything queued since stays
+    waiting, and the check before the claim refuses it while this is off.
+    Raises SwitchBlocked."""
     import state_db
 
     if kind not in app_switches.KINDS:
@@ -339,6 +344,9 @@ def switch_kind(root: Path, config: Any, kind: Any, on: Any, actor: str,
     if waiting is None:
         out.update(cancelled=0, cancel_failed=True, list_failed=True)
         return out
+    if only is not None:
+        shown = {str(i) for i in only}
+        waiting = [a for a in waiting if str(a.get("id")) in shown]
     reason = CANCEL_REASONS.get(via, CANCEL_REASONS["app"])
     cancelled, failed = 0, False
     for action in waiting:

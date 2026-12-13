@@ -325,17 +325,21 @@ def _epoch(at: Any) -> float | None:
         return None
 
 
-def note_offered(root: Path, allowed: Iterable[str], now: float) -> dict[str, float] | None:
+def note_offered(root: Path, allowed: Iterable[str], now: float,
+                 built: Iterable[str] = ()) -> dict[str, float] | None:
     """When each kind was first offered here, recording any kind allowed now
-    that has no time yet. None when it can't be read or saved (no tags)."""
+    that has no time yet. The quiet baseline covers every kind allowed or
+    built (paused ones too), so a ceiling that is empty or partial on the
+    first read never causes a burst of tags later. None when it can't be
+    read or saved (no tags)."""
     allowed = [k for k in allowed if k in KINDS]
     with _locked(root):
         found = _read_all(root)
         if found is None:
             return None
         stored, offered = found
-        if offered is None:
-            offered = {k: 0.0 for k in allowed}            # the quiet baseline
+        if offered is None:                                 # the quiet baseline
+            offered = {k: 0.0 for k in KINDS if k in set(allowed) | set(built)}
         elif all(k in offered for k in allowed):
             return offered
         else:
@@ -344,11 +348,12 @@ def note_offered(root: Path, allowed: Iterable[str], now: float) -> dict[str, fl
         return offered
 
 
-def new_kinds(root: Path, allowed: Iterable[str], now: float) -> set[str]:
+def new_kinds(root: Path, allowed: Iterable[str], now: float,
+              built: Iterable[str] = ()) -> set[str]:
     """The kinds to tag "New": allowed now, first offered less than a week
     ago (never the baseline), and not touched by the owner since."""
     allowed = [k for k in allowed if k in KINDS]
-    offered = note_offered(root, allowed, now)
+    offered = note_offered(root, allowed, now, built)
     stored = read(root)
     if not offered or stored is None:
         return set()
@@ -358,9 +363,10 @@ def new_kinds(root: Path, allowed: Iterable[str], now: float) -> set[str]:
         if first <= 0 or not 0 <= now - first < NEW_SECONDS:
             continue
         entry = stored.get(kind)
-        touched = _epoch(entry.get("at")) if entry else None
-        if entry and (touched is None or touched >= int(first)):
-            continue   # the owner switched it since it was offered
+        if entry and entry.get("by") not in ("migrated", "recovered"):
+            touched = _epoch(entry.get("at"))
+            if touched is None or touched >= int(first):
+                continue   # the owner switched it since it was offered
         out.add(kind)
     return out
 

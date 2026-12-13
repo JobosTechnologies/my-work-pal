@@ -185,12 +185,17 @@ PAGE = (ROOT / "ui" / "app" / "index.html").read_text(encoding="utf-8")
 
 @pytest.mark.parametrize("words", [
     "'New: WorkPal can now suggest this.'",
-    "'This cancels ' + changes(n) + ':'",
+    "'This cancels ' + changes(n) + (titles.length ? ':' : '.')",
+    "This hasn\\u2019t gone out. A cancelled change can\\u2019t be brought back.",
+    "e.new = false;",
+    "payload.expect_key = expect.key",
+    "'mwp-btn mwp-btn--danger', 'Turn off'",
+    "'mwp-badge mwp-badge--new'",
     "'\\u2026and ' + (n - titles.length) + ' more'",
     "None of these have gone out. Cancelled changes can\\u2019t be brought back.",
     "The list changed while you were looking. Here it is now.",
     "\\u201d? Nothing is waiting now.'",
-    "payload.expect_waiting = expect",
+    "payload.expect_waiting = expect.n",
 ])
 def test_the_card_uses_the_agreed_words(words):
     assert words in PAGE
@@ -203,3 +208,106 @@ def test_titles_are_shown_as_text_never_markup():
     assert "innerHTML" not in card and "insertAdjacentHTML" not in card
     assert "make('li', '', String(t))" in card
     assert "no.focus();   // the safe choice" in card
+    assert card.index("actions.appendChild(no);") < card.index("actions.appendChild(yes);")
+    assert "ul.setAttribute('role', 'list')" in card
+
+
+def test_the_baseline_covers_a_paused_kind_so_it_is_never_new_later(qb, layer, monkeypatch):
+    bridge, *_ = qb
+    monkeypatch.setenv(cw.FLAG, "outlook,quickbooks")         # HubSpot paused on day one
+    cw.switches(bridge.root)
+    monkeypatch.setenv(cw.FLAG, ALL)                          # back on
+    states = {e["kind"]: e for app in cw.switches(bridge.root).values() for e in app}
+    assert not states["hubspot"].get("new")
+
+
+def test_an_empty_ceiling_on_day_one_causes_no_burst_later(qb, layer, monkeypatch):
+    bridge, *_ = qb
+    monkeypatch.setenv(cw.FLAG, "")
+    cw.switches(bridge.root)
+    monkeypatch.setenv(cw.FLAG, ALL)
+    assert not any(e.get("new") for app in cw.switches(bridge.root).values() for e in app)
+
+
+def test_a_migration_run_does_not_clear_the_tag(tmp_path, layer):
+    sw.new_kinds(tmp_path, ["quickbooks"], T0)
+    sw.new_kinds(tmp_path, ["quickbooks", "outlook"], T0 + 60)
+    sw.migrate(tmp_path, ["outlook"], clock=T0 + 120)
+    assert sw.new_kinds(tmp_path, ["quickbooks", "outlook"], T0 + 180) == {"outlook"}
+
+
+def test_the_same_count_but_different_items_is_refused(worker, layer):
+    svc, bridge, *_ = worker
+    first, _ = _queue(bridge)
+    apps = svc.connected_app("status", {"business_id": BIZ})[1]["apps"]
+    shown = {e["kind"]: e for e in apps["quickbooks"]["switches"]}["quickbooks_messages"]
+    assert shown["waiting"] == 1 and len(shown["waiting_key"]) == 16
+    # The owner looks at [first]; it is cancelled elsewhere and another arrives.
+    state_db.cancel_waiting_action(bridge._config, first, reason="test")
+    other, _ = _queue(bridge, text="A different note the owner never saw.", number="1051")
+    body = {"business_id": BIZ, "kind": "quickbooks_messages", "on": False, "owner_id": OWNER,
+            "expect_waiting": 1, "expect_key": shown["waiting_key"]}
+    status, out = svc.connected_app("switch", body)
+    assert status == 409 and out["waiting"] == 1 and out["waiting_key"] != shown["waiting_key"]
+    assert state_db.get_pending_action(bridge._config, other)["state"] == "requested"
+    status, out = svc.connected_app("switch", {**body, "expect_key": out["waiting_key"]})
+    assert status == 200 and out["cancelled"] == 1
+
+
+def test_only_the_items_shown_are_cancelled(qb, layer):
+    bridge, *_ = qb
+    shown, _ = _queue(bridge)
+    later, _ = _queue(bridge, text="Queued after the owner looked.", number="1051")
+    out = cw.switch_kind(bridge.root, bridge._config, "quickbooks_messages", False, OWNER,
+                         only=[shown])
+    assert out["cancelled"] == 1
+    assert state_db.get_pending_action(bridge._config, shown)["state"] == "cancelled"
+    # The later one stays waiting, and won't run while this is off.
+    assert state_db.get_pending_action(bridge._config, later)["state"] == "requested"
+    assert not cw.type_on(cw.INVOICE_MESSAGE, root=bridge.root)
+
+
+def test_turning_on_skips_the_list_check(worker, layer):
+    svc, bridge, *_ = worker
+    _queue(bridge)
+    sw.set_choice(bridge.root, "quickbooks_messages", False, OWNER)
+    status, out = svc.connected_app("switch", {
+        "business_id": BIZ, "kind": "quickbooks_messages", "on": True, "owner_id": OWNER,
+        "expect_waiting": 0, "expect_key": "0" * 16})
+    assert status == 200 and out["on"] is True
+
+
+class _Worker:
+    def __init__(self, answer):
+        self.answer, self.sent = answer, []
+
+    def connected_app(self, step, body):
+        self.sent.append((step, dict(body)))
+        return self.answer
+
+
+def _web(answer):
+    from web_auth import AuthService
+
+    auth = object.__new__(AuthService)
+    worker = _Worker(answer)
+    auth._google_data_road = lambda owner_id: (worker, "biz-1")
+    return auth, worker
+
+
+def test_the_web_passes_the_409_through_with_plain_fields():
+    auth, worker = _web((409, {"error": "waiting_changed", "waiting": 2,
+                               "waiting_items": ["<b>x</b>", "y"], "waiting_key": "a" * 16,
+                               "detail": "never passed"}))
+    status, out = auth.app_switch_for(OWNER, "outlook", False, 1, "b" * 16)
+    assert status == 409 and out == {"error": "waiting_changed", "waiting": 2,
+                                     "waiting_items": ["<b>x</b>", "y"], "waiting_key": "a" * 16}
+    assert worker.sent[0][1]["expect_waiting"] == 1 and worker.sent[0][1]["expect_key"] == "b" * 16
+
+
+def test_the_web_drops_the_check_when_turning_on_and_refuses_bad_keys():
+    auth, worker = _web((200, {"on": True}))
+    assert auth.app_switch_for(OWNER, "outlook", True, 1, "b" * 16)[0] == 200
+    assert "expect_waiting" not in worker.sent[0][1] and "expect_key" not in worker.sent[0][1]
+    assert auth.app_switch_for(OWNER, "outlook", False, None, "../../x")[1] == {
+        "error": "expect_key_must_be_a_key"}

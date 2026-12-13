@@ -27,6 +27,8 @@
 .mwp-btn--primary:hover { background: var(--amber-600); }
 .mwp-btn--secondary { background: var(--surface-200); color: var(--ink); border-color: var(--border-strong); }
 .mwp-btn--secondary:hover { background: var(--surface-300); }
+.mwp-btn--danger { background: transparent; color: var(--danger); border-color: var(--danger); }
+.mwp-btn--danger:hover { background: var(--surface-300); }
 .mwp-btn--ghost { background: transparent; color: var(--ink-muted); }
 .mwp-btn--ghost:hover { background: var(--surface-300); color: var(--ink); }
 .mwp-btn--inverse { background: var(--ink); color: var(--surface-100); }
@@ -44,6 +46,7 @@
 /* Badge */
 .mwp-badge { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--radius-pill); font: 600 12px/16px var(--font-sans); color: var(--ink-muted); white-space: nowrap; }
 .mwp-badge--sample { color: var(--amber-text); background: var(--amber-surface); border-color: var(--amber-border); }
+.mwp-badge--new { background: var(--teal-surface); border-color: var(--teal-border); color: var(--ink); }
 .mwp-badge--count { min-width: 20px; height: 20px; padding: 0 6px; justify-content: center; background: var(--amber-500); color: var(--on-amber); border-color: transparent; }
 .mwp-badge--live { color: var(--green-text); }
 .mwp-dot { width: 8px; height: 8px; border-radius: var(--radius-pill); background: var(--live); box-shadow: 0 0 0 3px var(--live-halo); flex: none; }
