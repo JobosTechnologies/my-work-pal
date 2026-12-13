@@ -1049,14 +1049,34 @@ class WorkspaceApiService:
     # -- routines (WP79e-1) -------------------------------------------------
 
     def _routines_tz(self) -> Any:
-        from datetime import timezone
+        """The same zone the scheduler uses for this business."""
+        from . import routines as rt
 
-        zone = getattr(self._bridge, "owner_timezone", None)
         try:
-            tz = zone() if callable(zone) else None
-        except Exception:  # noqa: BLE001 - an unreadable zone is UTC
-            tz = None
-        return tz or timezone.utc
+            return rt.business_tz(getattr(self._bridge, "config", None))
+        except Exception:  # noqa: BLE001 - the house default zone
+            return rt.business_tz({})
+
+    def _run_waiting(self, routine: Mapping[str, Any]) -> list[dict[str, Any]]:
+        """A run's drafts still waiting and runnable, each with its recipient
+        and subject read fresh from the queue: what a batch yes must show."""
+        from . import routines as rt
+
+        waiting = rt.waiting_items(Path(self._bridge.root), None, routine,
+                                   state_of=self._bridge.action_state)
+        problem_of = getattr(self._bridge, "action_problem", None)
+        read = getattr(self._bridge, "email_readback", None)
+        out = []
+        for item in waiting:
+            if problem_of is not None and problem_of(item["id"]):
+                continue
+            fresh = read(item["id"]) if read is not None else None
+            if not fresh or not fresh.get("to"):
+                continue          # nothing to show, so never offered for one yes
+            out.append({"id": item["id"], "who": item.get("who") or "",
+                        "amount": item.get("amount") or "",
+                        "to": fresh["to"], "subject": fresh.get("subject") or ""})
+        return out
 
     def routines(self) -> tuple[int, dict[str, Any]]:
         """The owner's routines as the Everyday jobs card shows them,
@@ -1072,16 +1092,16 @@ class WorkspaceApiService:
         rows = []
         for routine in rt.RoutinesStore(self._bridge.root).all():
             row = rt.card_row(routine, now, tz)
-            waiting = rt.waiting_items(Path(self._bridge.root), None, routine,
-                                       state_of=self._bridge.action_state)
+            waiting = self._run_waiting(routine)
             if waiting:
                 last = routine.get("last_run") or {}
                 when = rt._parse(last.get("at")) or now
                 run_day = when.astimezone(tz).date()
-                row["waiting"] = [{"id": i["id"], "who": i.get("who") or "",
-                                   "amount": i.get("amount") or ""} for i in waiting]
+                row["waiting"] = waiting
                 row["notice"] = rt.ready_line(run_day, waiting)
-                row["ask"] = rt.ask_line(len(waiting))
+                row["batch_ok"] = len(waiting) <= rt.BATCH_MAX
+                row["ask"] = (rt.ask_line(len(waiting)) if row["batch_ok"] else
+                              "That's more than one yes can send. Go one by one in your approvals.")
             rows.append(row)
         return 200, {"enabled": True, "max": rt.MAX_ROUTINES, "routines": rows,
                      "kinds": [{"kind": k, "name": v} for k, v in rt.KINDS.items()]}
@@ -1144,6 +1164,9 @@ class WorkspaceApiService:
         filters by type. This approves exactly the items the owner saw by
         name and amount, all from one run, and nothing else:
 
+        * The app shows each draft's recipient and subject, read fresh
+          from the queue (what the phone's read-back says), with the name
+          and amount. A draft with no recipient to show is never offered.
         * ``ids`` must equal the run's drafts still waiting, as the server
           reads them now. Anything else is 409 ``run_changed`` with the
           current list, and nothing is approved.
@@ -1167,15 +1190,12 @@ class WorkspaceApiService:
                             if (r.get("last_run") or {}).get("run_id") == run_id), None)
             if routine is None:
                 return 404, {"error": "not_found"}
-            waiting = rt.waiting_items(Path(self._bridge.root), None, routine,
-                                       state_of=self._bridge.action_state)
-            problem_of = getattr(self._bridge, "action_problem", None)
-            runnable = [i for i in waiting
-                        if not (problem_of(i["id"]) if problem_of is not None else None)]
-            current = [{"id": i["id"], "who": i.get("who") or "", "amount": i.get("amount") or ""}
-                       for i in runnable]
+            runnable = self._run_waiting(routine)
+            current = runnable
             if not ids or sorted(ids) != sorted(i["id"] for i in runnable):
                 return 409, {"error": "run_changed", "waiting": current}
+            if len(ids) > rt.BATCH_MAX:
+                return 409, {"error": "too_many", "max": rt.BATCH_MAX, "waiting": current}
             if body.get("readback_confirmed") is not True:
                 return 409, {"error": "readback_required", "waiting": current}
             critical = [i for i in ids if is_critical_risk(self._bridge.risk_level(i))]

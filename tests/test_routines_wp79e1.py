@@ -238,9 +238,10 @@ def test_a_failing_run_is_recorded_and_the_next_business_still_runs(tmp_path):
             tz_for=lambda _b: NY, notify=notify)
     assert rt.RoutinesStore(a).all()[0]["last_run"]["status"] == "failed"
     assert rt.RoutinesStore(b).all()[0]["last_run"]["status"] == "done"
-    assert notes[0] == ("a", "Your Monday chase didn't run: something went wrong on our side. "
-                             "It runs again next Monday.")
-    assert notes[1][0] == "b" and "Approve them in the app or on your next call." in notes[1][1]
+    assert notes[0] == ("a", "Your Monday chase didn't run because something went wrong on our "
+                             "side. I'll try again next Monday.")
+    assert notes[1][0] == "b" and notes[1][1].endswith(
+        "Nothing goes out until you say yes, in the app or on your next call.")
 
 
 def test_businesses_come_from_the_registry_else_the_workspace(tmp_path):
@@ -283,6 +284,9 @@ class FakeQueue:
     def state_of(self, action_id):
         return self.states.get(action_id)
 
+    def history(self):
+        return getattr(self, "hist", {})
+
     def queue(self, inv, email, run_id):
         self.queued.append((inv["id"], email, run_id))
         return f"act-{inv['id']}"
@@ -323,6 +327,22 @@ def test_chase_drafts_one_per_invoice_and_skips_what_it_must():
     assert set(result.reminders) == {"1001", "1003"}
 
 
+def test_a_one_off_chase_draft_counts_toward_the_week():
+    q = FakeQueue([inv("1001", "Acme", 1200)], {"1001": "a@x.test"}, set(), {"one-off": "executed"}, [])
+    q.hist = {"1001": [{"id": "one-off", "at": (NOW - timedelta(days=2)).isoformat()}]}
+    assert rt.run_chase(q, {}, "run-3", NOW).items == []
+    q.hist = {"1001": [{"id": f"o{i}", "at": (NOW - timedelta(days=10 * (i + 1))).isoformat()}
+                       for i in range(3)]}
+    q.states = {"o0": "executed", "o1": "executed", "o2": "executed"}
+    res = rt.run_chase(q, {}, "run-4", NOW)
+    assert res.items == [] and res.stopped == ["Acme"]
+
+
+def test_the_lock_file_sits_beside_the_store(tmp_path):
+    make(tmp_path)
+    assert (tmp_path / (rt.FILENAME + ".lock")).exists()
+
+
 def test_a_turned_down_draft_is_drafted_again_after_a_week():
     q = FakeQueue([inv("1005", "Eve", 80)], {"1005": "e@x.test"}, set(), {"dec-1": "rejected"}, [])
     old = {"1005": [{"id": "dec-1", "at": (NOW - timedelta(days=8)).isoformat()}]}
@@ -334,7 +354,7 @@ def test_chase_says_nothing_and_fails_plainly():
     assert rt.run_chase(empty, {}, "r", NOW).status == "nothing"
     broken = FakeQueue(None, {}, set(), {}, [])
     res = rt.run_chase(broken, {}, "r", NOW)
-    assert (res.status, res.summary) == ("failed", "your invoices couldn't be read")
+    assert (res.status, res.summary) == ("failed", "I couldn't read your invoices")
 
 
 # -- what the owner hears and reads --------------------------------------------------------
@@ -360,8 +380,25 @@ def test_the_notice_after_a_run():
                    "Send all three, or go one by one? "
                    "Dee has had three reminders. You may want to call them.")
     slack = rt.notice_text(r, res, NOW, NY, channel="slack")
-    assert "Send all" not in slack and "Approve them in the app or on your next call." in slack
+    assert "Send all" not in slack and "in the app or on your next call." in slack
     assert rt.notice_text(r, rt.RunResult("nothing", "nothing overdue"), NOW, NY, channel="app") is None
+
+
+def test_failed_line_says_when_it_tries_again():
+    run_day = date(2026, 12, 21)                                     # a Monday
+    now = ny(2026, 12, 21, 9, 5)
+    daily = dict(weekly_monday(cadence="daily", days=None), last_period="2026-12-21")
+    assert rt.failed_line(daily, run_day, "I couldn't read your invoices", now, NY) == (
+        "Your Monday chase didn't run because I couldn't read your invoices. "
+        "I'll try again tomorrow.")
+    two = dict(weekly_monday(days=[0, 3]), last_period="2026-12-21")
+    assert rt.failed_line(two, run_day, "x", now, NY).endswith("I'll try again on Thursday.")
+    weekly = dict(weekly_monday(), last_period="2026-12-21")
+    assert rt.failed_line(weekly, run_day, "x", now, NY).endswith("I'll try again next Monday.")
+    monthly = dict(weekly_monday(cadence="monthly", days=None, day_of_month=21),
+                   last_period="2026-12-21")
+    assert rt.failed_line(monthly, run_day, "x", now, NY).endswith(
+        "I'll try again on Thursday the 21st.")
 
 
 def test_card_row_and_brief_line(tmp_path):
@@ -435,6 +472,9 @@ class FakeBridge:
     def action_problem(self, action_id):
         return None
 
+    def email_readback(self, action_id):
+        return {"to": f"{action_id}@client.test", "subject": f"Invoice {action_id} payment reminder"}
+
     def risk_level(self, action_id):
         return self.risk.get(action_id, "high")
 
@@ -507,6 +547,8 @@ def test_api_card_lists_the_runs_waiting_drafts(tmp_path):
     row = svc.routines()[1]["routines"][0]
     assert row["run_id"] == run_id
     assert [w["who"] for w in row["waiting"]] == ["Acme", "Cole"]
+    assert row["waiting"][0]["to"] == "a1@client.test"
+    assert row["waiting"][0]["subject"] == "Invoice a1 payment reminder"
     assert row["notice"] == "Monday invoice chase: Two reminders ready. Acme $1,200, Cole $300."
     assert row["ask"] == "Send both, or go one by one?"
 
@@ -543,6 +585,23 @@ def test_batch_yes_asks_the_pin_once_and_reports_what_was_sent(tmp_path):
     assert [r["id"] for r in body["results"] if not r["ok"]] == ["a2"]
     # Nothing is waiting now: a second yes is a changed list, not a resend.
     assert svc.approve_run({**ask, "pin": "2468"})[1]["error"] == "run_changed"
+
+
+def test_one_yes_sends_at_most_ten(tmp_path):
+    svc, bridge = service(tmp_path)
+    ids = [f"b{i}" for i in range(11)]
+    r = make(tmp_path)
+    store = rt.RoutinesStore(tmp_path)
+    _t, _p, run_id = store.claim(r["id"], NOW, NY)
+    store.finish(r["id"], run_id, rt.RunResult(
+        "done", "", items=[{"id": i, "who": "C", "amount": "$1"} for i in ids]), now=NOW)
+    for i in ids:
+        bridge.states[i] = "requested"
+    row = svc.routines()[1]["routines"][0]
+    assert row["batch_ok"] is False and "one by one" in row["ask"]
+    status, body = svc.approve_run({"run_id": run_id, "ids": ids, "readback_confirmed": True,
+                                    "pin": "2468"})
+    assert (status, body["error"]) == (409, "too_many") and bridge.confirmed == []
 
 
 def test_batch_yes_with_no_pin_set_is_refused(tmp_path):
@@ -646,3 +705,70 @@ def test_page_only_creates_after_the_read_back_and_shows_worker_words():
     assert "res.body.message" in js
     assert "The list changed while you were looking. Here it is now." in js
     assert "/api/routines/approve-run" in js
+
+
+# -- real paths: the real queue, gateway, PIN gate and execute --------------------------
+
+
+@pytest.fixture()
+def real(tmp_path, monkeypatch):
+    from mwp_voice.foundation_bridge import VoiceBridge
+
+    monkeypatch.setenv("CHIEF_OF_STAFF_HERMES_HOME", str(tmp_path / "standin-home"))
+    with VoiceBridge.sample(tmp_path / "ws") as bridge:
+        yield bridge
+
+
+def test_real_queue_drafts_with_the_run_id_and_reads_back(real):
+    q = rt.StateDbChaseQueue(real.config, real.root, date(2026, 12, 21))
+    action_id = q.queue(inv("9001", "Acme", 1200), "ap@acme.test", "run-real")
+    assert action_id and q.state_of(action_id) == "requested"
+    assert "9001" in q.waiting_invoices()
+    assert [h["id"] for h in q.history()["9001"]] == [action_id]
+    import state_db
+
+    payload = state_db.get_pending_action(real.config, action_id)["payload"]
+    assert payload["routine_run"] == "run-real" and payload["source"] == "invoice_chase"
+    assert real.email_readback(action_id) == {"to": "ap@acme.test",
+                                              "subject": "Invoice 9001 payment reminder"}
+
+
+def test_real_batch_yes_through_the_gateway_and_pin(real, monkeypatch):
+    from mwp_voice.pin_gate import PinGate, hash_pin
+
+    monkeypatch.setattr(real, "make_pin_gate", lambda h: PinGate(h, audit=real.note_pin_audit))
+    q = rt.StateDbChaseQueue(real.config, real.root, date(2026, 12, 21))
+    ids = [q.queue(inv(n, w, a), f"ap@{w.lower()}.test", "run-x")
+           for n, w, a in (("9101", "Acme", 1200), ("9102", "Bloom", 450))]
+    store = rt.RoutinesStore(real.root)
+    made = store.create("chase_invoices", {"cadence": "weekly", "days": [0], "time": "09:00"}, now=MADE)
+    _t, _p, run_id = store.claim(made["id"], NOW, NY)
+    store.finish(made["id"], run_id, rt.RunResult("done", "", items=[
+        {"id": ids[0], "who": "Acme", "amount": "$1,200"},
+        {"id": ids[1], "who": "Bloom", "amount": "$450"}]), now=NOW)
+    svc = WorkspaceApiService(real, pin_hash=hash_pin("135790"), env=ON)
+    row = svc.routines()[1]["routines"][0]
+    assert [w["to"] for w in row["waiting"]] == ["ap@acme.test", "ap@bloom.test"]
+    ask = {"run_id": run_id, "ids": ids, "readback_confirmed": True}
+    assert svc.approve_run(ask)[1]["error"] == "pin_required"
+    assert {real.action_state(i) for i in ids} == {"requested"}
+    status, body = svc.approve_run({**ask, "pin": "135790"})
+    assert status == 200 and body["total"] == 2
+    assert {real.action_state(i) for i in ids} <= {"executed", "failed"}
+    assert body["sent"] == sum(1 for i in ids if real.action_state(i) == "executed")
+
+
+def test_business_tz_prefers_the_business_over_the_worker(monkeypatch):
+    monkeypatch.setenv("MWP_TIMEZONE", "America/New_York")
+    assert str(rt.business_tz({"delivery": {"timezone": "America/Los_Angeles"}})) == "America/Los_Angeles"
+    assert str(rt.business_tz({})) == "America/New_York"
+
+
+def test_slack_notice_only_for_the_business_this_worker_serves(tmp_path, monkeypatch):
+    monkeypatch.setenv("MWP_WORKSPACE_DIR", str(tmp_path / "pilot"))
+    assert rt._served_here(rt.Business("p", tmp_path / "pilot")) is True
+    assert rt._served_here(rt.Business("o", tmp_path / "other")) is False
+    called = []
+    monkeypatch.setattr(rt, "_config_for", lambda root: called.append(root) or {})
+    rt.production_notify(rt.Business("o", tmp_path / "other"), {}, rt.RunResult("done", ""), NOW)
+    assert called == []

@@ -679,6 +679,17 @@ class VoiceBridge:
         action = state_db.get_pending_action(self._config, action_id)
         return None if action is None else str(action.get("state"))
 
+    def email_readback(self, action_id: str) -> dict[str, str] | None:
+        """WP79e-1: a waiting email's recipient and subject, read fresh from
+        the queue, so a batch yes shows what the phone's read-back says."""
+        import state_db
+
+        action = state_db.get_pending_action(self._config, action_id)
+        payload = action.get("payload") if isinstance(action, dict) else None
+        if not isinstance(payload, dict):
+            return None
+        return {"to": str(payload.get("to") or ""), "subject": str(payload.get("subject") or "")}
+
     def risk_level(self, action_id: str) -> str | None:
         """The foundation's risk level for one action, or None if unknown.
 

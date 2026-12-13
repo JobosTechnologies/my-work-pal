@@ -29,6 +29,8 @@ Off unless ``MWP_ROUTINES=1`` (worker and web).
 """
 from __future__ import annotations
 
+import contextlib
+import errno
 import json
 import logging
 import os
@@ -49,15 +51,47 @@ KINDS = {"chase_invoices": "Chase unpaid invoices"}
 CADENCES = ("daily", "weekdays", "weekly", "monthly")
 DAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 DAY_SHORT = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+BATCH_MAX = 10                  # the most drafts one yes may send
 REMIND_GAP = timedelta(days=7)
 MAX_REMINDERS = 3
 STALE_RUNNING = timedelta(minutes=30)
 _NUMBER_WORDS = ("no", "one", "two", "three", "four", "five", "six", "seven",
                  "eight", "nine", "ten")
 
-# One lock per process. The workspace API (create, pause, remove) and the
-# scheduler both live in the worker process, so this covers every writer.
+# This process's thread lock, plus a lock file beside routines.json that
+# other processes honour (WP79g-2's pattern), so a second worker replica
+# can never claim the same run.
 _LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _file_locked(target: Path):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with _LOCK, open(str(target) + ".lock", "a+b") as fh:
+        if os.name == "nt":
+            import msvcrt
+
+            fh.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+                    break
+                except OSError as exc:   # LK_LOCK gives up after ~10s; wait on
+                    if exc.errno not in (errno.EDEADLK, errno.EACCES):
+                        raise
+            try:
+                yield
+            finally:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 def on(env: Mapping[str, str] | None = None) -> bool:
@@ -323,10 +357,19 @@ def stop_line(who: str) -> str:
 
 def failed_line(routine: Mapping[str, Any], run_day: date, reason: str, now: datetime, tz: Any) -> str:
     nxt = next_run(routine, now, tz)
-    when = f"next {DAY_NAMES[nxt.weekday()]}" if nxt and (nxt - run_day).days <= 7 else (
-        day_words(nxt) if nxt else "at its next time")
-    return (f"Your {DAY_NAMES[run_day.weekday()]} chase didn't run: {reason}. "
-            f"It runs again {when}.")
+    gap = (nxt - run_day).days if nxt else None
+    if gap == 1:
+        when = "tomorrow"
+    elif gap is not None and 2 <= gap <= 6:
+        when = f"on {DAY_NAMES[nxt.weekday()]}"
+    elif gap == 7:
+        when = f"next {DAY_NAMES[nxt.weekday()]}"
+    elif nxt:
+        when = f"on {day_words(nxt)}"
+    else:
+        when = "at its next time"
+    return (f"Your {DAY_NAMES[run_day.weekday()]} chase didn't run because {reason}. "
+            f"I'll try again {when}.")
 
 
 # -- the store ------------------------------------------------------------------------
@@ -357,6 +400,9 @@ class RoutinesStore:
         self.root = Path(root)
         self.path = self.root / FILENAME
 
+    def _locked(self) -> Any:
+        return _file_locked(self.path)
+
     def _load(self) -> dict[str, Any]:
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
@@ -375,7 +421,7 @@ class RoutinesStore:
         os.replace(tmp, self.path)
 
     def all(self) -> list[dict[str, Any]]:
-        with _LOCK:
+        with self._locked():
             return [dict(r) for r in self._load()["routines"]]
 
     def get(self, routine_id: str) -> dict[str, Any] | None:
@@ -387,7 +433,7 @@ class RoutinesStore:
     def create(self, kind: str, schedule: Mapping[str, Any], *, now: datetime) -> dict[str, Any]:
         if kind not in KINDS:
             raise RoutineError("unknown_kind", "That kind of routine isn't available.")
-        with _LOCK:
+        with self._locked():
             data = self._load()
             if len(data["routines"]) >= MAX_ROUTINES:
                 raise RoutineError(
@@ -411,7 +457,7 @@ class RoutinesStore:
             return dict(routine)
 
     def _change(self, routine_id: str, fn: Callable[[dict[str, Any], dict[str, Any]], Any]) -> Any:
-        with _LOCK:
+        with self._locked():
             data = self._load()
             for r in data["routines"]:
                 if r.get("id") == routine_id:
@@ -427,7 +473,7 @@ class RoutinesStore:
         return self._change(routine_id, apply)
 
     def remove(self, routine_id: str) -> dict[str, Any]:
-        with _LOCK:
+        with self._locked():
             data = self._load()
             kept, gone = [], None
             for r in data["routines"]:
@@ -450,7 +496,7 @@ class RoutinesStore:
         run today, or removed meanwhile). The period key and the
         ``running`` mark are one locked write.
         """
-        with _LOCK:
+        with self._locked():
             data = self._load()
             for r in data["routines"]:
                 if r.get("id") != routine_id:
@@ -468,7 +514,7 @@ class RoutinesStore:
 
     def finish(self, routine_id: str, run_id: str, result: "RunResult", *, now: datetime) -> None:
         """Record a run's outcome. Only the run that claimed it may settle it."""
-        with _LOCK:
+        with self._locked():
             data = self._load()
             for r in data["routines"]:
                 last = r.get("last_run") or {}
@@ -488,7 +534,7 @@ class RoutinesStore:
         """A run left ``running`` past the stale window was cut off. It is
         settled as interrupted and not re-run this period."""
         settled = 0
-        with _LOCK:
+        with self._locked():
             data = self._load()
             for r in data["routines"]:
                 last = r.get("last_run") or {}
@@ -505,7 +551,7 @@ class RoutinesStore:
         return settled
 
     def reminders(self) -> dict[str, list[dict[str, Any]]]:
-        with _LOCK:
+        with self._locked():
             return {k: list(v) for k, v in self._load()["reminders"].items()
                     if isinstance(v, list)}
 
@@ -529,6 +575,7 @@ class ChaseQueue(Protocol):
     def emails(self) -> dict[str, str]: ...
     def waiting_invoices(self) -> set[str]: ...
     def state_of(self, action_id: str) -> str | None: ...
+    def history(self) -> dict[str, list[dict[str, Any]]]: ...
     def queue(self, inv: Mapping[str, Any], email: str, run_id: str) -> str | None: ...
 
 
@@ -538,8 +585,9 @@ def run_chase(queue: ChaseQueue, reminders: Mapping[str, Sequence[Mapping[str, A
 
     * An invoice with a draft already waiting is not drafted again.
     * An invoice drafted in the last 7 days is skipped, whether that
-      draft was sent, is waiting, or was turned down. A turned-down
-      draft is not re-drafted until the week is up.
+      draft was sent, is waiting, or was turned down, and whether a
+      routine or a one-off chase drafted it. A turned-down draft is not
+      re-drafted until the week is up.
     * After :data:`MAX_REMINDERS` sent reminders the chase stops
       drafting for that invoice and says to call instead.
     * No email address on file: no draft (said in the summary).
@@ -548,15 +596,16 @@ def run_chase(queue: ChaseQueue, reminders: Mapping[str, Sequence[Mapping[str, A
         overdue = [i for i in queue.overdue() if str(i.get("direction") or "") == "sent"]
     except Exception as exc:  # noqa: BLE001 - said plainly, never a fake success
         logger.warning("routines: invoices unreadable (%s)", type(exc).__name__)
-        return RunResult("failed", "your invoices couldn't be read")
+        return RunResult("failed", "I couldn't read your invoices")
     if not overdue:
         return RunResult("nothing", "nothing overdue")
     try:
         emails = queue.emails()
         waiting = queue.waiting_invoices()
+        queued_before = queue.history()
     except Exception as exc:  # noqa: BLE001
         logger.warning("routines: queue unreadable (%s)", type(exc).__name__)
-        return RunResult("failed", "your approval queue couldn't be read")
+        return RunResult("failed", "I couldn't check your approvals")
     result = RunResult("done", "")
     no_email = 0
     for inv in overdue:
@@ -565,6 +614,8 @@ def run_chase(queue: ChaseQueue, reminders: Mapping[str, Sequence[Mapping[str, A
         if not inv_id or inv_id in waiting:
             continue
         past = list(reminders.get(inv_id) or [])
+        known = {str(p.get("id") or "") for p in past}
+        past += [p for p in queued_before.get(inv_id) or [] if str(p.get("id") or "") not in known]
         recent = [p for p in past if (when := _parse(p.get("at"))) and now - when < REMIND_GAP]
         if recent:
             continue
@@ -625,6 +676,19 @@ class StateDbChaseQueue:
             payload = action.get("payload") if isinstance(action, Mapping) else None
             if isinstance(payload, Mapping) and payload.get("source") == "invoice_chase":
                 out.add(str(payload.get("invoice_id") or ""))
+        return out
+
+    def history(self) -> dict[str, list[dict[str, Any]]]:
+        """Every chase draft in the queue, routine or one-off, by invoice."""
+        import state_db
+
+        out: dict[str, list[dict[str, Any]]] = {}
+        for action in state_db.list_pending_actions(self._config, include_expired=True) or []:
+            payload = action.get("payload") if isinstance(action, Mapping) else None
+            if not (isinstance(payload, Mapping) and payload.get("source") == "invoice_chase"):
+                continue
+            out.setdefault(str(payload.get("invoice_id") or ""), []).append(
+                {"id": str(action.get("id") or ""), "at": action.get("created_at")})
         return out
 
     def state_of(self, action_id: str) -> str | None:
@@ -716,7 +780,7 @@ def card_row(routine: Mapping[str, Any], now: datetime, tz: Any) -> dict[str, An
         elif status == "running":
             text = "Running now."
         elif status == "interrupted":
-            text = f"Last run {stamp}: cut off before it finished."
+            text = f"Last run {stamp}: stopped partway. Anything it drafted is in your approvals."
         else:
             text = f"Last run {stamp}: didn't run ({last.get('summary') or 'an error'})."
         row["last"] = text
@@ -814,7 +878,7 @@ def notice_text(routine: Mapping[str, Any], result: RunResult, now: datetime, tz
     if result.items:
         lines.append(ready_line(run_day, result.items))
         if channel == "slack":
-            lines.append("Nothing is sent until you say yes. Approve them in the app or on your next call.")
+            lines.append("Nothing goes out until you say yes, in the app or on your next call.")
         else:
             lines.append(ask_line(len(result.items)))
     lines.extend(stop_line(w) for w in result.stopped)
@@ -827,13 +891,30 @@ def _config_for(root: Path) -> Any:
     return _load_config(Path(root))
 
 
-def production_tz(business: Business) -> Any:
+def business_tz(config: Any) -> Any:
+    """The business's own zone: its config's ``delivery.timezone`` first.
+    Only a business that names none falls back to the worker's
+    ``MWP_TIMEZONE``, then the house default. (``owner_brief`` puts the
+    worker's zone first, which is wrong for a registry of businesses.)"""
+    from zoneinfo import ZoneInfo
+
     from .owner_brief import owner_timezone
 
+    delivery = config.get("delivery") if isinstance(config, Mapping) else None
+    name = str(delivery.get("timezone") or "").strip() if isinstance(delivery, Mapping) else ""
+    if name:
+        try:
+            return ZoneInfo(name)
+        except Exception:  # noqa: BLE001 - an unknown name falls through
+            pass
+    return owner_timezone(config if isinstance(config, Mapping) else {})
+
+
+def production_tz(business: Business) -> Any:
     try:
-        return owner_timezone(_config_for(business.root))
+        return business_tz(_config_for(business.root))
     except Exception:  # noqa: BLE001 - the house default zone
-        return owner_timezone({})
+        return business_tz({})
 
 
 def production_run(business: Business, routine: Mapping[str, Any], run_id: str,
@@ -844,10 +925,30 @@ def production_run(business: Business, routine: Mapping[str, Any], run_id: str,
     return run_chase(queue, RoutinesStore(business.root).reminders(), run_id, now)
 
 
+def _served_here(business: Business, env: Mapping[str, str] | None = None) -> bool:
+    """Whether this worker's own Slack settings belong to this business.
+
+    The Slack bot token comes from this process's environment, so it is
+    the served workspace's (``MWP_WORKSPACE_DIR``). Another business in
+    the registry is never told through it."""
+    from .voice_config import resolve_workspace_dir
+
+    served = resolve_workspace_dir(env)
+    if not served:
+        return False
+    try:
+        return Path(served).resolve() == business.root.resolve()
+    except OSError:
+        return False
+
+
 def production_notify(business: Business, routine: Mapping[str, Any], result: RunResult,
                       now: datetime) -> None:
-    """A Slack DM when this business has Slack connected. Otherwise the
-    app's Everyday jobs card and the next call carry it."""
+    """A Slack DM when this is the business this worker serves and it has
+    Slack connected. Otherwise the app's Everyday jobs card and the next
+    call carry it."""
+    if not _served_here(business):
+        return
     config = _config_for(business.root)
     try:
         from providers.slack_workspace import get_slack_client, slack_config

@@ -1305,6 +1305,10 @@ body[data-view="customize"] .customview { display: block; }
 .rt-batch ul { margin: var(--space-2) 0; padding-left: var(--space-5); }
 .rt-pin { display: flex; flex-direction: column; gap: var(--space-1); margin-top: var(--space-3); font: var(--text-caption); color: var(--ink-muted); }
 .rt .mwp-btn, .rt-offer .mwp-btn { min-height: 44px; }
+.rt .routine-row > .rt-confirm { flex: 1 1 100%; }
+.rt .mwp-btn[aria-disabled="true"] { opacity: .6; cursor: progress; }
+.rt-offer { margin-top: var(--space-4); display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.rt-offer p { margin: 0; font: var(--text-body-sm); color: var(--ink); }
 @media (max-width: 760px) { .rt-actions { width: 100%; } .rt-form .settings-control { min-height: 44px; font-size: 16px; } }
 /* WP79g-2: what WorkPal can change, per connected app (Settings). */
 .visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
@@ -3789,10 +3793,9 @@ Sample Co</div>
             <svg class="mwp-icon" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
             Back
           </button>
-          <span class="mwp-badge mwp-badge--sample">Sample data</span>
         </div>
         <h1 class="sub-title">Everyday jobs</h1>
-        <p class="sub-lede">The built-in jobs. Switch one off and WorkPal stops running it. Switch it back on any time.</p>
+        <p class="sub-lede">Jobs WorkPal runs for you, on its own schedule or yours.</p>
 
         <p class="mwp-assurance routine-note">
           <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg>
@@ -3803,14 +3806,15 @@ Sample Co</div>
              answers (MWP_ROUTINES=1 on the web and the worker). Every
              read-back is written by the worker; the page only shows it. -->
         <section class="sub-section rt" aria-labelledby="rt-h" id="routines-real" hidden>
-          <h2 class="settings-h2" id="rt-h">Your routines</h2>
+          <h2 class="settings-h2" id="rt-h" tabindex="-1">Your routines</h2>
           <p class="settings-note">Jobs WorkPal runs on your schedule. Each one only drafts. Nothing goes out until you say yes.</p>
           <p class="rt-say" id="rt-say" role="status" aria-live="polite"></p>
           <div class="routine-list" id="rt-list"></div>
           <p class="mwp-meta" id="rt-count"></p>
+          <button class="mwp-btn mwp-btn--secondary" type="button" id="rt-add" aria-expanded="false" aria-controls="rt-form" hidden>Set up another routine</button>
           <form class="rt-form" id="rt-form" novalidate>
             <h3 class="rt-form__title">Chase unpaid invoices</h3>
-            <p class="settings-note">WorkPal finds unpaid invoices and drafts a reminder for each. It skips anyone reminded in the last week.</p>
+            <p class="settings-note">WorkPal finds unpaid invoices and drafts a reminder for each. It waits a week before drafting the same invoice again, and stops after three reminders.</p>
             <div class="rt-fields">
               <label class="rt-field"><span>How often</span>
                 <select class="settings-control" id="rt-cadence">
@@ -3838,6 +3842,7 @@ Sample Co</div>
               <label><input type="checkbox" value="6"> Sun</label>
             </fieldset>
             <p class="mwp-meta">Times are in your business&rsquo;s time zone.</p>
+            <p class="rt-say" id="rt-form-say" role="alert"></p>
             <button class="mwp-btn mwp-btn--primary" type="submit" id="rt-review">Review</button>
             <div class="rt-confirm" id="rt-readback" role="group" aria-labelledby="rt-readback-text" hidden>
               <p id="rt-readback-text"></p>
@@ -3849,7 +3854,9 @@ Sample Co</div>
           </form>
         </section>
 
-        <section class="sub-section" aria-label="Your everyday jobs">
+        <section class="sub-section" aria-labelledby="builtin-h">
+          <h2 class="settings-h2" id="builtin-h">Built-in jobs <span class="mwp-badge mwp-badge--sample">Sample data</span></h2>
+          <p class="settings-note">Switch one off and WorkPal stops running it. Switch it back on any time.</p>
           <div class="routine-list">
             <div class="routine-row">
               <span class="routine-row__icon routine-row__icon--phone"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg></span>
@@ -8728,7 +8735,8 @@ Sample Co</div>
       var offer = document.getElementById('job-routine-offer');
       if (offer) {
         offer.hidden = !(selected === 'invoice_chase' && job && job.status === 'done' &&
-                         window.mwpRoutinesOn === true && typeof window.mwpRoutineOffer === 'function');
+                         window.mwpRoutinesOn === true && window.mwpRoutinesHasChase !== true &&
+                         typeof window.mwpRoutineOffer === 'function');
       }
     }
     var offerBtn = document.getElementById('job-routine-offer-btn');
@@ -8827,6 +8835,12 @@ Sample Co</div>
     var rbText = document.getElementById('rt-readback-text');
     var rbYes = document.getElementById('rt-yes');
     var rbNo = document.getElementById('rt-no');
+    var addBtn = document.getElementById('rt-add');
+    var formSay = document.getElementById('rt-form-say');
+    var heading = document.getElementById('rt-h');
+    var refocus = null;
+    var shown = false;
+    var ICON = '<svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 7h8"/><path d="M8 11h8"/><path d="M8 15h5"/></svg>';
     var pending = null;
     var busy = false;
     var WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
@@ -8844,6 +8858,19 @@ Sample Co</div>
       return b;
     }
     function say(text){ sayEl.textContent = text || ''; }
+    function formError(text){ formSay.textContent = text || ''; }
+    function busyLabel(b, text){
+      if (text) { b.setAttribute('data-label', b.textContent); b.textContent = text; b.setAttribute('aria-disabled', 'true'); }
+      else { b.textContent = b.getAttribute('data-label') || b.textContent; b.removeAttribute('aria-disabled'); }
+    }
+    function openForm(){
+      form.hidden = false;
+      addBtn.setAttribute('aria-expanded', 'true');
+      cadence.focus();
+    }
+    addBtn.addEventListener('click', function(){
+      if (form.hidden) { openForm(); } else { form.hidden = true; addBtn.setAttribute('aria-expanded', 'false'); }
+    });
     function post(url, body){
       return fetch(url, {
         method: 'POST', credentials: 'same-origin',
@@ -8897,41 +8924,49 @@ Sample Co</div>
       e.preventDefault();
       if (busy) return;
       var s = schedule();
-      if (s.days && !s.days.length) { say('Pick at least one day.'); return; }
+      daysBox.removeAttribute('aria-describedby');
+      if (s.days && !s.days.length) {
+        formError('Pick at least one day.');
+        daysBox.setAttribute('aria-describedby', 'rt-form-say');
+        daysBox.querySelector('input[type=checkbox]').focus();
+        return;
+      }
+      formError('');
       busy = true;
-      reviewBtn.setAttribute('aria-disabled', 'true');
+      busyLabel(reviewBtn, 'Checking\u2026');
       post('/api/routines', Object.assign({ action: 'preview' }, s)).then(function(res){
         busy = false;
-        reviewBtn.removeAttribute('aria-disabled');
+        busyLabel(reviewBtn, null);
         if (res.status === 200 && res.body.readback) {
           pending = s;
-          say('');
           rbText.textContent = res.body.readback;
           rb.hidden = false;
           rbYes.focus();
         } else {
-          say(res.body.message || TRY);
+          formError(res.body.message || TRY);
         }
       });
     });
     rbNo.addEventListener('click', function(){
       closeReadback();
-      say('Nothing was set up.');
+      formError('Nothing was set up.');
       reviewBtn.focus();
     });
     rbYes.addEventListener('click', function(){
       if (!pending || busy) return;
       busy = true;
-      rbYes.setAttribute('aria-disabled', 'true');
+      busyLabel(rbYes, 'Setting up\u2026');
       post('/api/routines', Object.assign({ action: 'create', readback_confirmed: true }, pending)).then(function(res){
         busy = false;
-        rbYes.removeAttribute('aria-disabled');
+        busyLabel(rbYes, null);
         if (res.status === 200) {
           closeReadback();
+          formError('');
           say(res.body.message || 'Done.');
+          refocus = 'heading';
           load();
         } else {
-          say(res.body.message || TRY);
+          formError(res.body.message || TRY);
         }
       });
     });
@@ -8942,6 +8977,8 @@ Sample Co</div>
       post('/api/routines', body).then(function(res){
         busy = false;
         say(res.status === 200 ? (res.body.message || 'Done.') : (res.body.message || TRY));
+        if (body.action === 'remove') refocus = 'heading';
+        else refocus = { id: body.id, act: body.action === 'pause' ? 'resume' : 'pause' };
         load();
       });
     }
@@ -8981,6 +9018,7 @@ Sample Co</div>
       var all = button(n === 1 ? 'Send it' : (n === 2 ? 'Send both' : 'Send all ' + word(n)), 'mwp-btn mwp-btn--primary');
       var each = button(n === 1 ? 'Look at it first' : 'One by one');
       all.addEventListener('click', function(){ openBatch(r, box, r.waiting); });
+      if (r.batch_ok === false) all.hidden = true;
       each.addEventListener('click', function(){
         var tab = document.querySelector('.tab[data-set-view="approvals"]');
         if (tab) tab.click();
@@ -9001,7 +9039,12 @@ Sample Co</div>
       box.appendChild(head);
       var ul = make('ul');
       ul.setAttribute('role', 'list');
-      items.forEach(function(i){ ul.appendChild(make('li', null, (i.who || 'A client') + ', ' + i.amount)); });
+      items.forEach(function(i){
+        var li = make('li');
+        li.appendChild(make('span', 'routine-row__name', (i.who || 'A client') + ', ' + i.amount));
+        li.appendChild(make('span', 'routine-row__desc', 'To ' + i.to + ' \u00b7 \u201c' + i.subject + '\u201d'));
+        ul.appendChild(li);
+      });
       box.appendChild(ul);
       box.appendChild(make('p', 'routine-row__desc',
         n === 1 ? 'It goes out by email as soon as you say yes.' : 'They go out by email as soon as you say yes.'));
@@ -9015,6 +9058,7 @@ Sample Co</div>
       pinWrap.appendChild(pin);
       box.appendChild(pinWrap);
       var line = make('p', 'rt-say');
+      line.id = 'rt-batch-line-' + r.run_id;
       line.setAttribute('role', 'alert');
       box.appendChild(line);
       var actions = make('div', 'rt-confirm__actions');
@@ -9028,14 +9072,20 @@ Sample Co</div>
       yes.addEventListener('click', function(){
         if (sending) return;
         sending = true;
-        yes.setAttribute('aria-disabled', 'true');
+        busyLabel(yes, 'Sending\u2026');
         var body = { run_id: r.run_id, ids: items.map(function(i){ return i.id; }), readback_confirmed: true };
         if (!pinWrap.hidden && pin.value) body.pin = pin.value;
         post('/api/routines/approve-run', body).then(function(res){
           sending = false;
-          yes.removeAttribute('aria-disabled');
+          busyLabel(yes, null);
           pin.value = '';
           var b = res.body;
+          if (res.status === 0 || res.status >= 500) {
+            // A timeout can come after some mail went out: never say "not sent".
+            line.textContent = 'We couldn\u2019t confirm what went out. Check your approvals before trying again.';
+            load();
+            return;
+          }
           if (res.status === 200) {
             var failed = (b.results || []).filter(function(x){ return !x.ok; });
             if (!failed.length) {
@@ -9061,10 +9111,26 @@ Sample Co</div>
             pin.focus();
             return;
           }
+          if (b.error === 'pin_locked') {
+            line.textContent = b.scope === 'item'
+              ? 'Too many wrong PINs, so these are on hold. Nothing was sent.'
+              : 'Too many wrong PINs, so approvals are paused for 30 minutes to keep your account safe. Nothing was sent. Forgot your PIN? Tap Reset PIN.';
+            pinWrap.hidden = true;
+            yes.setAttribute('aria-disabled', 'true');
+            yes.hidden = true;
+            no.focus();
+            return;
+          }
+          if (b.error === 'pin_incorrect') {
+            line.textContent = 'That PIN did not match, so nothing was sent.';
+            pin.setAttribute('aria-invalid', 'true');
+            pin.setAttribute('aria-describedby', line.id);
+            pin.focus();
+            return;
+          }
           var REASON = {
-            pin_incorrect: 'That PIN did not match, so nothing was sent.',
             pin_not_set: 'Set your PIN in Settings first. Nothing was sent.',
-            pin_locked: 'Too many wrong PINs, so approvals are paused for now. Nothing was sent.',
+            too_many: 'That\u2019s more than one yes can send. Nothing was sent. Go one by one in your approvals.',
             readback_required: 'Nothing was sent. Look the list over and try again.'
           };
           line.textContent = REASON[b.error] || 'Nothing was sent. ' + TRY;
@@ -9075,6 +9141,9 @@ Sample Co</div>
 
     function row(r){
       var el = make('div', 'routine-row');
+      var icon = make('span', 'routine-row__icon');
+      icon.innerHTML = ICON;
+      el.appendChild(icon);
       var main = make('div', 'routine-row__main');
       main.appendChild(make('span', 'routine-row__name', r.name));
       main.appendChild(make('span', 'routine-row__desc',
@@ -9086,6 +9155,8 @@ Sample Co</div>
       var actions = make('div', 'rt-actions');
       var p = button(r.paused ? 'Resume' : 'Pause');
       p.setAttribute('aria-label', (r.paused ? 'Resume ' : 'Pause ') + r.name + ', ' + r.when);
+      p.setAttribute('data-rt-id', r.id);
+      p.setAttribute('data-rt-act', r.paused ? 'resume' : 'pause');
       p.addEventListener('click', function(){ change({ action: r.paused ? 'resume' : 'pause', id: r.id }); });
       var x = button('Remove');
       x.setAttribute('aria-label', 'Remove ' + r.name + ', ' + r.when);
@@ -9105,13 +9176,31 @@ Sample Co</div>
       rows.forEach(function(r){ list.appendChild(row(r)); });
       countEl.textContent = rows.length ? word(rows.length).replace(/^./, function(c){ return c.toUpperCase(); }) +
         ' of ' + max + ' routines.' + (rows.length >= max ? ' Remove one to add another.' : '') : '';
-      form.hidden = rows.length >= max;
+      var full = rows.length >= max;
+      addBtn.hidden = full || !rows.length;
+      if (full) { form.hidden = true; }
+      else if (!rows.length) { form.hidden = false; }
+      else if (!shown || refocus === 'heading') { form.hidden = true; }
+      addBtn.setAttribute('aria-expanded', form.hidden ? 'false' : 'true');
+      shown = true;
+      window.mwpRoutinesHasChase = rows.some(function(r){ return r.kind === 'chase_invoices'; });
+      if (refocus === 'heading') { heading.focus(); }
+      else if (refocus && refocus.id) {
+        var target = list.querySelector('[data-rt-id="' + refocus.id + '"][data-rt-act="' + refocus.act + '"]');
+        if (target) target.focus();
+      }
+      refocus = null;
     }
 
     function load(){
       return fetch('/api/routines', { credentials: 'same-origin' }).then(function(r){
         return r.status === 200 ? r.json() : null;
-      }).catch(function(){ return null; }).then(function(payload){
+      }).catch(function(){ return 'error'; }).then(function(payload){
+        if (payload === 'error') {
+          // A network failure keeps what is on screen and says so.
+          if (!section.hidden) say(TRY);
+          return;
+        }
         if (!payload || !payload.enabled) {
           section.hidden = true;
           window.mwpRoutinesOn = false;
@@ -9133,6 +9222,8 @@ Sample Co</div>
       syncFields();
       var open = document.querySelector('[data-open-routines]');
       if (open) open.click();
+      form.hidden = false;
+      addBtn.setAttribute('aria-expanded', 'true');
       if (typeof form.requestSubmit === 'function') form.requestSubmit(); else reviewBtn.click();
     };
 
