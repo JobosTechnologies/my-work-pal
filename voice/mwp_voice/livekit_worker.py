@@ -668,6 +668,11 @@ class _FreeAgent:
                 return await asyncio.to_thread(self._mwp_state.propose_billing_email, action_id)
 
             @function_tool()
+            async def propose_invoice_message(self, customer: str, message: str, invoice_number: str = "") -> str:
+                """Propose putting the owner's message on one of a customer's unpaid QuickBooks invoices: customer, message (the owner's exact words, up to 1000 characters), invoice_number if they have more than one. The customer sees it on the invoice; it replaces any message there. This queues it for approval; it changes nothing and emails nothing."""
+                return await asyncio.to_thread(self._mwp_state.propose_invoice_message, customer, message, invoice_number)
+
+            @function_tool()
             async def propose_payment(self, customer: str, amount: str, invoice_number: str = "", paid_on: str = "", method: str = "") -> str:
                 """Propose recording a payment a customer already made on one or more of their unpaid QuickBooks invoices: amount (a number), invoice_number (if they have more than one; for one payment covering several, every number, like "1050, 1051"), paid_on (YYYY-MM-DD, empty for today), method (check, cash, card, bank transfer). This queues it for approval; it records nothing and never charges a card."""
                 return await asyncio.to_thread(self._mwp_state.propose_payment, customer, amount, invoice_number, paid_on, method)

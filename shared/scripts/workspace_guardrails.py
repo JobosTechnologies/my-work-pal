@@ -89,6 +89,7 @@ WRITE_ACTIONS: frozenset[str] = frozenset({
     "quickbooks.record_payment",
     "quickbooks.customer_create",   # WP79d-1b
     "quickbooks.customer_email",    # WP79d-1d: its own approval, with the PIN
+    "quickbooks.invoice_message",   # WP79d-1c-3a: its own approval, with the PIN
 })
 
 # Explicit allowlist of read-only action IDs. confirm_action() permits these
@@ -151,6 +152,8 @@ DESTRUCTIVE_ACTIONS: frozenset[str] = frozenset({
     "quickbooks.record_payment",
     # WP79d-1d: overwrites the customer's email; nothing restores it on its own.
     "quickbooks.customer_email",
+    # WP79d-1c-3a: replaces the message the customer sees on an invoice.
+    "quickbooks.invoice_message",
 })
 
 # Actions that create new objects but don't destroy existing ones, OR whose

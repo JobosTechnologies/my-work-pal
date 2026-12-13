@@ -400,6 +400,7 @@ def test_free_agent_exposes_the_bridge_tools(tmp_path, monkeypatch):
         "propose_payment",
         "propose_customer",  # WP79d-1b
         "propose_billing_email",  # WP79d-1d: only the sent item's id, never an address
+        "propose_invoice_message",  # WP79d-1c-3a
         # WP79c-2: the owner's own brief questions (WorkPal's own setting).
         "brief_questions",
         "check_brief_question",

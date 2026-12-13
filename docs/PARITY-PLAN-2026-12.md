@@ -745,7 +745,7 @@ never chased.
 | Deals on the owner's own pipeline stages | WP79b-2 (done) | the week of 2026-12-14 |
 | Sending from Outlook after the yes (as with Gmail) | WP73 | the week of 2026-12-21 |
 | A written note from the owner's mailbox offered beside the invoice email | WP79b-2 (done) | the week of 2026-12-14 |
-| An invoice sent from the owner's own mailbox, in their words, with the QuickBooks invoice (QuickBooks' own email has no message field) | WP79d-1c-3 (blocked on a sandbox check) | the week of 2027-01-11 |
+| An invoice sent from the owner's own mailbox, in their words, with the QuickBooks invoice (QuickBooks' own email has no message field) | WP79d-1c-3b | the week of 2027-01-11 |
 | Create an invoice; record a payment in QuickBooks | WP79d-1a (built) | the week of 2026-12-21 |
 | A standing weekly chase of unpaid invoices | WP79e (owner-set routines) | the week of 2026-12-21 |
 | Owner questions on any schedule and more than three (today: three, in the morning brief; MyCo runs plain-language jobs on any schedule) | WP79e (owner-set routines) | the week of 2026-12-21 |
@@ -1289,8 +1289,8 @@ reaches the customer, is WP79d-1b-2.
 | More than one line on an invoice | WP79d-1c-2a (built, not proven) | the week of 2026-12-28 |
 | One payment across several invoices | WP79d-1c-1 (built) | the week of 2026-12-28 |
 | One customer with more than 1,000 unpaid invoices: a payment is looked up among 1,000 of them only (nothing is recorded) | WP79d-1c-1 (built: found by number) | the week of 2026-12-28 |
-| An invoice sent from the owner's own mailbox in their words, with the QuickBooks invoice attached (`QUICKBOOKS_GET_INVOICE_PDF`'s output isn't documented; our mail send has no attachments yet) | WP79d-1c-3 (blocked on a sandbox check) | the week of 2027-01-11 |
-| The owner's note set on an existing invoice before it is emailed (`QUICKBOOKS_UPDATE_SPARSE_INVOICE`'s fields aren't documented) | WP79d-1c-3 (blocked on a sandbox check) | the week of 2027-01-11 |
+| An invoice sent from the owner's own mailbox in their words, with the QuickBooks invoice attached (the PDF comes as a short-lived link; our mail send has no attachments yet) | WP79d-1c-3b | the week of 2027-01-11 |
+| The owner's message on an existing invoice (the customer sees it; QuickBooks has no private note) | WP79d-1c-3a (built, not proven) | the week of 2027-01-04 |
 
 **Deploy (RoseDen):** there are no new variables.
 1. RoseDen confirms which services run the worker and the web.
@@ -1512,7 +1512,8 @@ proof runs, report WP79d-1c-1 as not proven.
 | The owner setting each invoice's share of a payment by hand (today: oldest due first) | WP79d-1c-2b | the week of 2027-01-04 |
 | A payment above what the invoices owe, kept as credit (today: refused) | WP79d-1c-2b | the week of 2027-01-04 |
 | After a send to a typed address, offer "Save this as the customer's billing email in QuickBooks?" (customer, current and proposed email; its own approval; skipping changes nothing) | WP79d-1d-1 (built, dark); the save itself WP79d-1d-2 | the week of 2027-01-04 |
-| An invoice sent from the owner's own mailbox, in their words, with the QuickBooks PDF attached; the owner's note set on an existing invoice. **Blocked:** `QUICKBOOKS_GET_INVOICE_PDF` documents its output only as `data` (a string), and `QUICKBOOKS_UPDATE_SPARSE_INVOICE` documents only an `invoice` object (Id, SyncToken, fields not listed). Both need a live check in a QuickBooks sandbox connected through Composio, which the owner arranges | WP79d-1c-3 | the week of 2027-01-11, once the sandbox is connected |
+| An invoice sent from the owner's own mailbox, in their words, with the QuickBooks PDF attached | WP79d-1c-3b | the week of 2027-01-11 |
+| The owner's message on an existing invoice (sandbox-probed 2026-12-12) | WP79d-1c-3a (built, not proven) | the week of 2027-01-04 |
 
 ### WP79d-1c-2a: an invoice with more than one line
 
@@ -1625,7 +1626,8 @@ Until the proof runs, report WP79d-1c-2a as not proven.
 | Quantity times rate on a line, a tax code per line, and discounts (today: one amount per line, QuickBooks' own tax) | WP79d-1c-4 | the week of 2027-01-11 |
 | More than 10 lines on one invoice (today: refused, nothing made) | WP79d-1c-4 | the week of 2027-01-11 |
 | After a send to a typed address, offer "Save this as the customer's billing email in QuickBooks?" | WP79d-1d-1 (built, dark); the save itself WP79d-1d-2 | the week of 2027-01-04 |
-| An invoice sent from the owner's own mailbox with the QuickBooks PDF; the owner's note on an existing invoice. Unblocked: RoseDen's sandbox probe (2026-12-12) got the PDF as a short-lived download link and set the invoice's message to the customer; QuickBooks invoices have no private note, so the note is one the customer sees | WP79d-1c-3 | the week of 2027-01-11 |
+| An invoice sent from the owner's own mailbox with the QuickBooks PDF | WP79d-1c-3b | the week of 2027-01-11 |
+| The owner's message on an existing invoice | WP79d-1c-3a (built, not proven) | the week of 2027-01-04 |
 
 ### WP79d-1d-1: offer to save a typed invoice address as the customer's billing email
 
@@ -1747,6 +1749,114 @@ Composio, recorded by MetaMuse:
 |---|---|---|
 | The save itself (no customer update tool; 1d-2 uses the batch tool, proven in the sandbox first) | WP79d-1d-2 | the week of 2027-01-04 |
 | Changing any other customer field (phone, address, name) | WP79d-1d-3 | the week of 2027-01-18 |
+
+### WP79d-1c-3a: the owner's message on an existing QuickBooks invoice
+
+RoseDen's sandbox probe (2026-12-12, QuickBooks through Composio, toolkit
+`20261207_00`) lifted the block on WP79d-1c-3:
+
+- `QUICKBOOKS_UPDATE_SPARSE_INVOICE` with `{invoice: {Id, SyncToken,
+  sparse: true, CustomerMemo: {value}}}` set the message, moved the
+  SyncToken, and changed nothing else. Nothing was emailed.
+- `QUICKBOOKS_GET_INVOICE_PDF` returns a short-lived download link, not
+  the file.
+- QuickBooks invoices carry **no private note**, only the message to the
+  customer. So "the owner's note on an invoice" is a message the customer
+  sees.
+
+Split by the program manager:
+
+- **WP79d-1c-3a (this package):** the owner's message on an invoice.
+- **WP79d-1c-3b (the week of 2027-01-11):** the invoice sent from the
+  owner's own Gmail, in their words, with the QuickBooks PDF attached. It
+  needs attachment support in the mail send, an outside download, and its
+  own approval checks.
+
+**Do (built):**
+
+- **Proposing it.** `propose_invoice_message(customer, message,
+  invoice_number)` works on a call, in Slack, and in the app's queue. It
+  finds one unpaid invoice the way the invoice email does (the number is
+  needed if there are several). Then it reads that invoice fresh: its
+  version (SyncToken), the message on it now, and whether it was already
+  emailed.
+- **What is refused, with nothing queued:**
+  - an empty message;
+  - a message over 1,000 characters (QuickBooks' limit);
+  - a paid invoice (Balance 0);
+  - the same message as the one already there.
+- **The item** (`quickbooks.invoice_message`, high risk: the PIN, because
+  the customer sees it). The read-back speaks the whole message:
+
+  > Invoice 1050 for Juniper Cafe, the message they see on it: "…". It
+  > replaces: "…". That invoice was already emailed, so they may see the
+  > new message online right away. Nothing is emailed. Put it on?
+
+  The "replaces" and "already emailed" parts are said only when true.
+  The card shows Invoice, New message, Current message, Who sees it, and
+  Emailed now: No. Nothing on it is editable: reject and ask again.
+- **Checked before the claim:** the invoice is read again. It must be
+  unpaid, with the same SyncToken and the same message as at the
+  read-back, or it stops:
+  - "Invoice 1050 changed in QuickBooks since I read this back. Ask me
+    again."
+  - "Invoice 1050 is paid now, so I left it as it is."
+- **The call** is sparse, with the version read back, and sets only
+  `CustomerMemo`. QuickBooks itself refuses it if the invoice moved.
+- **Undo** is a new item with its own yes: "put the old message back" (the
+  old message is on the card). It is not automatic. With no old message,
+  the owner removes it in QuickBooks.
+- **Registered** as high risk, in the guardrail's write and destructive
+  lists (it overwrites a value), and final on failure: a save that may
+  have landed is never retried, and the owner is told to check the
+  invoice.
+- **Its own switch:** `quickbooks_messages` in `MWP_COMPOSIO_WRITES`, on top
+  of `quickbooks`. `quickbooks_records` does not turn it on.
+- **Not paired with the invoice email.** No "message first?" offer before
+  an invoice email. If both were queued, the email could run first,
+  without the message. The pairing is a gap below.
+
+**Deploy (RoseDen):** no new variables.
+1. Merge after PR #46 (both change the registration lists; rebase this
+   branch on `unified-main` once #46 is in).
+2. Deploy the worker, then the web. The switch is off, so nothing changes.
+3. MetaMuse confirms that `MWP_COMPOSIO_WRITES` on the pilot has no
+   `quickbooks_messages`, and that nothing in the pilot changed.
+4. To turn it on, add `quickbooks_messages` to `MWP_COMPOSIO_WRITES` on the
+   worker and the web.
+
+**Rollback:** take `quickbooks_messages` out of `MWP_COMPOSIO_WRITES`. No
+redeploy is needed, and anything waiting is refused before the claim. To
+remove the code, also reject any waiting `quickbooks.invoice_message` items,
+then revert and redeploy.
+
+**Proof** (on Railway, with the switch on and the QuickBooks sandbox
+connected through Composio; MetaMuse records it and says which QuickBooks
+company it ran on):
+1. On a call, ask for a message on invoice N. Hear the full read-back,
+   approve with the PIN. QuickBooks shows the message on the invoice. In
+   the before/after JSON, only `CustomerMemo`, `SyncToken` (+1) and
+   `MetaData.LastUpdatedTime` change, and `EmailStatus` is the same. The
+   audit log has the row.
+2. Ask again with different words, approve, then ask to put the old
+   message back and approve that too. The first message is back.
+3. Queue a message, then edit that invoice in QuickBooks before approving.
+   It is refused before the claim and nothing changes.
+4. Before claiming that an empty message clears it: in the sandbox, check
+   that a sparse update with an empty `CustomerMemo` clears the message.
+   Until then, removing a message is done in QuickBooks.
+
+Until the proof runs, report WP79d-1c-3a as built, not proven.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| The invoice from the owner's own Gmail, in their words, with the QuickBooks PDF attached | WP79d-1c-3b | the week of 2027-01-11 |
+| From Outlook, with the PDF attached | WP73, then WP79d-1c-3b | the week of 2027-01-18 |
+| "Want a message from you on the invoice first?" before an invoice email, with the email checking the message it was approved with | WP79d-1c-3b | the week of 2027-01-11 |
+| Removing a message by asking (empty message), once the sandbox proves it | WP79d-1c-3b | the week of 2027-01-11 |
+| Editing the message on the waiting card in the app (today: reject and ask again) | WP79d-1c-4 | the week of 2027-01-11 |
 
 ### WP79e: owner-set routines (week of 2026-12-21)
 

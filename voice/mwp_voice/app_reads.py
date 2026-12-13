@@ -124,6 +124,9 @@ _WRITE_TOOLS = {
                                   "only after the result offered it and the owner said yes; "
                                   "pass that invoice email's action id. If they say no, "
                                   "don't ask again"),
+    "quickbooks.invoice_message": ("propose_invoice_message puts the owner's own message on "
+                                   "one unpaid QuickBooks invoice, the one the customer sees on "
+                                   "it (it replaces any message there; nothing is emailed)"),
     "quickbooks.record_payment": ("propose_payment records a payment a customer already made on "
                                   "one unpaid QuickBooks invoice: amount, the invoice number if "
                                   "they have more than one, the day and how they paid (it never "

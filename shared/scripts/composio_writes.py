@@ -80,16 +80,20 @@ QB_RECORDS_SWITCH = "quickbooks_records"
 # tool that changes a customer, so no switch can turn it on before then.
 BILLING_EMAIL = "quickbooks.customer_email"
 CUSTOMERS_SWITCH = "quickbooks_customers"
+# WP79d-1c-3a: the owner's message on an existing invoice, which the
+# customer sees. Its own switch, so it can stay dark while records are on.
+INVOICE_MESSAGE = "quickbooks.invoice_message"
+MESSAGES_SWITCH = "quickbooks_messages"
 # Each record type's own switch name, on top of its app's.
 OWN_SWITCH = {**{t: RECORDS_SWITCH for t in RECORD_TYPES},
               **{t: QB_RECORDS_SWITCH for t in QB_RECORD_TYPES},
-              BILLING_EMAIL: CUSTOMERS_SWITCH}
+              BILLING_EMAIL: CUSTOMERS_SWITCH, INVOICE_MESSAGE: MESSAGES_SWITCH}
 WRITE_TYPES = ((OUTLOOK_DRAFT, DEAL_UPDATE, SEND_INVOICE) + RECORD_TYPES + QB_RECORD_TYPES
-               + (BILLING_EMAIL,))
+               + (BILLING_EMAIL, INVOICE_MESSAGE))
 APP_OF = {OUTLOOK_DRAFT: "outlook", DEAL_UPDATE: "hubspot", SEND_INVOICE: "quickbooks",
           **{t: "hubspot" for t in RECORD_TYPES},
           **{t: "quickbooks" for t in QB_RECORD_TYPES},
-          BILLING_EMAIL: "quickbooks"}
+          BILLING_EMAIL: "quickbooks", INVOICE_MESSAGE: "quickbooks"}
 # The QuickBooks toolkit version the WP79d-1a tools were checked against.
 QB_RECORDS_VERSION = "20261207_00"
 
@@ -105,6 +109,8 @@ TOOLS = {
     NEW_INVOICE: ("QUICKBOOKS_CREATE_INVOICE", QB_RECORDS_VERSION),
     PAYMENT: ("QUICKBOOKS_CREATE_PAYMENT", QB_RECORDS_VERSION),
     NEW_CUSTOMER: ("QUICKBOOKS_CREATE_CUSTOMER", QB_RECORDS_VERSION),
+    # Proven in the QuickBooks sandbox through Composio (RoseDen, 2026-12-12).
+    INVOICE_MESSAGE: ("QUICKBOOKS_UPDATE_SPARSE_INVOICE", QB_RECORDS_VERSION),
 }
 # A note or task is linked to its deal by a second call, under the same
 # approval: Composio documents this tool's arguments, not the create
@@ -130,6 +136,8 @@ _KEYS = {
     NEW_CUSTOMER: {"account", "display_name", "email", "company", "phone"},
     BILLING_EMAIL: {"account", "customer_id", "customer", "current_email", "proposed_email",
                     "sync_token", "source_action_id"},
+    INVOICE_MESSAGE: {"account", "invoice_id", "number", "customer", "balance", "currency",
+                      "sync_token", "current_message", "message", "emailed"},
 }
 
 MAX_SUBJECT = 150
@@ -753,9 +761,9 @@ def _read_invoice(root: Path, invoice_id: str, env: Mapping[str, str] | None, ht
     return rows[0]
 
 
-def plan_invoice_send(root: Path, customer: Any, number: Any = "", *,
-                      env: Mapping[str, str] | None = None, http: Any = None) -> dict[str, Any]:
-    record = _record(root, "quickbooks")
+def _one_unpaid(root: Path, customer: Any, number: Any, env: Mapping[str, str] | None,
+                http: Any) -> Mapping[str, Any]:
+    """The one unpaid invoice the owner named, by customer (and number)."""
     wanted = _norm(reads.clean_name(str(customer or "")))
     if len(wanted) < 2:
         raise WriteRefused("which customer? Tell me their name.")
@@ -774,14 +782,64 @@ def plan_invoice_send(root: Path, customer: Any, number: Any = "", *,
     if len(rows) > 1:
         options = "; ".join(_invoice_choice(_invoice_fields(r)) for r in rows[:5])
         raise WriteRefused(f"they have more than one unpaid invoice: {options}. Which one?")
-    fields = _invoice_fields(rows[0])
-    if not _ID.match(fields["invoice_id"]):
+    if not _ID.match(_invoice_fields(rows[0])["invoice_id"]):
         raise WriteRefused("QuickBooks answered in a way I can't read.")
-    send_to = _bill_email(rows[0]) or _bill_email(_read_invoice(root, fields["invoice_id"], env, http))
+    return rows[0]
+
+
+def plan_invoice_send(root: Path, customer: Any, number: Any = "", *,
+                      env: Mapping[str, str] | None = None, http: Any = None) -> dict[str, Any]:
+    record = _record(root, "quickbooks")
+    row = _one_unpaid(root, customer, number, env, http)
+    fields = _invoice_fields(row)
+    send_to = _bill_email(row) or _bill_email(_read_invoice(root, fields["invoice_id"], env, http))
     if not send_to:
         raise WriteRefused("that invoice has no billing email in QuickBooks. Add one in QuickBooks "
                            "first.")
     return {"account": str(record["connected_account_id"]), **fields, "send_to": send_to}
+
+
+_SYNC = re.compile(r"^\d{1,10}$")   # QuickBooks' version number on a record
+
+
+def _memo_of(row: Mapping[str, Any]) -> str:
+    memo = row.get("CustomerMemo")
+    return _spoken(memo.get("value") if isinstance(memo, Mapping) else "")
+
+
+def plan_invoice_message(root: Path, customer: Any, number: Any = "", message: Any = "", *,
+                         env: Mapping[str, str] | None = None, http: Any = None
+                         ) -> dict[str, Any]:
+    """WP79d-1c-3a: the owner's message on one unpaid invoice, the one the
+    customer sees on it (QuickBooks invoices have no private note). Read
+    fresh; nothing is changed or emailed here."""
+    record = _record(root, "quickbooks")
+    text = _spoken(message)
+    if not text:
+        raise WriteRefused("what should the message on the invoice say?")
+    if len(text) > MAX_MEMO:
+        raise WriteRefused(f"that message is {len(text)} characters; QuickBooks takes "
+                           f"{MAX_MEMO}. Can you make it shorter?")
+    if not all(ch.isprintable() for ch in text):
+        raise WriteRefused("that message has characters I can't put on an invoice.")
+    found = _invoice_fields(_one_unpaid(root, customer, number, env, http))
+    account = str(record["connected_account_id"])
+    row = _read_invoice(root, found["invoice_id"], env, http, account)
+    fields = _invoice_fields(row)
+    if Decimal(fields["balance"]) <= 0:
+        raise WriteRefused(f"{_invoice_name(fields['number'])} is paid now.")
+    sync = str(row.get("SyncToken") or "")
+    if not _SYNC.match(sync):
+        raise WriteRefused("QuickBooks answered in a way I can't read.")
+    current = _memo_of(row)
+    if current == text:
+        raise WriteRefused(f"{_invoice_name(fields['number'])} already says that. Nothing to "
+                           "change.")
+    return {"account": account, "invoice_id": fields["invoice_id"], "number": fields["number"],
+            "customer": fields["customer"], "balance": fields["balance"],
+            "currency": fields["currency"], "sync_token": sync,
+            "current_message": current[:MAX_MEMO], "message": text,
+            "emailed": str(row.get("EmailStatus") or "") == "EmailSent"}
 
 
 def _invoice_choice(f: Mapping[str, str]) -> str:
@@ -976,7 +1034,6 @@ def _customer_by_id(root: Path, customer_id: str, env: Mapping[str, str] | None,
 
 
 _SOURCE_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
-_SYNC = re.compile(r"^\d{1,10}$")
 
 
 def _customer_now(root: Path, customer_id: str, env: Mapping[str, str] | None, http: Any,
@@ -1726,6 +1783,9 @@ def _typed(payload: Mapping[str, Any]) -> bool:
 
 
 def summary(action_type: str, payload: Mapping[str, Any]) -> str:
+    if action_type == INVOICE_MESSAGE:
+        return (f"Put your message on {_invoice_name(payload['number']).lower()} for "
+                f"{payload['customer']} in QuickBooks")
     if action_type == NOTE:
         return f"Add a note to the {payload['deal_name']} deal in HubSpot"
     if action_type == TASK:
@@ -1814,6 +1874,17 @@ def _paid_how(payload: Mapping[str, Any]) -> str:
 
 def readback(action_type: str, payload: Mapping[str, Any]) -> str:
     """The hard read-back, said before any yes."""
+    if action_type == INVOICE_MESSAGE:
+        name = _invoice_name(payload["number"])
+        bits = [f"{name} for {payload['customer']}, the message they see on it: "
+                f"\"{payload['message']}\"."]
+        if payload["current_message"]:
+            bits.append(f"It replaces: \"{payload['current_message']}\".")
+        if payload["emailed"]:
+            bits.append("That invoice was already emailed, so they may see the new message "
+                        "online right away.")
+        bits.append("Nothing is emailed. Put it on?")
+        return " ".join(bits)
     if action_type == NEW_INVOICE:
         many = _lines_of(payload)
         head = (f"Invoice for {payload['customer']}, {len(many)} lines: " if many is not None
@@ -1893,6 +1964,10 @@ def readback(action_type: str, payload: Mapping[str, Any]) -> str:
 
 def readback_marks(action_type: str, payload: Mapping[str, Any]) -> tuple[str, ...]:
     """What a spoken turn must carry for the read-back to count."""
+    if action_type == INVOICE_MESSAGE:
+        body = _spoken(payload["message"])
+        return tuple(x for x in (payload["number"], payload["customer"], body[:40].strip(),
+                                 body[-40:].strip()) if x)
     if action_type == OUTLOOK_DRAFT:
         body = _spoken(payload["body"])
         return (payload["to"], payload["subject"], body[:40].strip(), body[-40:].strip())
@@ -1935,6 +2010,11 @@ def readback_marks(action_type: str, payload: Mapping[str, Any]) -> tuple[str, .
 
 
 def undo_line(action_type: str, payload: Mapping[str, Any]) -> str:
+    if action_type == INVOICE_MESSAGE:
+        if payload["current_message"]:
+            return ("ask me to put the old message back (it's on this card); that's a new "
+                    "change with its own yes.")
+        return "remove the message on the invoice in QuickBooks."
     if action_type in RECORD_TYPES:
         what = {NOTE: "note", TASK: "task", NEW_CONTACT: "contact", NEW_DEAL: "deal"}[action_type]
         return f"delete the {what} in HubSpot by hand."
@@ -1965,6 +2045,14 @@ def card_fields(action_type: str, payload: Mapping[str, Any]) -> dict[str, Any]:
     """The fields the app's queue card shows (label, value) — never ids."""
     if action_type == OUTLOOK_DRAFT:
         rows = [["Outlook draft to", payload["to"]], ["Subject", payload["subject"]]]
+    elif action_type == INVOICE_MESSAGE:
+        rows = [["Invoice", f"{_invoice_name(payload['number'])} for {payload['customer']}"],
+                ["New message", payload["message"]],
+                ["Current message", payload["current_message"] or "none"],
+                ["Who sees it", f"{payload['customer']}, on the invoice"
+                                + (" (already emailed, so online right away)"
+                                   if payload["emailed"] else "")],
+                ["Emailed now", "No"]]
     elif action_type == DEAL_UPDATE:
         currency, names = str(payload.get("currency") or ""), _names(payload)
         rows = [["HubSpot deal", payload["deal_name"]]] + [
@@ -2260,6 +2348,9 @@ def done_line(action_type: str, payload: Mapping[str, Any],
               made: Mapping[str, Any] | None = None) -> str:
     """``made``: what the app gave back (a new invoice's number and total)."""
     made = made or {}
+    if action_type == INVOICE_MESSAGE:
+        return (f"Done. {_invoice_name(payload['number'])} for {payload['customer']} shows your "
+                "message now.")
     if action_type == NEW_INVOICE:
         number = str(made.get("number") or "")
         line = f"Invoice {number} is in QuickBooks" if number else "The invoice is in QuickBooks"
@@ -2324,6 +2415,9 @@ def done_line(action_type: str, payload: Mapping[str, Any],
 def unconfirmed_line(action_type: str, payload: Mapping[str, Any], created: bool = False) -> str:
     """What the owner hears once the app may have been reached. ``created``:
     the note or task was made, but its link to the deal is unconfirmed."""
+    if action_type == INVOICE_MESSAGE:
+        return (f"I couldn't confirm the message was saved. Please check "
+                f"{_invoice_name(payload['number']).lower()} in QuickBooks before asking again.")
     if action_type in (NOTE, TASK):
         what = "note" if action_type == NOTE else "task"
         if created:
@@ -2377,7 +2471,8 @@ def nothing_line(action_type: str) -> str:
             TASK: "Nothing was added.", NEW_CONTACT: "Nothing was added.",
             NEW_DEAL: "Nothing was created.", NEW_INVOICE: "Nothing was made.",
             PAYMENT: "Nothing was recorded.",
-            NEW_CUSTOMER: "Nothing was added."}.get(action_type, "Nothing was changed.")
+            NEW_CUSTOMER: "Nothing was added.",
+            INVOICE_MESSAGE: "Nothing was changed."}.get(action_type, "Nothing was changed.")
 
 
 def payload_problem(action_type: str, payload: Any) -> str | None:
@@ -2386,6 +2481,22 @@ def payload_problem(action_type: str, payload: Any) -> str | None:
         return "it was not set up on a call, so it can't be read back here"
     if not _ACCOUNT_ID.match(str(payload.get("account") or "")):
         return "it names no connection"
+    if action_type == INVOICE_MESSAGE:
+        text, current = payload["message"], payload["current_message"]
+        if not _ID.match(str(payload["invoice_id"])):
+            return "it names no invoice"
+        if (not isinstance(text, str) or not text.strip() or len(text) > MAX_MEMO
+                or text != _spoken(text) or not all(ch.isprintable() for ch in text)):
+            return "its message can't be read back"
+        if not isinstance(current, str) or len(current) > MAX_MEMO or current == text:
+            return "it changes nothing"
+        if not _SYNC.match(str(payload["sync_token"])) or not isinstance(payload["emailed"], bool):
+            return "it can't be checked against QuickBooks"
+        try:
+            Decimal(str(payload["balance"]))
+        except InvalidOperation:
+            return "it can't be checked against QuickBooks"
+        return None
     if action_type == OUTLOOK_DRAFT:
         if not _EMAIL.match(str(payload["to"])):
             return "it has no exact address"
@@ -2622,6 +2733,8 @@ class AppWriter:
                 return self._deal_moved(payload)
             if action_type == SEND_INVOICE:
                 return self._invoice_moved(payload)
+            if action_type == INVOICE_MESSAGE:
+                return self._message_moved(payload)
             if action_type == NEW_INVOICE:
                 return self._invoice_twice(payload)
             if action_type == PAYMENT:
@@ -2734,6 +2847,19 @@ class AppWriter:
                     "again.")
         return None
 
+    def _message_moved(self, payload: Mapping[str, Any]) -> str | None:
+        """WP79d-1c-3a: the invoice must be exactly as read back: unpaid, the
+        same version, the same message on it now."""
+        row = _read_invoice(self._root, str(payload["invoice_id"]), self._env, self._http,
+                            str(payload["account"]))
+        name = _invoice_name(payload["number"])
+        if Decimal(_invoice_fields(row)["balance"]) <= 0:
+            return f"{name} is paid now, so I left it as it is."
+        if (str(row.get("SyncToken") or "") != str(payload["sync_token"])
+                or _memo_of(row) != str(payload["current_message"])):
+            return f"{name} changed in QuickBooks since I read this back. Ask me again."
+        return None
+
     def _invoice_twice(self, payload: Mapping[str, Any]) -> str | None:
         """No double invoice: a new one for this customer and amount since the
         read-back means this one must not be made too."""
@@ -2796,6 +2922,12 @@ class AppWriter:
                          "properties": {f: a for f, (_, a) in payload["changes"].items()}}
         elif action_type == SEND_INVOICE:
             arguments = {"invoice_id": str(payload["invoice_id"]), "send_to": payload["send_to"]}
+        elif action_type == INVOICE_MESSAGE:
+            # Sparse, with the version read back: only the message changes, and
+            # QuickBooks itself refuses it if the invoice moved since.
+            arguments = {"invoice": {"Id": str(payload["invoice_id"]),
+                                     "SyncToken": str(payload["sync_token"]), "sparse": True,
+                                     "CustomerMemo": {"value": payload["message"]}}}
         elif action_type == NOTE:
             from datetime import datetime, timezone
 
@@ -2926,7 +3058,8 @@ def planned(action_type: str, payload: dict[str, Any]) -> Planned:
               NOTE: "deal_id", TASK: "deal_id", NEW_CONTACT: "email",
               NEW_DEAL: "dealname", NEW_INVOICE: "customer_id",
               PAYMENT: "invoice_id", NEW_CUSTOMER: "display_name",
-              BILLING_EMAIL: "customer_id"}[action_type]
+              BILLING_EMAIL: "customer_id",
+              INVOICE_MESSAGE: "invoice_id"}[action_type]
     if action_type == PAYMENT and _split_of(payload) is not None:
         target = "customer_id"
     return Planned(action_type, str(payload[target]), payload)
