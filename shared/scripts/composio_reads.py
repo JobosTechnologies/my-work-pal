@@ -745,6 +745,253 @@ def _log_shape(app: str, data: Any) -> None:
     logger.warning("app reads: %s answered in a shape WorkPal doesn't read: %s", app, skeleton(data))
 
 
+
+# -- Calendly (WP79d-2a): bookings, read only ----------------------------------------------
+#
+# Inputs from Composio's published Calendly toolkit (version below):
+# CALENDLY_LIST_SCHEDULED_EVENTS needs ``user`` as the full user URI ("me"
+# is not accepted), so the connected user is read first with
+# CALENDLY_GET_USER (uuid defaults to "me"). The reply shapes are checked
+# by probe_calendly_wp79d2.py on the worker before the auth config is set;
+# a shape WorkPal doesn't recognise is a failure, never a guess.
+
+CALENDLY_VERSION = "20261210_00"
+CALENDLY_USER_TOOL = "CALENDLY_GET_USER"
+CALENDLY_INVITEES_TOOL = "CALENDLY_LIST_EVENT_INVITEES"
+CALENDLY_USER = "{calendly_user}"     # replaced by the connected user's URI before the call
+LOOKAHEAD_DAYS = 7
+BRIEF_DAYS = 30                       # the brief's new bookings: up to a month out
+MAX_NAMED = 5                         # invitee names looked up for one answer
+_USER_URI = re.compile(r"^https://api\.calendly\.com/users/[A-Za-z0-9-]{6,64}$")
+_EVENT_URI = re.compile(r"^https://api\.calendly\.com/scheduled_events/([A-Za-z0-9-]{6,64})$")
+_USER_CACHE: dict[str, tuple[float, str]] = {}
+USER_CACHE_SECONDS = 3600
+
+
+def calendly_user_uri(data: Any, depth: int = 0) -> str | None:
+    """The connected user's URI in a CALENDLY_GET_USER reply, or None."""
+    if depth > 5:
+        return None
+    if isinstance(data, Mapping):
+        uri = data.get("uri")
+        if isinstance(uri, str) and _USER_URI.match(uri):
+            return uri
+        for v in data.values():
+            if isinstance(v, (Mapping, list)):
+                found = calendly_user_uri(v, depth + 1)
+                if found:
+                    return found
+    elif isinstance(data, list):
+        for v in data[:3]:
+            found = calendly_user_uri(v, depth + 1)
+            if found:
+                return found
+    return None
+
+
+@dataclass(frozen=True)
+class Booking:
+    uuid: str
+    kind: str              # the event type's name ("Consultation")
+    start: Any             # aware datetime in the owner's zone
+    active: bool
+    created: Any           # aware datetime, or None
+    cancelled_at: Any      # aware datetime, or None
+    guests: int            # active invitees, when Calendly says
+
+
+def _when(value: Any, tz: str) -> Any:
+    from datetime import datetime as _dt
+    from zoneinfo import ZoneInfo
+
+    text = str(value or "")
+    if not text:
+        return None
+    try:
+        moment = _dt.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        raise ReadFailed("bad_date") from None
+    if moment.tzinfo is None:
+        raise ReadFailed("bad_timezone")    # never read a zoneless time as local
+    return moment.astimezone(ZoneInfo(tz))
+
+
+def _empty_collection(data: Any) -> bool:
+    """Calendly's own empty answer: ``collection`` is an empty list, beside
+    paging only (possibly under data / response_data). Nothing else counts."""
+    for _ in range(3):
+        if not isinstance(data, Mapping):
+            return False
+        if "collection" in data:
+            return data["collection"] == [] and set(data) <= {"collection", "pagination"}
+        if len(data) == 1 and next(iter(data)) in ("response_data", "data"):
+            data = next(iter(data.values()))
+            continue
+        return False
+    return False
+
+
+def calendly_events(data: Any, tz: str) -> list[Booking]:
+    """Bookings from a CALENDLY_LIST_SCHEDULED_EVENTS reply, soonest first."""
+    rows = _find_rows(data, ("start_time", "status"))
+    if rows is None:
+        if _no_rows(data) or _empty_hits(data) or _empty_collection(data):
+            return []
+        _log_shape("calendly", data)
+        raise ReadFailed("unknown_shape")
+    out = []
+    for r in rows:
+        match = _EVENT_URI.match(str(r.get("uri") or ""))
+        status = str(r.get("status") or "")
+        if match is None or status not in ("active", "canceled"):
+            raise ReadFailed("unknown_shape")
+        cancel = r.get("cancellation") if isinstance(r.get("cancellation"), Mapping) else {}
+        counter = r.get("invitees_counter") if isinstance(r.get("invitees_counter"), Mapping) else {}
+        try:
+            guests = int(counter.get("active", counter.get("total", 1)))
+        except (TypeError, ValueError):
+            guests = 1
+        start = _when(r.get("start_time"), tz)
+        if start is None:
+            raise ReadFailed("bad_date")
+        out.append(Booking(match.group(1), _plain(r.get("name"))[:60] or "booking", start,
+                           status == "active", _when(r.get("created_at"), tz),
+                           _when(cancel.get("created_at") or (r.get("updated_at") if status == "canceled" else None), tz),
+                           guests))
+    return sorted(out, key=lambda b: b.start)
+
+
+_NOT_NAME = re.compile(r"[^\w\s'’.-]|[\d_]")
+NAME_WORDS = 4
+NAME_CHARS = 40
+
+
+def guest_name(value: Any) -> str:
+    """A guest's name as typed on the public booking page, kept to a name:
+    letters, spaces, apostrophes, hyphens and dots; at most 4 words and 40
+    characters. Anyone with the link types it, so nothing else is said."""
+    words = _NOT_NAME.sub(" ", _plain(value)).split()[:NAME_WORDS]
+    return " ".join(words)[:NAME_CHARS].strip()
+
+
+def calendly_invitee_name(data: Any) -> str:
+    """The first invitee's name in a CALENDLY_LIST_EVENT_INVITEES reply ("" if none)."""
+    rows = _find_rows(data, ("name",)) or []
+    for r in rows:
+        name = guest_name(r.get("name"))
+        if name:
+            return name
+    return ""
+
+
+def _week_args(query: str, today: date, tz: str, days: int = LOOKAHEAD_DAYS) -> dict[str, Any]:
+    from datetime import datetime as _dt, timedelta, timezone as _tz
+    from zoneinfo import ZoneInfo
+
+    start = _dt(today.year, today.month, today.day, tzinfo=ZoneInfo(tz))
+    end = start + timedelta(days=days)
+
+    def utc(moment: Any) -> str:
+        return moment.astimezone(_tz.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    return {"user": CALENDLY_USER, "min_start_time": utc(start), "max_start_time": utc(end),
+            "count": MAX_ROWS, "sort": "start_time:asc"}
+
+
+def say_clock(moment: Any) -> str:
+    """'10 AM', '2:30 PM'."""
+    hour = moment.hour % 12 or 12
+    half = "AM" if moment.hour < 12 else "PM"
+    return f"{hour}:{moment.minute:02d} {half}" if moment.minute else f"{hour} {half}"
+
+
+def _article(word: str) -> str:
+    return "an" if word[:1].lower() in "aeiou" else "a"
+
+
+def say_day(moment: Any, today: date) -> str:
+    """'today', 'tomorrow', 'Thursday' within the week, else 'December 21'."""
+    delta = (moment.date() - today).days
+    if delta == 0:
+        return "today"
+    if delta == 1:
+        return "tomorrow"
+    if 1 < delta < 7:
+        return moment.strftime("%A")
+    return f"{moment.strftime('%B')} {moment.day}"
+
+
+def _week_answer(data: Any, query: str, today: date, quiet_after: int = 14, tz: str = "UTC",
+                 names: Callable[[str], str] | None = None) -> str:
+    booked = [b for b in calendly_events(data, tz) if b.active]
+    if not booked and _has_next(data):
+        raise ReadFailed("more_pages")      # never "nothing" from part of the list
+    if not booked:
+        return "Nothing is booked on Calendly in the next 7 days."
+    n = len(booked)
+    more = _has_next(data)
+    lines = [f"{'At least ' if more else ''}{n} booking{'s' if n != 1 else ''} on Calendly in "
+             "the next 7 days."]
+    for i, b in enumerate(booked[:MAX_SPOKEN_ITEMS * 2]):
+        who = names(b.uuid) if names is not None and i < MAX_NAMED and b.guests <= 1 else ""
+        bits = [f"{say_day(b.start, today).capitalize()} at {say_clock(b.start)}", b.kind]
+        if b.guests > 1:
+            bits.append(f"{b.guests} people")
+        elif who:
+            bits.append(f"with {who}")
+        lines.append("- " + ", ".join(bits))
+    if n > MAX_SPOKEN_ITEMS * 2:
+        lines.append(f"(and {n - MAX_SPOKEN_ITEMS * 2} more)")
+    return "\n".join(lines)
+
+
+def _calendly_user(root: Path, record: Mapping[str, Any], client: Any) -> str:
+    """The connected user's URI, read once an hour per connection."""
+    import time
+
+    account = str(record["connected_account_id"])
+    cached = _USER_CACHE.get(account)
+    if cached and time.monotonic() - cached[0] < USER_CACHE_SECONDS:
+        return cached[1]
+    data = client.execute_tool(CALENDLY_USER_TOOL, account, str(record.get("user_id") or ""),
+                               {}, CALENDLY_VERSION)
+    uri = calendly_user_uri(data)
+    if not uri:
+        _log_shape("calendly", data)
+        raise ReadFailed("unknown_shape")
+    _USER_CACHE[account] = (time.monotonic(), uri)
+    return uri
+
+
+NAME_TIMEOUT = 5          # seconds for one invitee read
+NAME_BUDGET = 10          # seconds for all of one answer's names
+
+
+def _name_lookup(root: Path, env: Mapping[str, str] | None, http: Any = None) -> Callable[[str], str]:
+    """A booking's first invitee's name, by its uuid ("" when it can't be
+    read, or when this answer has spent its time on names already). A
+    name is never worth losing the counts for."""
+    import time
+
+    record = composio_apps.read_record(Path(root), composio_apps.APPS["calendly"])
+    deadline = time.monotonic() + NAME_BUDGET
+
+    def lookup(uuid: str) -> str:
+        left = deadline - time.monotonic()
+        if record is None or left <= 0:
+            return ""
+        try:
+            client = ComposioClient.from_env(env, http=http)
+            data = client.execute_tool(CALENDLY_INVITEES_TOOL, str(record["connected_account_id"]),
+                                       str(record.get("user_id") or ""),
+                                       {"uuid": uuid, "count": 5}, CALENDLY_VERSION,
+                                       timeout=max(1, min(NAME_TIMEOUT, int(left))))
+            return calendly_invitee_name(data)
+        except (ComposioError, ReadFailed):
+            return ""
+
+    return lookup
+
 READS: dict[str, AppRead] = {r.id: r for r in (
     AppRead(
         "quickbooks.owed", "quickbooks", "who owes you money (QuickBooks)",
@@ -774,6 +1021,9 @@ READS: dict[str, AppRead] = {r.id: r for r in (
     AppRead(
         "outlook.today", "outlook", "today's calendar (Outlook)",
         "OUTLOOK_GET_CALENDAR_VIEW", OUTLOOK_VERSION, _today_args, _today_answer),
+    AppRead(
+        "calendly.week", "calendly", "bookings in the next 7 days (Calendly)",
+        "CALENDLY_LIST_SCHEDULED_EVENTS", CALENDLY_VERSION, _week_args, _week_answer),
 )}
 
 
@@ -815,20 +1065,28 @@ def run(root: Path, read_id: str, query: str = "", *, today: date, tz: str = "UT
         # The owner's own stage names (WP79b-3), as a read-back would say them.
         return read, _open_deals_answer(data, query, today, quiet_after, tz,
                                         stages=stage_names(root, env, http))
+    if read.id == "calendly.week":
+        return read, _week_answer(data, query, today, quiet_after, tz,
+                                  names=_name_lookup(root, env, http))
     return read, read.answer(data, query, today, quiet_after, tz)
 
 
 def _execute(root: Path, read: AppRead, query: str, *, env: Mapping[str, str] | None,
-             http: Any = None, today: date | None = None, tz: str = "UTC") -> Any:
-    """Run one listed read's tool for this business; its data."""
+             http: Any = None, today: date | None = None, tz: str = "UTC",
+             arguments: Mapping[str, Any] | None = None) -> Any:
+    """Run one listed read's tool for this business; its data. ``arguments``
+    (built in code, never from the model) replaces the read's own."""
     if not on(env):
         raise ReadFailed("off")
     record = composio_apps.read_record(root, composio_apps.APPS[read.app])
     if record is None:
         raise ReadFailed("not_connected")
-    arguments = read.arguments(query, today or date.today(), tz)
+    arguments = dict(arguments) if arguments is not None else \
+        read.arguments(query, today or date.today(), tz)
     try:
         client = ComposioClient.from_env(env, http=http)
+        if arguments.get("user") == CALENDLY_USER:
+            arguments = {**arguments, "user": _calendly_user(root, record, client)}
         return client.execute_tool(read.tool, str(record["connected_account_id"]),
                                    str(record.get("user_id") or ""), arguments, read.version)
     except ComposioError as exc:
@@ -899,6 +1157,68 @@ def hubspot_brief_line(root: Path | None, *, today: date, env: Mapping[str, str]
     n = len(quiet)
     line = (f"From HubSpot: {n} open deal{'s have' if n != 1 else ' has'} gone quiet for "
             f"more than {span(quiet_after)}. The quietest is {_deal_item(quiet[0], quiet_after)}.")
+    return line, line
+
+
+def calendly_brief_line(root: Path | None, *, now: Any, tz: str,
+                        env: Mapping[str, str] | None = None,
+                        http: Any = None) -> tuple[str | None, str] | None:
+    """(spoken line or None, app line) for Calendly: new bookings and
+    cancellations since the last working day, for bookings in the next 30
+    days; None when Calendly isn't connected. Built in code, no model.
+
+    Bookings already in the calendar part of the brief are not listed
+    again: a booking today is counted here but never named. "Nothing new"
+    is shown in the app only."""
+    from datetime import datetime as _dt, timedelta
+    from zoneinfo import ZoneInfo
+
+    if "calendly.week" not in {r.id for r in connected_reads(root, env)}:
+        return None
+    local = now.astimezone(ZoneInfo(tz))
+    today = local.date()
+    back = 3 if today.weekday() == 0 else 1          # Monday: since Friday
+    since_day = today - timedelta(days=back)
+    since = _dt(since_day.year, since_day.month, since_day.day, tzinfo=ZoneInfo(tz))
+    label = "since yesterday" if back == 1 else "since Friday"
+    try:
+        data = _execute(Path(root), READS["calendly.week"], "", env=env, http=http,
+                        today=today, tz=tz, arguments=_week_args("", today, tz, BRIEF_DAYS))
+        events = calendly_events(data, tz)
+    except ReadFailed as exc:
+        logger.warning("app brief: calendly.week failed (%s)", exc.kind)
+        return None, "I couldn't get a clear answer from Calendly today."
+    new = [b for b in events if b.active and b.created is not None and b.created >= since]
+    gone = [b for b in events if not b.active and b.cancelled_at is not None
+            and b.cancelled_at >= since]
+    if not new and not gone and _has_next(data):
+        return None, "I couldn't read all your Calendly bookings today."
+    if not new and not gone:
+        return None, f"From Calendly: no new bookings or cancellations {label}."
+    parts = []
+    least = "at least " if _has_next(data) else ""   # a further page: never said as all
+    if new:
+        parts.append(f"{least}{len(new)} new booking{'s' if len(new) != 1 else ''}")
+    if gone:
+        parts.append(f"{least}{len(gone)} cancellation{'s' if len(gone) != 1 else ''}")
+    line = f"From Calendly: {label}, {' and '.join(parts)}."
+    names = _name_lookup(Path(root), env, http)
+    later = [b for b in new if b.start.date() != today]
+    if later:
+        b = later[0]
+        who = names(b.uuid) if b.guests <= 1 else ""
+        day = say_day(b.start, today)
+        on = day if day in ("today", "tomorrow") else f"for {day}"
+        a = _article(b.kind)
+        line += (f" {who} booked {a} {b.kind} {on} at {say_clock(b.start)}." if who else
+                 f" {a.capitalize()} {b.kind} was booked {on} at {say_clock(b.start)}.")
+    if gone:
+        b = gone[0]
+        who = names(b.uuid) if b.guests <= 1 else ""
+        day = say_day(b.start, today)
+        on = day if day in ("today", "tomorrow") else f"on {day}"
+        line += (f" {who} cancelled the {b.kind} {on} at {say_clock(b.start)}." if who else
+                 f" The {b.kind} {on} at {say_clock(b.start)} was cancelled.")
     return line, line
 
 

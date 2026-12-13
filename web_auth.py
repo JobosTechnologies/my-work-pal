@@ -2262,7 +2262,7 @@ class AuthService:
     # is checked against the short list below before anything is sent.
 
     APPS_CALLBACK = "/connect/app/callback"
-    CONNECTABLE_APPS = ("quickbooks", "hubspot", "outlook")
+    CONNECTABLE_APPS = ("quickbooks", "hubspot", "outlook", "calendly")
     # WP79g: the kinds of change the owner switches, and their states.
     SWITCH_KINDS = ("quickbooks", "quickbooks_records", "quickbooks_messages",
                     "quickbooks_customers", "hubspot", "hubspot_records", "outlook")
