@@ -355,6 +355,63 @@ def _invoice_emails(config: Any, root: Path) -> dict[str, str]:
     return out
 
 
+def queue_chase_draft(
+    config: Any,
+    root: Path,
+    inv: Mapping[str, Any],
+    email: str,
+    *,
+    provider: str | None = None,
+    action_type: str | None = None,
+    extra: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Queue one reminder draft for an overdue invoice. It is NOT sent.
+
+    Shared by the one-off chase and WP79e-1's routines, so both draft
+    the same email. ``extra`` adds payload fields (a routine's run id).
+    """
+    import state_db
+
+    from . import core_five
+
+    if provider is None:
+        from .foundation_bridge import _workspace_provider
+
+        provider = _workspace_provider(root, config)
+    if action_type is None:
+        action_type = (
+            "gmail.send" if provider in ("google_api", "demo") else "mail.send"
+        )
+    inv_id = str(inv.get("id") or "")
+    who = str(inv.get("counterparty") or "")
+    amount = f"{inv.get('currency')} {core_five._money(inv.get('amount'))}"
+    body = (
+        f"Hi {who or 'there'},\n\n"
+        f"A friendly reminder that invoice {inv_id} for {amount} "
+        f"was due on {inv.get('due_date')} and is now "
+        f"{inv.get('days_overdue')} days overdue. If payment is "
+        "already on its way, thank you, and please ignore this "
+        "note. Otherwise, could you let us know when to expect "
+        "it?\n\nThank you."
+    )
+    payload = {
+        "to": email,
+        "subject": f"Invoice {inv_id} payment reminder",
+        "body": body,
+        "source": "invoice_chase",
+        "invoice_id": inv_id,
+    }
+    payload.update(dict(extra or {}))
+    return state_db.create_pending_action(
+        config,
+        action_type,
+        provider,
+        email,
+        payload,
+        summary=f"Chase overdue invoice {inv_id} ({who or email})",
+    )
+
+
 def _run_invoice_chase(
     config: Any, root: Path, now: datetime, env: Mapping[str, str]
 ) -> JobOutcome:
@@ -422,29 +479,8 @@ def _run_invoice_chase(
         )
         email = emails.get(inv_id, "")
         if state_db is not None and email and inv_id not in already:
-            name = who or "there"
-            body = (
-                f"Hi {name},\n\n"
-                f"A friendly reminder that invoice {inv_id} for {amount} "
-                f"was due on {inv.get('due_date')} and is now "
-                f"{inv.get('days_overdue')} days overdue. If payment is "
-                "already on its way, thank you, and please ignore this "
-                "note. Otherwise, could you let us know when to expect "
-                "it?\n\nThank you."
-            )
-            action = state_db.create_pending_action(
-                config,
-                action_type,
-                provider,
-                email,
-                {
-                    "to": email,
-                    "subject": f"Invoice {inv_id} payment reminder",
-                    "body": body,
-                    "source": "invoice_chase",
-                    "invoice_id": inv_id,
-                },
-                summary=f"Chase overdue invoice {inv_id} ({who or email})",
+            action = queue_chase_draft(
+                config, root, inv, email, provider=provider, action_type=action_type
             )
             if action:
                 queued += 1

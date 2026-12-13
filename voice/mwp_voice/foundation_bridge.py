@@ -679,6 +679,17 @@ class VoiceBridge:
         action = state_db.get_pending_action(self._config, action_id)
         return None if action is None else str(action.get("state"))
 
+    def email_readback(self, action_id: str) -> dict[str, str] | None:
+        """WP79e-1: a waiting email's recipient and subject, read fresh from
+        the queue, so a batch yes shows what the phone's read-back says."""
+        import state_db
+
+        action = state_db.get_pending_action(self._config, action_id)
+        payload = action.get("payload") if isinstance(action, dict) else None
+        if not isinstance(payload, dict):
+            return None
+        return {"to": str(payload.get("to") or ""), "subject": str(payload.get("subject") or "")}
+
     def risk_level(self, action_id: str) -> str | None:
         """The foundation's risk level for one action, or None if unknown.
 
@@ -1152,6 +1163,31 @@ class VoiceBridge:
         from . import app_writes
 
         return app_writes.offered(self._root)
+
+    def app_kinds(self) -> dict[str, dict[str, Any]]:
+        """WP79g-3: each kind of change for this business, by kind: its app,
+        state ("on", "off", "not_ready", "paused"), and the week it is due."""
+        from . import app_writes
+
+        out: dict[str, dict[str, Any]] = {}
+        for app, entries in app_writes.switches(self._root).items():
+            for entry in entries:
+                out[entry["kind"]] = dict(entry, app=app)
+        return out
+
+    def app_kind_waiting(self, kind: str) -> int | None:
+        """How many items of this kind wait for a decision (None: unknown)."""
+        from . import app_writes
+
+        waiting = app_writes.waiting_of(self._config, kind)
+        return None if waiting is None else len(waiting)
+
+    def switch_app_kind(self, kind: str, on: bool, actor: str) -> dict[str, Any]:
+        """WP79g-3: the owner's on/off for one kind, said on a call or typed
+        in Slack. Raises app_writes.SwitchBlocked."""
+        from . import app_writes
+
+        return app_writes.switch_kind(self._root, self._config, kind, on, actor, via=actor)
 
     def _offer_or_refuse(self, action_type: str, sentence: str) -> None:
         """Raise WriteRefused unless this write can be offered here now. When

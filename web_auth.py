@@ -232,6 +232,9 @@ class WebAuthConfig:
     # WP79c: the owner's own morning-brief questions. On only with
     # MWP_BRIEF_QUESTIONS=1 here and on the worker.
     brief_questions: bool = False
+    # WP79e-1: routines (scheduled drafts). On only with MWP_ROUTINES=1
+    # here and on the worker.
+    routines: bool = False
     # WP71: the meeting bot's chat webhook token (a secret: env only).
     recall_webhook_token: str = ""
 
@@ -266,6 +269,7 @@ class WebAuthConfig:
             slack_events=str(env.get("MWP_SLACK_EVENTS", "")).strip() == "1",
             slack_signing_secret=env.get("MWP_SLACK_SIGNING_SECRET", ""),
             brief_questions=str(env.get("MWP_BRIEF_QUESTIONS", "")).strip() == "1",
+            routines=str(env.get("MWP_ROUTINES", "")).strip() == "1",
             recall_webhook_token=env.get("MWP_RECALL_WEBHOOK_TOKEN", ""),
         )
 
@@ -611,6 +615,21 @@ class WorkerApiClient:
         # the approve time, so a slow check is never a false "failed".
         return self._call("POST", "/internal/brief-questions", body,
                           timeout=max(self._timeout, WORKER_APPROVE_TIMEOUT_SECONDS))
+
+    def routines(self) -> tuple[int, dict]:
+        """WP79e-1: the owner's routines and any drafts waiting from a run."""
+        return self._call("GET", "/internal/routines")
+
+    def change_routines(self, body: dict) -> tuple[int, dict]:
+        """WP79e-1: preview, create, pause, resume or remove one routine."""
+        return self._call("POST", "/internal/routines", body)
+
+    def approve_run(self, body: dict) -> tuple[int, dict]:
+        """WP79e-1: one yes for the named drafts of one run. Each item is
+        sent in turn, so allow the approve time per item."""
+        count = len(body.get("ids") or []) or 1
+        return self._call("POST", "/internal/routines/approve-run", body,
+                          timeout=max(self._timeout, WORKER_APPROVE_TIMEOUT_SECONDS) * min(count, 10))
 
     def meeting_ask(self, body: dict) -> tuple[int, dict]:
         # WP71b: a search plus one model turn; allow it the time.
@@ -2355,6 +2374,8 @@ class AuthService:
             out["cancelled"] = int(result.get("cancelled") or 0)
             if result.get("cancel_failed"):
                 out["cancel_failed"] = True
+            if result.get("list_failed"):
+                out["list_failed"] = True
         return 200, out
 
     def app_start_for(self, owner_id: str, app: str) -> tuple[int, dict]:
@@ -2552,6 +2573,86 @@ class AuthService:
         if status not in (200, 400, 404, 409):
             return self._unreachable("workspace_api_error")
         return status, answer
+
+    # -- routines (WP79e-1) -------------------------------------------
+    #
+    # Thin forwards to the worker, which keeps the routines, writes every
+    # read-back and does every check. Off (404) here unless MWP_ROUTINES=1.
+
+    _ROUTINE_ACTIONS = ("preview", "create", "pause", "resume", "remove")
+
+    def routines_for(self, owner_id: str) -> tuple[int, dict]:
+        """(status, payload) for GET /api/routines."""
+        if not self.config.routines:
+            return 404, {"error": "not found"}
+        client = self._worker_for(self._business_or_raise(owner_id))
+        if client is None:
+            return 409, {"wired": False, "error": "not_wired"}
+        try:
+            status, payload = client.routines()
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
+        if status == 404:
+            return 404, {"error": "not found"}
+        if status != 200:
+            return self._unreachable("workspace_api_error")
+        return 200, payload
+
+    def change_routines_for(self, owner_id: str, payload: object) -> tuple[int, dict]:
+        """(status, payload) for POST /api/routines."""
+        if not self.config.routines:
+            return 404, {"error": "not found"}
+        if not isinstance(payload, dict) or payload.get("action") not in self._ROUTINE_ACTIONS:
+            return 400, {"error": "bad_action"}
+        body: dict = {"action": payload["action"]}
+        if payload["action"] in ("preview", "create"):
+            kind, cadence, when = payload.get("kind", "chase_invoices"), payload.get("cadence"), payload.get("time")
+            if not all(isinstance(v, str) for v in (kind, cadence, when)):
+                return 400, {"error": "bad_schedule"}
+            body.update(kind=kind[:40], cadence=cadence[:20], time=when[:5])
+            days = payload.get("days")
+            if days is not None:
+                if not isinstance(days, list) or len(days) > 7 or not all(
+                        isinstance(d, int) and not isinstance(d, bool) for d in days):
+                    return 400, {"error": "bad_schedule"}
+                body["days"] = days
+            dom = payload.get("day_of_month")
+            if dom is not None:
+                if not isinstance(dom, int) or isinstance(dom, bool):
+                    return 400, {"error": "bad_schedule"}
+                body["day_of_month"] = dom
+            if payload["action"] == "create":
+                body["readback_confirmed"] = payload.get("readback_confirmed") is True
+        else:
+            body["id"] = str(payload.get("id") or "")[:40]
+        client = self._worker_for(self._business_or_raise(owner_id))
+        if client is None:
+            return 409, {"wired": False, "error": "not_wired"}
+        try:
+            status, answer = client.change_routines(body)
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
+        if status not in (200, 400, 404, 409):
+            return self._unreachable("workspace_api_error")
+        return status, answer
+
+    def approve_run_for(self, owner_id: str, payload: object) -> tuple[int, dict]:
+        """(status, payload) for POST /api/routines/approve-run: the batch
+        yes. The PIN, when given, is forwarded and never stored or logged."""
+        if not self.config.routines:
+            return 404, {"error": "not found"}
+        if not isinstance(payload, dict):
+            return 400, {"error": "bad_request"}
+        run_id, ids = payload.get("run_id"), payload.get("ids")
+        if not isinstance(run_id, str) or not isinstance(ids, list) or len(ids) > 50 \
+                or not all(isinstance(i, str) for i in ids):
+            return 400, {"error": "bad_request"}
+        body: dict = {"run_id": run_id[:40], "ids": [i[:64] for i in ids],
+                      "readback_confirmed": payload.get("readback_confirmed") is True}
+        pin = payload.get("pin")
+        if isinstance(pin, str) and pin:
+            body["pin"] = pin
+        return self._queue_action(owner_id, lambda client: client.approve_run(body))
 
     def meeting_ask_for(self, owner_id: str, payload: object) -> tuple[int, dict]:
         """(status, payload) for POST /api/meetings/ask (WP71b)."""

@@ -2,7 +2,9 @@
 
 Proven here, on a real sample workspace with Slack and the model faked:
 the Slack tool list is a fixed allowlist with no approve, execute,
-cancel or read-back; a proposal made in Slack waits in the queue and a
+cancel or read-back (the one way it cancels is switching a kind off,
+WP79g-3a, after the owner's typed yes to that question); a proposal made
+in Slack waits in the queue and a
 "yes" typed in Slack approves nothing; the owner's answers only ever go
 to the owner's own DM (a channel @mention included); a teammate gets one
 fixed line and no data, the model never runs for them, and the owner
@@ -142,6 +144,11 @@ def test_the_slack_tools_are_a_fixed_allowlist_with_no_way_to_approve():
         # WP79c-2: the owner's own brief questions (WorkPal's own setting, not the queue).
         "brief_questions", "check_brief_question", "add_brief_question",
         "remove_brief_question",
+        # WP79g-3a: the owner's own on/off for a kind of change (not the queue).
+        "switch_app_change", "apply_app_switch",
+        # WP79e-1b-1: routines (only drafts; never the queue).
+        "set_up_routine", "change_routine", "remove_routine", "pause_routine",
+        "resume_routine", "apply_routine",
     }
     for never in ("execute", "execute_action", "cancel", "cancel_action", "read_back",
                   "approve", "note_owner_utterance", "leave_message", "audit_lookup"):

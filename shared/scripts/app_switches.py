@@ -41,6 +41,11 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 FLAG = "MWP_COMPOSIO_OWNER_SWITCHES"
+VOICE_FLAG = "MWP_SWITCH_BY_VOICE"     # WP79g-3a: switching on a call or in Slack
+# One question waiting for a yes per channel: a question asked in Slack never
+# replaces one asked on a call.
+HOLD_VIAS = ("call", "slack")
+HOLD_SECONDS = 600
 FILE = Path("connected-apps") / "switches.json"
 AUDIT = Path(".audit") / "app-switches.log"
 VERSION = 1
@@ -57,6 +62,30 @@ KINDS: dict[str, str] = {
     "hubspot": "hubspot",                  # deal changes
     "hubspot_records": "hubspot",          # new notes, tasks, contacts, deals
     "outlook": "outlook",                  # email drafts
+}
+
+# What the owner hears and reads for each kind (the product manager's labels,
+# the same as the Settings card), and each app's name.
+LABELS: dict[str, str] = {
+    "quickbooks": "Email invoices to customers",
+    "quickbooks_records": "New invoices and payments",
+    "quickbooks_messages": "Your message on an invoice",
+    "quickbooks_customers": "Customer email addresses",
+    "hubspot": "Deal changes",
+    "hubspot_records": "New notes, tasks, contacts and deals",
+    "outlook": "Email drafts",
+}
+APP_NAMES: dict[str, str] = {"quickbooks": "QuickBooks", "hubspot": "HubSpot",
+                             "outlook": "Outlook"}
+# What WorkPal says on a call or in Slack: works mid-sentence and names the app.
+SPOKEN: dict[str, str] = {
+    "quickbooks": "QuickBooks invoice emails",
+    "quickbooks_records": "new QuickBooks invoices and payments",
+    "quickbooks_messages": "your note on QuickBooks invoices",
+    "quickbooks_customers": "QuickBooks customer email updates",
+    "hubspot": "HubSpot deal changes",
+    "hubspot_records": "new HubSpot notes, tasks, contacts and deals",
+    "outlook": "Outlook email drafts",
 }
 
 # Kinds not built or not yet checked: the week they are due, so the app
@@ -204,7 +233,7 @@ def _stamp(clock: float | None) -> str:
 
 
 def set_choice(root: Path, kind: str, on: bool, owner_id: str, *,
-               clock: float | None = None) -> dict[str, Any]:
+               clock: float | None = None, via: str = "app") -> dict[str, Any]:
     """Save the owner's choice for one kind, and audit it. Whether the
     ceiling allows the kind is the caller's check (turning on something
     WorkPal hasn't checked is refused there)."""
@@ -225,8 +254,11 @@ def set_choice(root: Path, kind: str, on: bool, owner_id: str, *,
         before = stored.get(kind, {}).get("on")
         stored[kind] = {"on": on, "by": owner, "at": at}
         _write(root, stored)
-        _audit(root, {"timestamp": at, "kind": kind, "on": on, "before": before,
-                      "actor": owner, "action": "switch"})
+        entry = {"timestamp": at, "kind": kind, "on": on, "before": before,
+                 "actor": owner, "action": "switch"}
+        if via != "app":
+            entry["via"] = via   # WP79g-3a: "call" or "slack"; never a number or user id
+        _audit(root, entry)
     return {"kind": kind, "on": on}
 
 
@@ -252,6 +284,102 @@ def migrate(root: Path, allowed: Iterable[str], *, dry_run: bool = False,
             _audit(root, {"timestamp": at, "kind": k, "on": True, "before": None,
                           "actor": "migrated", "action": "migrate"})
     return todo
+
+
+# -- WP79g-3a: a turn-off asked about on a call or in Slack ---------------------------------
+# Slack builds fresh state for every message, so the question waiting for the
+# owner's yes is kept on disk, one per channel, like a brief question.
+
+
+def voice_enabled(env: Mapping[str, str] | None = None) -> bool:
+    env = os.environ if env is None else env
+    return enabled(env) and str(env.get(VOICE_FLAG, "")).strip() == "1"
+
+
+def hold_path(root: Path, via: str) -> Path:
+    if via not in HOLD_VIAS:
+        raise SwitchRefused("Switching by voice works only on a call or in Slack.")
+    return Path(root) / "connected-apps" / f"switch-hold.{via}.json"
+
+
+def _write_hold(target: Path, data: dict[str, Any]) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=target.name + ".", suffix=".tmp", dir=str(target.parent))
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+    os.replace(tmp, target)
+
+
+def hold(root: Path, kind: str, via: str, now: float, heard: bool = True) -> None:
+    """Keep the question "turn this off?" for this channel. On a call it
+    counts as heard only once it has finished playing (mark_heard)."""
+    if kind not in KINDS:
+        raise SwitchRefused("That isn't a kind of change WorkPal knows.")
+    _write_hold(hold_path(root, via), {"kind": kind, "via": via, "at": now, "heard": heard})
+
+
+def _valid(data: Any, via: str, now: float) -> tuple[str, float, bool] | None:
+    try:
+        kind, at, heard = str(data["kind"]), float(data["at"]), data.get("heard") is True
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return None
+    if data.get("via") != via or kind not in KINDS or not 0 <= now - at <= HOLD_SECONDS:
+        return None
+    return kind, at, heard
+
+
+def held(root: Path, via: str, now: float) -> tuple[str, float, bool] | None:
+    """The kind waiting for a yes on this channel, held in the last ten
+    minutes, when it was asked (or finished playing), and whether the
+    owner has heard it."""
+    try:
+        data = json.loads(hold_path(root, via).read_text(encoding="utf-8"))
+    except (OSError, ValueError, SwitchRefused):
+        return None
+    return _valid(data, via, now)
+
+
+def mark_heard(root: Path, via: str, now: float) -> bool:
+    """The question finished playing on the call: a yes from now on counts."""
+    found = held(root, via, now)
+    if found is None or found[2]:
+        return False
+    if held(root, via, now) != found:    # replaced since the read: leave it unheard
+        return False
+    hold(root, found[0], via, now, heard=True)
+    return True
+
+
+def take_hold(root: Path, via: str, now: float, at: float) -> str | None:
+    """Claim the held question once, in any process: rename first, then act
+    only if the claimed file is the very question the yes was checked
+    against (asked at ``at``, heard). Returns its kind."""
+    try:
+        path = hold_path(root, via)
+    except SwitchRefused:
+        return None
+    claimed = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.claimed")
+    try:
+        os.replace(path, claimed)
+    except OSError:
+        return None
+    try:
+        data = json.loads(claimed.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = None
+    finally:
+        claimed.unlink(missing_ok=True)
+    found = _valid(data, via, now)
+    if found is None or not found[2] or found[1] != at:
+        return None
+    return found[0]
+
+
+def drop_hold(root: Path, via: str) -> None:
+    try:
+        hold_path(root, via).unlink(missing_ok=True)
+    except (OSError, SwitchRefused):
+        pass
 
 
 # -- the one-off step before the layer is switched on ---------------------------------------

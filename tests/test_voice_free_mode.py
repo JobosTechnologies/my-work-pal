@@ -406,6 +406,12 @@ def test_free_agent_exposes_the_bridge_tools(tmp_path, monkeypatch):
         "check_brief_question",
         "add_brief_question",
         "remove_brief_question",
+        # WP79g-3a: the owner's own on/off for a kind of change (WorkPal's setting).
+        "switch_app_change",
+        "apply_app_switch",
+        # WP79e-1b-1: routines (only drafts; never the queue).
+        "set_up_routine", "change_routine", "remove_routine", "pause_routine",
+        "resume_routine", "apply_routine",
     }
     assert not any("approve" in name or "confirm" in name for name in names)
     bridge.close()

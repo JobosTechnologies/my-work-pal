@@ -786,6 +786,46 @@ class _FreeAgent:
                 return await asyncio.to_thread(self._mwp_state.add_brief_question)
 
             @function_tool()
+            async def switch_app_change(self, on: bool, app: str = "", change: str = "") -> str:
+                """Turn one kind of change in a connected app on or off for this business, when the owner asks. app: quickbooks, hubspot or outlook. change: quickbooks (email invoices), quickbooks_records (new invoices and payments), quickbooks_messages (message on an invoice), quickbooks_customers (customer emails), hubspot (deal changes), hubspot_records (new notes, tasks, contacts, deals) or outlook (email drafts); empty if they didn't say which. on: true to turn on, false to turn off. Changes only what WorkPal may suggest; every change still waits for the owner's yes."""
+                return await asyncio.to_thread(self._mwp_state.switch_app_change, app, change, on)
+
+            @function_tool()
+            async def apply_app_switch(self) -> str:
+                """Turn off the kind of change just asked about, only after the owner's clear yes to that question. If they say no, call nothing."""
+                return await asyncio.to_thread(self._mwp_state.apply_app_switch)
+
+            @function_tool()
+            async def set_up_routine(self, cadence: str = "", time: str = "", days: str = "", day_of_month: str = "") -> str:
+                """Set up a standing invoice chase that only drafts reminders: cadence (daily, weekdays, weekly or monthly), time (24-hour HH:MM), days (weekday names, for weekly), day_of_month (1 to 28, for monthly). Returns a question to ask exactly; nothing changes until apply_routine after the owner's clear yes."""
+                return await asyncio.to_thread(self._mwp_state.set_up_routine, cadence, time, days, day_of_month)
+
+            @function_tool()
+            async def change_routine(self, which: str = "", cadence: str = "", time: str = "", days: str = "", day_of_month: str = "") -> str:
+                """Move one routine to a new schedule: which (the owner's words for it, like "Mondays at 9"), then the new cadence, time (HH:MM), days or day_of_month. Returns a question to ask exactly."""
+                return await asyncio.to_thread(self._mwp_state.change_routine, which, cadence, time, days, day_of_month)
+
+            @function_tool()
+            async def remove_routine(self, which: str = "") -> str:
+                """Remove one routine: which (the owner's words for it). Returns a question to ask exactly."""
+                return await asyncio.to_thread(self._mwp_state.remove_routine, which)
+
+            @function_tool()
+            async def pause_routine(self, which: str = "") -> str:
+                """Pause one routine now: which (the owner's words for it)."""
+                return await asyncio.to_thread(self._mwp_state.pause_routine, which)
+
+            @function_tool()
+            async def resume_routine(self, which: str = "") -> str:
+                """Resume one paused routine now: which (the owner's words for it)."""
+                return await asyncio.to_thread(self._mwp_state.resume_routine, which)
+
+            @function_tool()
+            async def apply_routine(self) -> str:
+                """Do the routine question just asked, only after the owner's clear yes to it. Sets up, moves or removes a routine; never approves or sends anything. If they say no, call nothing."""
+                return await asyncio.to_thread(self._mwp_state.apply_routine)
+
+            @function_tool()
             async def remove_brief_question(self, question: str) -> str:
                 """Remove one of the owner's brief questions, by their words."""
                 return await asyncio.to_thread(self._mwp_state.remove_brief_question, question)
@@ -2104,6 +2144,13 @@ def main(argv: list[str] | None = None) -> int:
 
         if start_daily_loop_in_background() is not None:
             print("Daily loop: running (foundation daily loop on a timer).")
+        # Routines (WP79e-1): the owner's scheduled jobs, on their own
+        # thread, over EVERY business (the registry's, else the one
+        # workspace). Off unless MWP_ROUTINES=1. They only draft.
+        from .routines import start_routines_in_background
+
+        if start_routines_in_background() is not None:
+            print("Routines: running (scheduled drafts for every business).")
         # The workspace API (WP30): the app's road to the real queue.
         # It serves this worker's workspace (queue, latest scan, and
         # approvals through the same gateway as a call's) to the web

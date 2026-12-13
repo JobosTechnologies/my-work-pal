@@ -1288,6 +1288,28 @@ body[data-view="customize"] .customview { display: block; }
 .routine-row__name { display: block; font: 600 15px/21px var(--font-sans); color: var(--ink); }
 .routine-row__desc { display: block; margin-top: 2px; font: var(--text-caption); color: var(--ink-muted); }
 .routine-note { margin-top: var(--space-6); }
+/* WP79e-1: the real routines card. */
+.rt .routine-row { align-items: flex-start; flex-wrap: wrap; }
+.rt-actions { display: flex; gap: var(--space-2); flex: none; }
+.rt-say { font: var(--text-body-sm); color: var(--ink); min-height: 1em; }
+.rt-form { margin-top: var(--space-5); padding: var(--space-5); border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.rt-form__title { font: 600 15px/21px var(--font-sans); color: var(--ink); margin: 0 0 var(--space-2); }
+.rt-fields { display: flex; flex-wrap: wrap; gap: var(--space-4); margin: var(--space-4) 0; }
+.rt-field { display: flex; flex-direction: column; gap: var(--space-1); font: var(--text-caption); color: var(--ink-muted); }
+.rt-days { border: 0; padding: 0; margin: 0 0 var(--space-4); display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.rt-days legend { font: var(--text-caption); color: var(--ink-muted); margin-bottom: var(--space-2); width: 100%; }
+.rt-days label { display: inline-flex; align-items: center; gap: var(--space-1); min-height: 44px; }
+.rt-confirm { margin-top: var(--space-4); padding: var(--space-4); background: var(--surface-300); border-radius: var(--radius-md); }
+.rt-confirm__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-3); }
+.rt-batch { margin-top: var(--space-3); }
+.rt-batch ul { margin: var(--space-2) 0; padding-left: var(--space-5); }
+.rt-pin { display: flex; flex-direction: column; gap: var(--space-1); margin-top: var(--space-3); font: var(--text-caption); color: var(--ink-muted); }
+.rt .mwp-btn, .rt-offer .mwp-btn { min-height: 44px; }
+.rt .routine-row > .rt-confirm { flex: 1 1 100%; }
+.rt .mwp-btn[aria-disabled="true"] { opacity: .6; cursor: progress; }
+.rt-offer { margin-top: var(--space-4); display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.rt-offer p { margin: 0; font: var(--text-body-sm); color: var(--ink); }
+@media (max-width: 760px) { .rt-actions { width: 100%; } .rt-form .settings-control { min-height: 44px; font-size: 16px; } }
 /* WP79g-2: what WorkPal can change, per connected app (Settings). */
 .visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
 .capp-kinds { margin: var(--space-3) 0 var(--space-6); }
@@ -1956,6 +1978,10 @@ body[data-view="customize"] .customview { display: block; }
               <span class="mwp-meta" id="job-state-line" role="status"></span>
             </div>
             <div class="mwp-draft" id="job-result-detail" hidden></div>
+            <div class="rt-offer" id="job-routine-offer" hidden>
+              <p>Want me to do this every Monday at 9?</p>
+              <button class="mwp-btn mwp-btn--secondary" type="button" id="job-routine-offer-btn">Set up a routine</button>
+            </div>
           </div>
         </section>
 
@@ -3767,17 +3793,70 @@ Sample Co</div>
             <svg class="mwp-icon" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
             Back
           </button>
-          <span class="mwp-badge mwp-badge--sample">Sample data</span>
         </div>
         <h1 class="sub-title">Everyday jobs</h1>
-        <p class="sub-lede">The built-in jobs. Switch one off and WorkPal stops running it. Switch it back on any time.</p>
+        <p class="sub-lede">Jobs WorkPal runs for you, on its own schedule or yours.</p>
 
         <p class="mwp-assurance routine-note">
           <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg>
           These jobs run inside your business. Anything that would leave it, an email, a chase, a post, is drafted and waits for your yes. A job never sends on its own.
         </p>
 
-        <section class="sub-section" aria-label="Your everyday jobs">
+        <!-- WP79e-1: the owner's real routines. Hidden until /api/routines
+             answers (MWP_ROUTINES=1 on the web and the worker). Every
+             read-back is written by the worker; the page only shows it. -->
+        <section class="sub-section rt" aria-labelledby="rt-h" id="routines-real" hidden>
+          <h2 class="settings-h2" id="rt-h" tabindex="-1">Your routines</h2>
+          <p class="settings-note">Jobs WorkPal runs on your schedule. Each one only drafts. Nothing goes out until you say yes.</p>
+          <p class="rt-say" id="rt-say" role="status" aria-live="polite"></p>
+          <div class="routine-list" id="rt-list"></div>
+          <p class="mwp-meta" id="rt-count"></p>
+          <button class="mwp-btn mwp-btn--secondary" type="button" id="rt-add" aria-expanded="false" aria-controls="rt-form" hidden>Set up another routine</button>
+          <form class="rt-form" id="rt-form" novalidate>
+            <h3 class="rt-form__title">Chase unpaid invoices</h3>
+            <p class="settings-note">WorkPal finds unpaid invoices and drafts a reminder for each. It waits a week before drafting the same invoice again, and stops after three reminders.</p>
+            <div class="rt-fields">
+              <label class="rt-field"><span>How often</span>
+                <select class="settings-control" id="rt-cadence">
+                  <option value="weekly" selected>Weekly</option>
+                  <option value="weekdays">Weekdays</option>
+                  <option value="daily">Every day</option>
+                  <option value="monthly">Monthly</option>
+                </select>
+              </label>
+              <label class="rt-field" id="rt-dom-row" hidden><span>Day of the month</span>
+                <select class="settings-control" id="rt-dom"></select>
+              </label>
+              <label class="rt-field"><span>Time</span>
+                <select class="settings-control" id="rt-time"></select>
+              </label>
+            </div>
+            <fieldset class="rt-days" id="rt-days">
+              <legend>Days</legend>
+              <label><input type="checkbox" value="0" checked> Mon</label>
+              <label><input type="checkbox" value="1"> Tue</label>
+              <label><input type="checkbox" value="2"> Wed</label>
+              <label><input type="checkbox" value="3"> Thu</label>
+              <label><input type="checkbox" value="4"> Fri</label>
+              <label><input type="checkbox" value="5"> Sat</label>
+              <label><input type="checkbox" value="6"> Sun</label>
+            </fieldset>
+            <p class="mwp-meta">Times are in your business&rsquo;s time zone.</p>
+            <p class="rt-say" id="rt-form-say" role="alert"></p>
+            <button class="mwp-btn mwp-btn--primary" type="submit" id="rt-review">Review</button>
+            <div class="rt-confirm" id="rt-readback" role="group" aria-labelledby="rt-readback-text" hidden>
+              <p id="rt-readback-text"></p>
+              <div class="rt-confirm__actions">
+                <button class="mwp-btn mwp-btn--secondary" type="button" id="rt-no">Cancel</button>
+                <button class="mwp-btn mwp-btn--primary" type="button" id="rt-yes">Set it up</button>
+              </div>
+            </div>
+          </form>
+        </section>
+
+        <section class="sub-section" aria-labelledby="builtin-h">
+          <h2 class="settings-h2" id="builtin-h">Built-in jobs <span class="mwp-badge mwp-badge--sample">Sample data</span></h2>
+          <p class="settings-note">Switch one off and WorkPal stops running it. Switch it back on any time.</p>
           <div class="routine-list">
             <div class="routine-row">
               <span class="routine-row__icon routine-row__icon--phone"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg></span>
@@ -3818,14 +3897,6 @@ Sample Co</div>
                 <span class="routine-row__desc">A short brief before every meeting: who is coming, and what is still open with them.</span>
               </div>
               <button class="mwp-switch" type="button" role="switch" aria-checked="true" aria-label="Meeting prep" data-switch data-switch-group="routines" data-switch-key="meeting-prep"><span class="mwp-switch__knob"></span></button>
-            </div>
-            <div class="routine-row">
-              <span class="routine-row__icon"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 7h8"/><path d="M8 11h8"/><path d="M8 15h5"/></svg></span>
-              <div class="routine-row__main">
-                <span class="routine-row__name">Invoice chasing</span>
-                <span class="routine-row__desc">Overdue invoices get a polite chase draft, with the amount and the days late on it.</span>
-              </div>
-              <button class="mwp-switch" type="button" role="switch" aria-checked="true" aria-label="Invoice chasing" data-switch data-switch-group="routines" data-switch-key="invoice-chasing"><span class="mwp-switch__knob"></span></button>
             </div>
             <div class="routine-row">
               <span class="routine-row__icon"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 13h6"/><path d="M9 17h6"/></svg></span>
@@ -5558,7 +5629,6 @@ Sample Co</div>
             "inbox-tidy": true,
             "follow-up-bumps": true,
             "meeting-prep": true,
-            "invoice-chasing": true,
             "quote-follow-ups": true,
             "weekly-report": false
       },
@@ -6949,7 +7019,8 @@ Sample Co</div>
             var n = res.cancelled > 0 ? res.cancelled : 0;
             e.waiting = 0;
             line = 'Turned off: ' + label + '.' + (n ? ' ' + changes(n) + ' cancelled.' : '');
-            if (res.cancel_failed) line += ' A few still show as waiting. They won\u2019t run while this is off.';
+            if (res.list_failed) line += ' If anything of that kind is still waiting, it won\u2019t run while this is off.';
+            else if (res.cancel_failed) line += ' Some still show as waiting. None of them will run while this is off.';
           }
           if (saved) saved.textContent = line;
           render();
@@ -8672,7 +8743,18 @@ Sample Co</div>
         detailEl.hidden = true;
         detailEl.textContent = '';
       }
+      // WP79e-1: after a one-off chase, offer to make it a routine.
+      var offer = document.getElementById('job-routine-offer');
+      if (offer) {
+        offer.hidden = !(selected === 'invoice_chase' && job && job.status === 'done' &&
+                         window.mwpRoutinesOn === true && window.mwpRoutinesHasChase !== true &&
+                         typeof window.mwpRoutineOffer === 'function');
+      }
     }
+    var offerBtn = document.getElementById('job-routine-offer-btn');
+    if (offerBtn) offerBtn.addEventListener('click', function(){
+      if (typeof window.mwpRoutineOffer === 'function') window.mwpRoutineOffer();
+    });
     function anyActive(){
       for (var kind in latestByKind){
         var job = latestByKind[kind];
@@ -8738,6 +8820,429 @@ Sample Co</div>
       if (!me || !me.email) return; // signed out: no starter jobs
       section.hidden = false;
       refresh();
+    }).catch(function(){});
+  })();
+</script>
+<script>
+  // WP79e-1: routines. The owner's scheduled jobs on the Everyday jobs
+  // page. Hidden unless /api/routines answers. Every read-back and every
+  // result line is written by the worker; this script only shows them.
+  // A routine only drafts. The batch yes sends exactly the drafts named
+  // on screen, and the worker refuses the whole batch if that list has
+  // changed.
+  (function(){
+    var section = document.getElementById('routines-real');
+    if (!section) return;
+    var list = document.getElementById('rt-list');
+    var sayEl = document.getElementById('rt-say');
+    var countEl = document.getElementById('rt-count');
+    var form = document.getElementById('rt-form');
+    var cadence = document.getElementById('rt-cadence');
+    var daysBox = document.getElementById('rt-days');
+    var domRow = document.getElementById('rt-dom-row');
+    var dom = document.getElementById('rt-dom');
+    var timeSel = document.getElementById('rt-time');
+    var reviewBtn = document.getElementById('rt-review');
+    var rb = document.getElementById('rt-readback');
+    var rbText = document.getElementById('rt-readback-text');
+    var rbYes = document.getElementById('rt-yes');
+    var rbNo = document.getElementById('rt-no');
+    var addBtn = document.getElementById('rt-add');
+    var formSay = document.getElementById('rt-form-say');
+    var heading = document.getElementById('rt-h');
+    var refocus = null;
+    var shown = false;
+    var ICON = '<svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 7h8"/><path d="M8 11h8"/><path d="M8 15h5"/></svg>';
+    var pending = null;
+    var busy = false;
+    var WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+
+    function word(n){ return n >= 0 && n <= 10 ? WORDS[n] : String(n); }
+    function make(tag, cls, text){
+      var node = document.createElement(tag);
+      if (cls) node.className = cls;
+      if (text != null) node.textContent = text;
+      return node;
+    }
+    function button(text, cls){
+      var b = make('button', cls || 'mwp-btn mwp-btn--secondary', text);
+      b.type = 'button';
+      return b;
+    }
+    function say(text){ sayEl.textContent = text || ''; }
+    function formError(text){ formSay.textContent = text || ''; }
+    function busyLabel(b, text){
+      if (text) { b.setAttribute('data-label', b.textContent); b.textContent = text; b.setAttribute('aria-disabled', 'true'); }
+      else { b.textContent = b.getAttribute('data-label') || b.textContent; b.removeAttribute('aria-disabled'); }
+    }
+    function openForm(){
+      form.hidden = false;
+      addBtn.setAttribute('aria-expanded', 'true');
+      cadence.focus();
+    }
+    addBtn.addEventListener('click', function(){
+      if (form.hidden) { openForm(); } else { form.hidden = true; addBtn.setAttribute('aria-expanded', 'false'); }
+    });
+    function post(url, body){
+      return fetch(url, {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      }).then(function(r){
+        return r.json().catch(function(){ return {}; }).then(function(j){ return { status: r.status, body: j || {} }; });
+      }).catch(function(){ return { status: 0, body: {} }; });
+    }
+    var TRY = 'That didn’t go through just now. Try again in a moment.';
+
+    for (var h = 0; h < 24; h++) {
+      for (var m = 0; m < 60; m += 15) {
+        var v = (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
+        var label = ((h % 12) || 12) + ':' + (m < 10 ? '0' : '') + m + (h < 12 ? ' AM' : ' PM');
+        var o = make('option', null, label);
+        o.value = v;
+        if (v === '09:00') o.selected = true;
+        timeSel.appendChild(o);
+      }
+    }
+    for (var d = 1; d <= 28; d++) {
+      var od = make('option', null, String(d));
+      od.value = String(d);
+      dom.appendChild(od);
+    }
+
+    function schedule(){
+      var s = { kind: 'chase_invoices', cadence: cadence.value, time: timeSel.value };
+      if (cadence.value === 'weekly') {
+        s.days = [];
+        Array.prototype.forEach.call(daysBox.querySelectorAll('input[type=checkbox]'), function(c){
+          if (c.checked) s.days.push(parseInt(c.value, 10));
+        });
+      }
+      if (cadence.value === 'monthly') s.day_of_month = parseInt(dom.value, 10);
+      return s;
+    }
+    function closeReadback(){ rb.hidden = true; pending = null; }
+    function syncFields(){
+      daysBox.hidden = cadence.value !== 'weekly';
+      domRow.hidden = cadence.value !== 'monthly';
+      closeReadback();
+    }
+    cadence.addEventListener('change', syncFields);
+    timeSel.addEventListener('change', closeReadback);
+    dom.addEventListener('change', closeReadback);
+    daysBox.addEventListener('change', closeReadback);
+
+    form.addEventListener('submit', function(e){
+      e.preventDefault();
+      if (busy) return;
+      var s = schedule();
+      daysBox.removeAttribute('aria-describedby');
+      if (s.days && !s.days.length) {
+        formError('Pick at least one day.');
+        daysBox.setAttribute('aria-describedby', 'rt-form-say');
+        daysBox.querySelector('input[type=checkbox]').focus();
+        return;
+      }
+      formError('');
+      busy = true;
+      busyLabel(reviewBtn, 'Checking\u2026');
+      post('/api/routines', Object.assign({ action: 'preview' }, s)).then(function(res){
+        busy = false;
+        busyLabel(reviewBtn, null);
+        if (res.status === 200 && res.body.readback) {
+          pending = s;
+          rbText.textContent = res.body.readback;
+          rb.hidden = false;
+          rbYes.focus();
+        } else {
+          formError(res.body.message || TRY);
+        }
+      });
+    });
+    rbNo.addEventListener('click', function(){
+      closeReadback();
+      formError('Nothing was set up.');
+      reviewBtn.focus();
+    });
+    rbYes.addEventListener('click', function(){
+      if (!pending || busy) return;
+      busy = true;
+      busyLabel(rbYes, 'Setting up\u2026');
+      post('/api/routines', Object.assign({ action: 'create', readback_confirmed: true }, pending)).then(function(res){
+        busy = false;
+        busyLabel(rbYes, null);
+        if (res.status === 200) {
+          closeReadback();
+          formError('');
+          say(res.body.message || 'Done.');
+          refocus = 'heading';
+          load();
+        } else {
+          formError(res.body.message || TRY);
+        }
+      });
+    });
+
+    function change(body){
+      if (busy) return;
+      busy = true;
+      post('/api/routines', body).then(function(res){
+        busy = false;
+        say(res.status === 200 ? (res.body.message || 'Done.') : (res.body.message || TRY));
+        if (body.action === 'remove') refocus = 'heading';
+        else refocus = { id: body.id, act: body.action === 'pause' ? 'resume' : 'pause' };
+        load();
+      });
+    }
+
+    function confirmRemove(r, rowEl, removeBtn){
+      var old = rowEl.querySelector('.rt-confirm');
+      if (old) { old.parentNode.removeChild(old); removeBtn.setAttribute('aria-expanded', 'false'); return; }
+      var box = make('div', 'rt-confirm');
+      box.setAttribute('role', 'group');
+      var q = make('p', null, 'Remove “' + r.name + ' · ' + r.when + '”? Drafts already waiting stay in your queue.');
+      q.id = 'rt-rm-' + r.id;
+      box.setAttribute('aria-labelledby', q.id);
+      box.appendChild(q);
+      var actions = make('div', 'rt-confirm__actions');
+      var keep = button('Keep it');
+      var go = button('Remove', 'mwp-btn mwp-btn--primary');
+      keep.addEventListener('click', function(){
+        box.parentNode.removeChild(box);
+        removeBtn.setAttribute('aria-expanded', 'false');
+        removeBtn.focus();
+      });
+      go.addEventListener('click', function(){ change({ action: 'remove', id: r.id }); });
+      actions.appendChild(keep);
+      actions.appendChild(go);
+      box.appendChild(actions);
+      rowEl.appendChild(box);
+      removeBtn.setAttribute('aria-expanded', 'true');
+      keep.focus();
+    }
+
+    function batch(r){
+      var box = make('div', 'rt-batch');
+      box.appendChild(make('p', 'routine-row__name', r.notice));
+      box.appendChild(make('p', 'routine-row__desc', r.ask));
+      var actions = make('div', 'rt-confirm__actions');
+      var n = r.waiting.length;
+      var all = button(n === 1 ? 'Send it' : (n === 2 ? 'Send both' : 'Send all ' + word(n)), 'mwp-btn mwp-btn--primary');
+      var each = button(n === 1 ? 'Look at it first' : 'One by one');
+      all.addEventListener('click', function(){ openBatch(r, box, r.waiting); });
+      if (r.batch_ok === false) all.hidden = true;
+      each.addEventListener('click', function(){
+        var tab = document.querySelector('.tab[data-set-view="approvals"]');
+        if (tab) tab.click();
+      });
+      actions.appendChild(all);
+      actions.appendChild(each);
+      box.appendChild(actions);
+      return box;
+    }
+
+    function openBatch(r, box, items){
+      box.textContent = '';
+      var n = items.length;
+      var head = make('p', 'routine-row__name', n === 1 ? 'Send this reminder?' : 'Send these ' + word(n) + ' reminders?');
+      head.id = 'rt-batch-' + r.run_id;
+      box.setAttribute('role', 'group');
+      box.setAttribute('aria-labelledby', head.id);
+      box.appendChild(head);
+      var ul = make('ul');
+      ul.setAttribute('role', 'list');
+      items.forEach(function(i){
+        var li = make('li');
+        li.appendChild(make('span', 'routine-row__name', (i.who || 'A client') + ', ' + i.amount));
+        li.appendChild(make('span', 'routine-row__desc', 'To ' + i.to + ' \u00b7 \u201c' + i.subject + '\u201d'));
+        ul.appendChild(li);
+      });
+      box.appendChild(ul);
+      box.appendChild(make('p', 'routine-row__desc',
+        n === 1 ? 'It goes out by email as soon as you say yes.' : 'They go out by email as soon as you say yes.'));
+      var pinWrap = make('label', 'rt-pin');
+      pinWrap.hidden = true;
+      pinWrap.appendChild(make('span', null, 'Your PIN'));
+      var pin = make('input', 'settings-control');
+      pin.type = 'password';
+      pin.inputMode = 'numeric';
+      pin.autocomplete = 'off';
+      pinWrap.appendChild(pin);
+      box.appendChild(pinWrap);
+      var line = make('p', 'rt-say');
+      line.id = 'rt-batch-line-' + r.run_id;
+      line.setAttribute('role', 'alert');
+      box.appendChild(line);
+      var actions = make('div', 'rt-confirm__actions');
+      var no = button('Not now');
+      var yes = button(n === 1 ? 'Send it' : (n === 2 ? 'Send both' : 'Send all ' + word(n)), 'mwp-btn mwp-btn--primary');
+      actions.appendChild(no);
+      actions.appendChild(yes);
+      box.appendChild(actions);
+      no.addEventListener('click', function(){ load(); });
+      var sending = false;
+      yes.addEventListener('click', function(){
+        if (sending) return;
+        sending = true;
+        busyLabel(yes, 'Sending\u2026');
+        var body = { run_id: r.run_id, ids: items.map(function(i){ return i.id; }), readback_confirmed: true };
+        if (!pinWrap.hidden && pin.value) body.pin = pin.value;
+        post('/api/routines/approve-run', body).then(function(res){
+          sending = false;
+          busyLabel(yes, null);
+          pin.value = '';
+          var b = res.body;
+          if (res.status === 0 || res.status >= 500) {
+            // A timeout can come after some mail went out: never say "not sent".
+            line.textContent = 'We couldn\u2019t confirm what went out. Check your approvals before trying again.';
+            load();
+            return;
+          }
+          if (res.status === 200) {
+            var failed = (b.results || []).filter(function(x){ return !x.ok; });
+            if (!failed.length) {
+              say(b.sent === 1 ? 'Sent.' : 'Sent ' + word(b.sent) + '.');
+            } else {
+              var names = failed.map(function(x){
+                var it = items.filter(function(i){ return i.id === x.id; })[0];
+                return (it && it.who ? it.who : 'One') + '’s reminder didn’t go: ' + (x.message || 'it failed') + '.';
+              }).join(' ');
+              say('Sent ' + word(b.sent) + ' of ' + word(b.total) + '. ' + names);
+            }
+            load();
+            return;
+          }
+          if (res.status === 409 && b.error === 'run_changed') {
+            say('The list changed while you were looking. Here it is now.');
+            if (b.waiting && b.waiting.length) openBatch(r, box, b.waiting); else load();
+            return;
+          }
+          if (res.status === 409 && b.error === 'pin_required') {
+            pinWrap.hidden = false;
+            line.textContent = 'Enter your PIN to send ' + (n === 1 ? 'it' : (n === 2 ? 'both' : 'all ' + word(n))) + '.';
+            pin.focus();
+            return;
+          }
+          if (b.error === 'pin_locked') {
+            line.textContent = b.scope === 'item'
+              ? 'Too many wrong PINs, so these are on hold. Nothing was sent.'
+              : 'Too many wrong PINs, so approvals are paused for 30 minutes to keep your account safe. Nothing was sent. Forgot your PIN? Tap Reset PIN.';
+            pinWrap.hidden = true;
+            yes.setAttribute('aria-disabled', 'true');
+            yes.hidden = true;
+            no.focus();
+            return;
+          }
+          if (b.error === 'pin_incorrect') {
+            line.textContent = 'That PIN did not match, so nothing was sent.';
+            pin.setAttribute('aria-invalid', 'true');
+            pin.setAttribute('aria-describedby', line.id);
+            pin.focus();
+            return;
+          }
+          var REASON = {
+            pin_not_set: 'Set your PIN in Settings first. Nothing was sent.',
+            too_many: 'That\u2019s more than one yes can send. Nothing was sent. Go one by one in your approvals.',
+            readback_required: 'Nothing was sent. Look the list over and try again.'
+          };
+          line.textContent = REASON[b.error] || 'Nothing was sent. ' + TRY;
+        });
+      });
+      yes.focus();
+    }
+
+    function row(r){
+      var el = make('div', 'routine-row');
+      var icon = make('span', 'routine-row__icon');
+      icon.innerHTML = ICON;
+      el.appendChild(icon);
+      var main = make('div', 'routine-row__main');
+      main.appendChild(make('span', 'routine-row__name', r.name));
+      main.appendChild(make('span', 'routine-row__desc',
+        r.when + (r.paused ? ' · Paused' : (r.next ? ' · Next: ' + r.next : ''))));
+      if (r.last) main.appendChild(make('span', 'routine-row__desc', r.last));
+      (r.stopped || []).forEach(function(t){ main.appendChild(make('span', 'routine-row__desc', t)); });
+      if (r.waiting && r.waiting.length && r.run_id) main.appendChild(batch(r));
+      el.appendChild(main);
+      var actions = make('div', 'rt-actions');
+      var p = button(r.paused ? 'Resume' : 'Pause');
+      p.setAttribute('aria-label', (r.paused ? 'Resume ' : 'Pause ') + r.name + ', ' + r.when);
+      p.setAttribute('data-rt-id', r.id);
+      p.setAttribute('data-rt-act', r.paused ? 'resume' : 'pause');
+      p.addEventListener('click', function(){ change({ action: r.paused ? 'resume' : 'pause', id: r.id }); });
+      var x = button('Remove');
+      x.setAttribute('aria-label', 'Remove ' + r.name + ', ' + r.when);
+      x.setAttribute('aria-expanded', 'false');
+      x.addEventListener('click', function(){ confirmRemove(r, el, x); });
+      actions.appendChild(p);
+      actions.appendChild(x);
+      el.appendChild(actions);
+      return el;
+    }
+
+    function render(payload){
+      var rows = payload.routines || [];
+      var max = payload.max || 10;
+      list.textContent = '';
+      if (!rows.length) list.appendChild(make('p', 'settings-note', 'No routines yet. Set one up below.'));
+      rows.forEach(function(r){ list.appendChild(row(r)); });
+      countEl.textContent = rows.length ? word(rows.length).replace(/^./, function(c){ return c.toUpperCase(); }) +
+        ' of ' + max + ' routines.' + (rows.length >= max ? ' Remove one to add another.' : '') : '';
+      var full = rows.length >= max;
+      addBtn.hidden = full || !rows.length;
+      if (full) { form.hidden = true; }
+      else if (!rows.length) { form.hidden = false; }
+      else if (!shown || refocus === 'heading') { form.hidden = true; }
+      addBtn.setAttribute('aria-expanded', form.hidden ? 'false' : 'true');
+      shown = true;
+      window.mwpRoutinesHasChase = rows.some(function(r){ return r.kind === 'chase_invoices'; });
+      if (refocus === 'heading') { heading.focus(); }
+      else if (refocus && refocus.id) {
+        var target = list.querySelector('[data-rt-id="' + refocus.id + '"][data-rt-act="' + refocus.act + '"]');
+        if (target) target.focus();
+      }
+      refocus = null;
+    }
+
+    function load(){
+      return fetch('/api/routines', { credentials: 'same-origin' }).then(function(r){
+        return r.status === 200 ? r.json() : null;
+      }).catch(function(){ return 'error'; }).then(function(payload){
+        if (payload === 'error') {
+          // A network failure keeps what is on screen and says so.
+          if (!section.hidden) say(TRY);
+          return;
+        }
+        if (!payload || !payload.enabled) {
+          section.hidden = true;
+          window.mwpRoutinesOn = false;
+          return;
+        }
+        section.hidden = false;
+        window.mwpRoutinesOn = true;
+        render(payload);
+      });
+    }
+
+    // After a one-off chase: "Want me to do this every Monday at 9?"
+    window.mwpRoutineOffer = function(){
+      cadence.value = 'weekly';
+      Array.prototype.forEach.call(daysBox.querySelectorAll('input[type=checkbox]'), function(c){
+        c.checked = c.value === '0';
+      });
+      timeSel.value = '09:00';
+      syncFields();
+      var open = document.querySelector('[data-open-routines]');
+      if (open) open.click();
+      form.hidden = false;
+      addBtn.setAttribute('aria-expanded', 'true');
+      if (typeof form.requestSubmit === 'function') form.requestSubmit(); else reviewBtn.click();
+    };
+
+    fetch('/api/me', { credentials: 'same-origin' }).then(function(r){
+      return r.ok ? r.json() : null;
+    }).then(function(me){
+      if (me && me.email) load();
     }).catch(function(){});
   })();
 </script>
