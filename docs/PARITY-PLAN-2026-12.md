@@ -2389,10 +2389,9 @@ not checked this ourselves, so we say "not seen", not "absent".
   Ruiz." The brief still speaks at most 3 app lines. Square's takings and
   overdue invoices are one line, so takings are never dropped in favour of
   its own overdue part.
-- **Spoken by default.** The connect notice tells the owner that the
-  morning brief reads out yesterday's takings, in case the call is on
-  speaker. This was the product manager's recommendation. Ibrahim can still
-  change it to "only after the owner's first yes".
+- **Spoken by default** (Ibrahim decided, 2026-12-12). The connect notice
+  tells the owner that the morning brief says yesterday's takings out loud,
+  in case the call is on speaker.
 - **Refunds, in part.** Composio's Square page lists no refunds-list tool,
   only create and get-one. A refund Square records on a payment is taken
   off that payment; refunds are not said on their own. The probe reports
@@ -2509,5 +2508,4 @@ Until the proof runs, report WP79d-3 as built, not proven.
 | More than 5 locations, or more than 300 payments a day at one location, read in full (today: said as "at least") | WP79d-3b | the week of 2027-01-04 |
 | A Square invoice synced into QuickBooks under a different name or amount is said by both | WP79d-3b | the week of 2027-01-04 |
 | Square writes; owners reconnect when write permissions are added | WP79f | the week of 2026-12-28 |
-| Takings spoken only after the owner's first yes (if Ibrahim prefers that to the notice line) | WP79d-3b | the week of 2027-01-04 |
 | Square's sign-in under our own name | operator: our own Square app (item 1) | the week of 2026-12-21 |
