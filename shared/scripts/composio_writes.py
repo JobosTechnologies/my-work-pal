@@ -800,11 +800,23 @@ def plan_invoice_send(root: Path, customer: Any, number: Any = "", *,
 
 
 _SYNC = re.compile(r"^\d{1,10}$")   # QuickBooks' version number on a record
+MAX_SAID_OLD = 120       # an old message longer than this isn't read aloud (it's on the card)
+
+
+def _lines_kept(text: Any) -> str:
+    """A message as QuickBooks keeps it: its line breaks too (code review:
+    putting an old message back must not flatten it)."""
+    lines = str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return "\n".join(re.sub(r"[ \t]+", " ", x).strip() for x in lines).strip("\n").strip()
+
+
+def _printable(text: str) -> bool:
+    return all(ch.isprintable() or ch == "\n" for ch in text)
 
 
 def _memo_of(row: Mapping[str, Any]) -> str:
     memo = row.get("CustomerMemo")
-    return _spoken(memo.get("value") if isinstance(memo, Mapping) else "")
+    return _lines_kept(memo.get("value") if isinstance(memo, Mapping) else "")
 
 
 def plan_invoice_message(root: Path, customer: Any, number: Any = "", message: Any = "", *,
@@ -814,13 +826,13 @@ def plan_invoice_message(root: Path, customer: Any, number: Any = "", message: A
     customer sees on it (QuickBooks invoices have no private note). Read
     fresh; nothing is changed or emailed here."""
     record = _record(root, "quickbooks")
-    text = _spoken(message)
+    text = _lines_kept(message)
     if not text:
         raise WriteRefused("what should the message on the invoice say?")
     if len(text) > MAX_MEMO:
         raise WriteRefused(f"that message is {len(text)} characters; QuickBooks takes "
                            f"{MAX_MEMO}. Can you make it shorter?")
-    if not all(ch.isprintable() for ch in text):
+    if not _printable(text):
         raise WriteRefused("that message has characters I can't put on an invoice.")
     found = _invoice_fields(_one_unpaid(root, customer, number, env, http))
     account = str(record["connected_account_id"])
@@ -1784,8 +1796,8 @@ def _typed(payload: Mapping[str, Any]) -> bool:
 
 def summary(action_type: str, payload: Mapping[str, Any]) -> str:
     if action_type == INVOICE_MESSAGE:
-        return (f"Put your message on {_invoice_name(payload['number']).lower()} for "
-                f"{payload['customer']} in QuickBooks")
+        return (f"Add a message for {payload['customer']} on "
+                f"{_invoice_name(payload['number']).lower()} in QuickBooks")
     if action_type == NOTE:
         return f"Add a note to the {payload['deal_name']} deal in HubSpot"
     if action_type == TASK:
@@ -1875,15 +1887,20 @@ def _paid_how(payload: Mapping[str, Any]) -> str:
 def readback(action_type: str, payload: Mapping[str, Any]) -> str:
     """The hard read-back, said before any yes."""
     if action_type == INVOICE_MESSAGE:
-        name = _invoice_name(payload["number"])
-        bits = [f"{name} for {payload['customer']}, the message they see on it: "
-                f"\"{payload['message']}\"."]
-        if payload["current_message"]:
-            bits.append(f"It replaces: \"{payload['current_message']}\".")
+        name, who = _invoice_name(payload["number"]), payload["customer"]
+        bits = [f"{name} for {who}. {who} will see this message on it: "
+                f"\"{_spoken(payload['message'])}\"."]
+        old = _spoken(payload["current_message"])
+        if old and len(old) <= MAX_SAID_OLD:
+            bits.append(f"It replaces: \"{old}\".")
+        elif old:
+            bits.append("It replaces the message on it now.")
         if payload["emailed"]:
-            bits.append("That invoice was already emailed, so they may see the new message "
-                        "online right away.")
-        bits.append("Nothing is emailed. Put it on?")
+            bits.append("They already got this invoice by email, so they can see the change "
+                        "from their link right away. I won't email them. Put it on?")
+        else:
+            bits.append("They'll see it when the invoice is sent. I won't email them now. "
+                        "Put it on?")
         return " ".join(bits)
     if action_type == NEW_INVOICE:
         many = _lines_of(payload)
@@ -1966,7 +1983,9 @@ def readback_marks(action_type: str, payload: Mapping[str, Any]) -> tuple[str, .
     """What a spoken turn must carry for the read-back to count."""
     if action_type == INVOICE_MESSAGE:
         body = _spoken(payload["message"])
+        mid = len(body) // 2
         return tuple(x for x in (payload["number"], payload["customer"], body[:40].strip(),
+                                 body[max(0, mid - 20):mid + 20].strip(),
                                  body[-40:].strip()) if x)
     if action_type == OUTLOOK_DRAFT:
         body = _spoken(payload["body"])
@@ -2012,9 +2031,10 @@ def readback_marks(action_type: str, payload: Mapping[str, Any]) -> tuple[str, .
 def undo_line(action_type: str, payload: Mapping[str, Any]) -> str:
     if action_type == INVOICE_MESSAGE:
         if payload["current_message"]:
-            return ("ask me to put the old message back (it's on this card); that's a new "
-                    "change with its own yes.")
-        return "remove the message on the invoice in QuickBooks."
+            return ("ask me to put the old message back (that needs your yes again). If they "
+                    "already opened the invoice, they may have seen the new one.")
+        return ("remove the message from the invoice in QuickBooks yourself. If they already "
+                "opened it, they may have seen it.")
     if action_type in RECORD_TYPES:
         what = {NOTE: "note", TASK: "task", NEW_CONTACT: "contact", NEW_DEAL: "deal"}[action_type]
         return f"delete the {what} in HubSpot by hand."
@@ -2050,9 +2070,9 @@ def card_fields(action_type: str, payload: Mapping[str, Any]) -> dict[str, Any]:
                 ["New message", payload["message"]],
                 ["Current message", payload["current_message"] or "none"],
                 ["Who sees it", f"{payload['customer']}, on the invoice"
-                                + (" (already emailed, so online right away)"
+                                + (" (they already have it, so right away)"
                                    if payload["emailed"] else "")],
-                ["Emailed now", "No"]]
+                ["Sends an email", "No"]]
     elif action_type == DEAL_UPDATE:
         currency, names = str(payload.get("currency") or ""), _names(payload)
         rows = [["HubSpot deal", payload["deal_name"]]] + [
@@ -2486,9 +2506,10 @@ def payload_problem(action_type: str, payload: Any) -> str | None:
         if not _ID.match(str(payload["invoice_id"])):
             return "it names no invoice"
         if (not isinstance(text, str) or not text.strip() or len(text) > MAX_MEMO
-                or text != _spoken(text) or not all(ch.isprintable() for ch in text)):
+                or text != _lines_kept(text) or not _printable(text)):
             return "its message can't be read back"
-        if not isinstance(current, str) or len(current) > MAX_MEMO or current == text:
+        if (not isinstance(current, str) or len(current) > MAX_MEMO or current == text
+                or not _printable(current)):
             return "it changes nothing"
         if not _SYNC.match(str(payload["sync_token"])) or not isinstance(payload["emailed"], bool):
             return "it can't be checked against QuickBooks"

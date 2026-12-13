@@ -19,7 +19,8 @@ PDF_B64 = base64.b64encode(b"%PDF-1.7 secret invoice body").decode()
 INVOICE = {"Id": "130", "SyncToken": "4", "DocNumber": "1050", "TotalAmt": 812.5,
            "CustomerRef": {"value": "9", "name": SECRET_NAME},
            "BillEmail": {"Address": "owner-secret@example.com"},
-           "PrivateNote": "keep me", "EmailStatus": "NotSet"}
+           "PrivateNote": "keep me", "EmailStatus": "NotSet",
+           "InvoiceLink": "https://developer.intuit.com/comment/redacted?x=1"}
 
 
 class FakeClient:
@@ -130,6 +131,15 @@ def test_a_sandbox_note_is_one_sparse_update_then_a_read_back(fake, capsys):
     assert out["update_sparse_invoice"]["after"] == {
         "CustomerMemo_set": True, "PrivateNote_changed": False, "SyncToken_moved": True,
         "EmailStatus": "NotSet"}
+
+
+def test_a_live_company_invoice_is_never_written(fake, capsys):
+    fake.invoice["InvoiceLink"] = "https://connect.intuit.com/portal/app/x?y=1"
+    assert probe.main(["--account", "ca_sandbox01", "--invoice-id", "130",
+                       "--write-note", "--sandbox-confirmed"]) == 0
+    out = _out(capsys)
+    assert probe.SPARSE not in [c[0] for c in fake.calls]
+    assert "isn't in a QuickBooks sandbox company" in out["update_sparse_invoice"]["skipped"]
 
 
 @pytest.mark.parametrize("argv,why", [

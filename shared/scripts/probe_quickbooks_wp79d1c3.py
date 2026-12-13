@@ -168,8 +168,17 @@ def _run(client: Any, slug: str, account: str, user: str,
         data = client.execute_tool(slug, account, user, args, VERSION, timeout=60)
     except ComposioError as exc:
         # The client scrubs the key; keep only the kind and a short reason.
-        return {"ok": False, "error": str(exc)[:300]}, None
+        return {"ok": False, "error": str(exc).split(":", 1)[0][:40]}, None
     return {"ok": True, "data_shape": shape(data)}, data
+
+
+def _sandbox_invoice(row: Mapping[str, Any]) -> bool:
+    """A sandbox company's invoice links to developer.intuit.com (probe run,
+    2026-12-12); a live company's does not."""
+    from urllib.parse import urlsplit
+
+    host = (urlsplit(str(row.get("InvoiceLink") or "")).hostname or "").lower()
+    return host == "developer.intuit.com" or host.endswith(".developer.intuit.com")
 
 
 def _status(value: Any) -> str:
@@ -283,6 +292,11 @@ def main(argv: list[str] | None = None) -> int:
         report["update_sparse_invoice"] = {"skipped": "no --write-note (read-only run)"}
     elif row is None:
         report["update_sparse_invoice"] = {"skipped": "the invoice wasn't read"}
+    elif not _sandbox_invoice(row):
+        # Code review: the flag is only typed. A sandbox company's invoice
+        # links to developer.intuit.com; anything else is never written.
+        report["update_sparse_invoice"] = {"skipped": "this invoice isn't in a QuickBooks "
+                                                      "sandbox company; nothing was written"}
     else:
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
         args = _note_args(schemas[SPARSE], row, f"WorkPal probe {stamp}")

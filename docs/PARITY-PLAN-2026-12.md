@@ -1788,13 +1788,19 @@ Split by the program manager:
 - **The item** (`quickbooks.invoice_message`, high risk: the PIN, because
   the customer sees it). The read-back speaks the whole message:
 
-  > Invoice 1050 for Juniper Cafe, the message they see on it: "…". It
-  > replaces: "…". That invoice was already emailed, so they may see the
-  > new message online right away. Nothing is emailed. Put it on?
+  > Invoice 1050 for Juniper Cafe. Juniper Cafe will see this message on
+  > it: "…". It replaces: "…". They already got this invoice by email, so
+  > they can see the change from their link right away. I won't email
+  > them. Put it on?
 
-  The "replaces" and "already emailed" parts are said only when true.
-  The card shows Invoice, New message, Current message, Who sees it, and
-  Emailed now: No. Nothing on it is editable: reject and ask again.
+  Not yet emailed, it ends: "They'll see it when the invoice is sent. I
+  won't email them now. Put it on?" The old message is read aloud only
+  if it is 120 characters or less ("It replaces the message on it now."
+  otherwise); the whole of it is on the card. The new message is always
+  read in full. The card shows Invoice, New message, Current message, Who
+  sees it, and Sends an email: No. Nothing on it is editable: reject and
+  ask again. Line breaks in both messages are kept, so an old message
+  goes back as it was.
 - **Checked before the claim:** the invoice is read again. It must be
   unpaid, with the same SyncToken and the same message as at the
   read-back, or it stops:
@@ -1804,8 +1810,11 @@ Split by the program manager:
 - **The call** is sparse, with the version read back, and sets only
   `CustomerMemo`. QuickBooks itself refuses it if the invoice moved.
 - **Undo** is a new item with its own yes: "put the old message back" (the
-  old message is on the card). It is not automatic. With no old message,
-  the owner removes it in QuickBooks.
+  old message is on the card). It is not automatic, and the customer may
+  already have seen the new one; the undo line says so. With no old
+  message, the owner removes it in QuickBooks.
+- **The probe** writes only to an invoice whose link is on
+  `developer.intuit.com` (a sandbox company), whatever flags are typed.
 - **Registered** as high risk, in the guardrail's write and destructive
   lists (it overwrites a value), and final on failure: a save that may
   have landed is never retried, and the owner is told to check the
@@ -1855,7 +1864,8 @@ Until the proof runs, report WP79d-1c-3a as built, not proven.
 | The invoice from the owner's own Gmail, in their words, with the QuickBooks PDF attached | WP79d-1c-3b | the week of 2027-01-11 |
 | From Outlook, with the PDF attached | WP73, then WP79d-1c-3b | the week of 2027-01-18 |
 | "Want a message from you on the invoice first?" before an invoice email, with the email checking the message it was approved with | WP79d-1c-3b | the week of 2027-01-11 |
-| Removing a message by asking (empty message), once the sandbox proves it | WP79d-1c-3b | the week of 2027-01-11 |
+| Removing a message by asking (empty message), once the sandbox proves it | WP79d-1c-4 | the week of 2027-01-11 |
+| A message on a paid invoice, such as a thank-you (today: refused) | WP79d-1c-4 | the week of 2027-01-11 |
 | Editing the message on the waiting card in the app (today: reject and ask again) | WP79d-1c-4 | the week of 2027-01-11 |
 
 ### WP79e: owner-set routines (week of 2026-12-21)

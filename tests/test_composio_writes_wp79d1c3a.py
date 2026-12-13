@@ -77,19 +77,21 @@ def test_the_item_reads_back_the_whole_message_with_the_pin(qb):
         "account": "ca_quickbooks01", "invoice_id": "56", "number": "1050",
         "customer": "Juniper Cafe", "balance": "300", "currency": "USD", "sync_token": "3",
         "current_message": "", "message": SAID, "emailed": False}
-    assert row["summary"] == "Put your message on invoice 1050 for Juniper Cafe in QuickBooks"
+    assert row["summary"] == "Add a message for Juniper Cafe on invoice 1050 in QuickBooks"
     item = _item(bridge, new)
     assert item.risk_level == "high"
     assert item.readback() == (
-        f"Invoice 1050 for Juniper Cafe, the message they see on it: \"{SAID}\". "
-        "Nothing is emailed. Put it on?")
+        f"Invoice 1050 for Juniper Cafe. Juniper Cafe will see this message on it: \"{SAID}\". "
+        "They'll see it when the invoice is sent. I won't email them now. Put it on?")
     assert item.card["rows"] == [
         ["Invoice", "Invoice 1050 for Juniper Cafe"], ["New message", SAID],
         ["Current message", "none"], ["Who sees it", "Juniper Cafe, on the invoice"],
-        ["Emailed now", "No"]]
+        ["Sends an email", "No"]]
     assert "edit" not in item.card
+    mid = len(SAID) // 2
     assert cw.readback_marks(cw.INVOICE_MESSAGE, row["payload"]) == (
-        "1050", "Juniper Cafe", SAID[:40].strip(), SAID[-40:].strip())
+        "1050", "Juniper Cafe", SAID[:40].strip(), SAID[mid - 20:mid + 20].strip(),
+        SAID[-40:].strip())
 
 
 def test_it_says_what_it_replaces_and_that_an_emailed_invoice_shows_it_at_once(qb):
@@ -99,8 +101,8 @@ def test_it_says_what_it_replaces_and_that_an_emailed_invoice_shows_it_at_once(q
     new, _ = _queue(bridge)
     text = _item(bridge, new).readback()
     assert 'It replaces: "Thank you for your business.".' in text
-    assert ("That invoice was already emailed, so they may see the new message online right "
-            "away.") in text
+    assert ("They already got this invoice by email, so they can see the change from their "
+            "link right away. I won't email them. Put it on?") in text
     assert cw.undo_line(cw.INVOICE_MESSAGE, _row(bridge, new)["payload"]).startswith(
         "ask me to put the old message back")
 
@@ -175,8 +177,44 @@ GOOD = {"account": "ca_quickbooks01", "invoice_id": "56", "number": "1050",
         "current_message": "", "message": SAID, "emailed": False}
 
 
+def test_a_long_old_message_is_on_the_card_not_read_aloud(qb):
+    bridge, state, fake, rows = qb
+    old = "Payment terms: net 30. " * 8
+    rows["56"]["CustomerMemo"] = {"value": old}
+    new, _ = _queue(bridge)
+    text = _item(bridge, new).readback()
+    assert "It replaces the message on it now." in text and "net 30" not in text
+    assert ["Current message", old.strip()] in _item(bridge, new).card["rows"]
+
+
+def test_line_breaks_are_kept_so_the_old_message_can_go_back_as_it_was(qb):
+    bridge, state, fake, rows = qb
+    rows["56"]["CustomerMemo"] = {"value": "Thank you!\r\nPayment terms: net 30"}
+    new, row = _queue(bridge, "Thanks again.\n  Card is fine  ")
+    assert row["payload"]["current_message"] == "Thank you!\nPayment terms: net 30"
+    assert row["payload"]["message"] == "Thanks again.\nCard is fine"
+    _run(bridge, state, new)
+    [sent] = fake.executed(TOOL)
+    assert sent["arguments"]["invoice"]["CustomerMemo"] == {"value": "Thanks again.\nCard is fine"}
+
+
+def test_switched_off_or_reconnected_after_the_yes_it_never_runs(qb, monkeypatch):
+    bridge, state, fake, rows = qb
+    new, row = _queue(bridge)
+    writer = cw.AppWriter(bridge._root, bridge._config)
+    action = {"type": cw.INVOICE_MESSAGE, "payload": row["payload"]}
+    monkeypatch.setenv(cw.FLAG, ALL + ",quickbooks_records")
+    assert writer.check(action) == "Changes in QuickBooks are switched off right now."
+    monkeypatch.setenv(cw.FLAG, SWITCHED)
+    moved = {**row["payload"], "account": "ca_quickbooks99"}
+    assert writer.check({"type": cw.INVOICE_MESSAGE, "payload": moved}) == (
+        "QuickBooks was reconnected since you approved this. Ask me again.")
+    assert fake.executed(TOOL) == []
+
+
 @pytest.mark.parametrize("change", [
-    {"message": ""}, {"message": "x" * 1001}, {"message": "two\nlines"},
+    {"message": ""}, {"message": "x" * 1001}, {"message": "tab\there"},
+    {"message": " padded "}, {"current_message": "bell\a"},
     {"current_message": SAID},                                     # changes nothing
     {"invoice_id": "56; DROP"}, {"sync_token": "x"}, {"emailed": "no"}, {"balance": "lots"},
     {"extra": "1"},
