@@ -5139,7 +5139,10 @@ Sample Co</div>
       miniMic.classList.toggle('is-muted', p === 'muted');
       miniMic.setAttribute('aria-pressed', p === 'muted' ? 'true' : 'false');
       var t = LIVE_TEXT[p] || LIVE_TEXT.idle;
-      stateText.textContent = p === 'ended' ? 'Call ended · ' + fmt(secs) : t[0];
+      // WP82b: with two or more businesses, the call screen says which.
+      var callBiz = window.mwpBizName ? window.mwpBizName() : '';
+      stateText.textContent = p === 'ended' ? 'Call ended · ' + fmt(secs)
+        : (p === 'idle' && callBiz ? 'Call for ' + callBiz : t[0]);
       setCaption(t[1]);
       // End call only means something while there is a call.
       endBtn.hidden = !(inCall || p === 'connecting');

@@ -65,7 +65,7 @@ from .conversation import classify_decision
 from .foundation_bridge import ApprovalRefused, SpokenPreview, VoiceBridge
 from .pin_gate import PinGate, is_critical_risk
 from .pin_gate import STORE_PAUSED_CALL, STORE_PAUSED_TOOL  # noqa: F401  (WP79e-1b-2b)
-from .voice_config import DEFAULT_OPENING_STYLE, OPENING_STYLES
+from .voice_config import DEFAULT_OPENING_STYLE, OPENING_STYLES, morning_greeting
 
 _MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",
            "September", "October", "November", "December")
@@ -119,6 +119,7 @@ def build_instructions(
     in_app: bool = False,
     opening_style: str = DEFAULT_OPENING_STYLE,
     root: Any = None,
+    name_business: bool = False,
 ) -> str:
     """The free-mode system prompt: conduct, not steps.
 
@@ -133,6 +134,10 @@ def build_instructions(
     """
     if opening_style not in OPENING_STYLES:
         opening_style = DEFAULT_OPENING_STYLE
+    # WP82b: the exact first line the worker spoke (names the business
+    # when the owner runs two or more).
+    greeting = morning_greeting(owner_name, opening_style, assistant_name=assistant_name,
+                                business_name=business_name if name_business else None)
     if not caller_verified:
         # Limited mode (WP22): the caller's number did not match the
         # owner's, so this may be anyone. The state layer refuses every
@@ -190,7 +195,7 @@ and courteous."""
             "sentence, then turn to business."
         )
         morning_opening = (
-            f'- You opened by saying "Good morning, {owner_name}." '
+            f'- You opened by saying "{greeting}" '
             "The owner prefers no check-in at the top of the call: go "
             "straight to the brief below. If the owner opens personally "
             "themselves, answer warmly in a sentence, then the brief."
@@ -207,8 +212,8 @@ and courteous."""
             "once and go straight to business."
         )
         morning_opening = (
-            f'- You opened by saying "Good morning, {owner_name}. How '
-            "are you doing?\" Allow exactly one short exchange after "
+            f'- You opened by saying "{greeting}" '
+            "Allow exactly one short exchange after "
             "it: one brief reply of your own, no follow-up questions, "
             "and then the brief. If the owner sounds rushed or busy, "
             "tell them you will keep it tight and go straight to the "

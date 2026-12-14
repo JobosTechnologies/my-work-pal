@@ -61,6 +61,7 @@ from .app_voice import IN_APP_CRITICAL_LINE
 from .foundation_bridge import SpokenPreview, VoiceBridge
 from .pin_gate import PinGate, is_critical_risk
 from .pin_gate import STORE_PAUSED_CALL, STORE_PAUSED_TOOL  # noqa: F401  (WP79e-1b-2b)
+from .voice_config import morning_greeting
 from .voice_config import DEFAULT_OPENING_STYLE, OPENING_STYLES
 
 # -- spoken decision vocabulary -------------------------------------------
@@ -207,8 +208,11 @@ class ConversationEngine:
         keypad_available: bool = True,
         in_app: bool = False,
         opening_style: str = DEFAULT_OPENING_STYLE,
+        name_business: bool = False,
     ) -> None:
         self._bridge = bridge
+        # WP82b: with two or more businesses, the morning line names it.
+        self._name_business = bool(name_business)
         self.assistant_name = assistant_name
         self.business_name = business_name
         self.owner_name = owner_name
@@ -297,7 +301,7 @@ class ConversationEngine:
                 # morning, then the brief in the same turn — no
                 # greeting beat to answer first. The brief's close
                 # (the named one-thing offer) is unchanged.
-                result.say = [f"Good morning, {self.owner_name}."]
+                result.say = [self._greeting_line()]
                 result.say.extend(self._brief_and_queue())
                 return self._emit(result)
             # The morning call opens with the greeting beat; the brief
@@ -311,7 +315,9 @@ class ConversationEngine:
 
     def _greeting_line(self) -> str:
         """The morning call's opening line (the target script's first)."""
-        return f"Good morning, {self.owner_name}. How are you doing?"
+        return morning_greeting(
+            self.owner_name, self._opening_style, assistant_name=self.assistant_name,
+            business_name=self.business_name if self._name_business else None)
 
     def interrupt(self) -> None:
         """Barge-in at the conversation layer: pending speech is dropped.

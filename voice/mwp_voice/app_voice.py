@@ -88,9 +88,12 @@ _REQUIRED_ENV = ("LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET")
 _SIP_KIND = 3
 
 
-def app_greeting(assistant_name: str | None = None) -> str:
-    """The first line of an app call."""
+def app_greeting(assistant_name: str | None = None, business_name: str | None = None) -> str:
+    """The first line of an app call. ``business_name`` only when the
+    owner runs two or more businesses (WP82b)."""
     name = (assistant_name or "").strip() or "WorkPal"
+    if business_name:
+        return f"Hello, this is {name}, your assistant from {business_name}. Want your brief?"
     return f"Hi, it's {name}. Want your brief?"
 
 

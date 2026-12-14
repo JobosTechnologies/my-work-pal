@@ -2574,11 +2574,9 @@ class AuthService:
         the wrong order fails soft. Too many starts is a 429.
         """
         business = self._business_or_raise(owner_id)
-        if (self.config.multi_business
-                and business.get("business_id") != self.config.pilot_business_id):
-            # WP82a-3: in-app voice serves the first business only until
-            # calls work per business (WP82b).
-            return 503, {"error": "voice_not_ready"}
+        # WP82b: every business the worker serves gets in-app voice; the
+        # session is stamped with that business's own workspace, and a
+        # business the worker doesn't serve has no client (voice_not_ready).
         client = self._worker_for(business)
         if client is None:
             return 503, {"error": "voice_not_ready"}

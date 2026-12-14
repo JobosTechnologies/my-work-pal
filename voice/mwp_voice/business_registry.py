@@ -240,6 +240,23 @@ class FileBusinessRegistry:
                 return record
         return None
 
+    def owners_sharing(self, phone: str | None) -> list[BusinessRecord]:
+        """Every business whose owner carries this phone (WP82b).
+
+        One owner with several businesses on one account registers the
+        same mobile for each, so a phone alone can't say which business
+        is meant. This is the one definition of "shared".
+        """
+        if not phone:
+            return []
+        return [r for r in self._load() if numbers_match(phone, r.owner_phone)]
+
+    def only_owner_of(self, phone: str | None) -> BusinessRecord | None:
+        """The business for this owner phone only when exactly one carries
+        it; never a guess between several (WP82b)."""
+        found = self.owners_sharing(phone)
+        return found[0] if len(found) == 1 else None
+
     def all(self) -> list[BusinessRecord]:
         return self._load()
 

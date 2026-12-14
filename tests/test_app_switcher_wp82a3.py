@@ -298,9 +298,11 @@ def test_the_pilot_falls_back_to_todays_call_when_the_worker_is_not_switched_on(
     assert client is not None and client.business_id is None
 
 
-def test_in_app_voice_waits_for_calls_per_business(web):
+def test_in_app_voice_waits_for_a_worker_that_serves_the_business(web):
+    # WP82b: B gets in-app voice once its worker serves it; until then, not ready.
     cookie, owner = _two(web)
     web.json("POST", "/api/businesses/active", cookie, {"business_id": B_ID}, business=A_ID)
+    web.rec.answers["/internal/queue"] = (404, {"error": "unknown_business"})
     status, body = web.json("POST", "/api/voice/session", cookie, {}, business=B_ID)
     assert (status, body) == (503, {"error": "voice_not_ready"})
 

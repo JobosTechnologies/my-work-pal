@@ -142,6 +142,8 @@ from .business_registry import (
     FileBusinessRegistry,
     routing_log_for,
 )
+from .business_services import _same_dir, env_for_other_business
+from .business_services import flag_on as _multi_business_on
 from .conversation import ConversationEngine
 from .foundation_bridge import VoiceBridge
 from .free_conversation import FreeCallState, build_instructions
@@ -149,6 +151,7 @@ from .pin_gate import DtmfPinBuffer
 from .voice_config import (
     DEFAULT_OPENING_STYLE,
     OUTBOUND_TRUNK_NAME,
+    morning_greeting,
     OutboundConfig,
     resolve_assistant_name,
     resolve_business_registry,
@@ -297,16 +300,23 @@ def resolve_inbound_route(
                 "routing",
                 "unknown_number",
                 "call to a number with no registered business; no workspace opened",
-                dialed=dialed_number or "",
-                caller=caller_number or "",
+                # WP82b: no phone numbers in the routing log, only
+                # the last two digits to tell attempts apart.
+                dialed=_last_two(dialed_number),
+                caller=_last_two(caller_number),
             )
         except Exception:
             pass
     return None
 
 
+def _last_two(number: str | None) -> str:
+    digits = "".join(ch for ch in str(number or "") if ch.isdigit())
+    return ("\u2026" + digits[-2:]) if digits else ""
+
+
 def _business_for_outbound(
-    registry: FileBusinessRegistry, metadata: str | None
+    registry: FileBusinessRegistry, metadata: str | None, *, strict: bool = False
 ) -> BusinessRecord | None:
     """The business an outbound job belongs to, from its dispatch metadata.
 
@@ -326,7 +336,84 @@ def _business_for_outbound(
     record = registry.by_id(meta.get("business_id"))
     if record is not None:
         return record
+    if strict:
+        # WP82b (multi-business on): a business id that names no
+        # business is refused, never re-guessed from the phone; with no
+        # id, a phone shared by several businesses opens nothing.
+        if meta.get("business_id"):
+            return None
+        return registry.only_owner_of(meta.get("to"))
     return registry.by_owner_phone(meta.get("to"))
+
+
+def route_call(
+    registry: FileBusinessRegistry,
+    *,
+    is_outbound: bool,
+    participants: Any,
+    metadata: str | None,
+    caller_number: str | None,
+    strict: bool,
+) -> BusinessRecord | None:
+    """The business this call belongs to in registry mode, or None.
+
+    Under WP82b (``strict``, multi-business on) an outbound job with no
+    business found is logged with no number and ends: it never falls
+    back to this worker's own workspace, which would be one more guess.
+    """
+    if is_outbound:
+        record = _business_for_outbound(registry, metadata, strict=strict)
+        if record is None and strict:
+            path = getattr(registry, "path", None)
+            if path is not None:
+                try:
+                    routing_log_for(path).append(
+                        "routing", "outbound_unrouted",
+                        "outbound job named no single business; nothing opened")
+                except Exception:
+                    pass
+        return record
+    return _route_inbound(registry, participants=participants, metadata=metadata,
+                          caller_number=caller_number)
+
+
+def call_env_for(business: BusinessRecord | None,
+                 env: Any = None, *, strict: bool = False) -> Any:
+    """The environment a call's settings are read from (WP82b).
+
+    A business other than the one this deployment serves never sees the
+    served business's own settings (its PIN override above all), so B's
+    calls judge B's PIN, not the pilot's.
+    """
+    env = os.environ if env is None else env
+    if business is None:
+        return env
+    served = str(env.get("MWP_PILOT_BUSINESS_ID", "") or "").strip()
+    own_dir = str(env.get("MWP_WORKSPACE_DIR", "") or "").strip()
+    # This deployment's own business: its workspace is MWP_WORKSPACE_DIR
+    # (so a mistyped served id never strips the pilot's override), or,
+    # with no workspace dir set, its id is the served id.
+    if own_dir:
+        own = _same_dir(business.workspace_root, own_dir)
+    else:
+        own = bool(served) and business.business_id == served
+    if own:
+        return env
+    # Anyone else never sees the served business's settings: whenever a
+    # served id names who that is, and always with multi-business on
+    # (even with no served id, so nobody borrows the pilot's PIN).
+    if strict or served:
+        return env_for_other_business(env)
+    return env
+
+
+def shared_owner_phone(registry: FileBusinessRegistry | None,
+                       business: BusinessRecord | None) -> bool:
+    """True when this business's owner phone carries two or more
+    businesses (the registry has no account id; the phone is the tie)."""
+    if registry is None or business is None or not business.owner_phone:
+        return False
+    return len(registry.owners_sharing(business.owner_phone)) > 1
 
 
 def _route_inbound(
@@ -520,6 +607,7 @@ class _FreeAgent:
         in_app: bool = False,
         opening_style: str = DEFAULT_OPENING_STYLE,
         end_call: Any = None,
+        name_business: bool = False,
     ) -> Any:
         from livekit.agents import Agent, function_tool
 
@@ -547,6 +635,7 @@ class _FreeAgent:
                         in_app=in_app,
                         opening_style=opening_style,
                         root=_owner_root(state),
+                        name_business=name_business,
                     ),
                     llm=llm,
                 )
@@ -557,7 +646,9 @@ class _FreeAgent:
                     # WP61: the owner opened the app and tapped to
                     # talk; they are verified by their sign-in.
                     await self.session.say(
-                        app_greeting(assistant_name), allow_interruptions=True
+                        app_greeting(assistant_name,
+                                     business_name if name_business else None),
+                        allow_interruptions=True
                     )
                     return
                 if morning_call and caller_verified:
@@ -570,9 +661,9 @@ class _FreeAgent:
                     # the beat is there at all: "business" opens with a
                     # plain good morning and the brief follows.
                     await self.session.say(
-                        f"Good morning, {owner_name}."
-                        if opening_style == "business"
-                        else f"Good morning, {owner_name}. How are you doing?",
+                        morning_greeting(
+                            owner_name, opening_style, assistant_name=assistant_name,
+                            business_name=business_name if name_business else None),
                         allow_interruptions=True,
                     )
                     return
@@ -1482,16 +1573,20 @@ async def _entrypoint(ctx: Any) -> None:
     # the call's business, exactly as WP22 left it.
     registry = _business_registry()
     business: BusinessRecord | None = None
+    strict = _multi_business_on()
     if registry is not None:
-        if is_outbound:
-            business = _business_for_outbound(registry, job_metadata)
-        else:
-            business = _route_inbound(
-                registry,
-                participants=room_participants,
-                metadata=job_metadata,
-                caller_number=caller_number,
-            )
+        business = route_call(
+            registry,
+            is_outbound=is_outbound,
+            participants=room_participants,
+            metadata=job_metadata,
+            caller_number=caller_number,
+            strict=strict,
+        )
+        if is_outbound and business is None and strict:
+            await _hang_up(ctx)
+            return
+        if not is_outbound:
             if business is None:
                 if app_meta is not None:
                     await _hang_up(ctx)
@@ -1548,8 +1643,11 @@ async def _entrypoint(ctx: Any) -> None:
     # hash (owner.pin_hash in its company.yaml), so a PIN the owner
     # set in the setup wizard is the PIN the call judges against.
     pin_gate = bridge.make_pin_gate(
-        resolve_effective_pin_hash(config=bridge.config)
+        resolve_effective_pin_hash(call_env_for(business, strict=strict), bridge.config)
     )
+    # WP82b: with two or more businesses on the owner's phone, the
+    # call says which business it is for.
+    name_business = strict and shared_owner_phone(registry, business)
     # The caller check (WP22): outbound jobs ring the owner ourselves
     # (verified by construction); inbound jobs are verified only when
     # the SIP caller's number matches the owner number — in registry
@@ -1609,6 +1707,7 @@ async def _entrypoint(ctx: Any) -> None:
             in_app=in_app,
             opening_style=opening_style,
             end_call=lambda: _request_end(),
+            name_business=name_business,
         )
     else:
         engine = ConversationEngine(
@@ -1623,6 +1722,7 @@ async def _entrypoint(ctx: Any) -> None:
             keypad_available=keypad_available,
             in_app=in_app,
             opening_style=opening_style,
+            name_business=name_business,
         )
         delivery_sink = engine
         agent = _EngineAgent.build(bridge, engine)

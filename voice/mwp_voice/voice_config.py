@@ -340,6 +340,21 @@ OPENING_STYLES = ("check_in", "business")
 DEFAULT_OPENING_STYLE = "check_in"
 
 
+def morning_greeting(owner_name: str, opening_style: str, *,
+                     assistant_name: str = "", business_name: str | None = None) -> str:
+    """The morning call's first line. ``business_name`` is given only when
+    the owner runs two or more businesses (WP82b), so each call says
+    which one it is for; with one business the line is unchanged."""
+    if business_name:
+        if opening_style == "business":
+            return f"Good morning, {owner_name}. This is your {business_name} brief."
+        return (f"Good morning, {owner_name}. {assistant_name or 'Pal'} here, "
+                f"for {business_name}. How are you doing?")
+    if opening_style == "business":
+        return f"Good morning, {owner_name}."
+    return f"Good morning, {owner_name}. How are you doing?"
+
+
 def resolve_opening_style(
     config: Mapping[str, Any] | None = None,
 ) -> str:

@@ -3090,9 +3090,93 @@ runs these.
 | The three-adds-an-hour limit is kept in memory and resets on a deploy | WP82e | the week of 2027-02-01 |
 | Each added business gets its own trial, if the owner chooses it (one constant, built and tested both ways; ships the day the owner answers) | WP82a-3b | owner's answer asked by 2026-12-21 |
 | Businesses that share a PIN each keep their own lockout (up to 5 × 5 wrong tries); one shared count is next | WP82e | the week of 2027-02-01 |
-| A second business's calls and in-app voice aren't served yet | WP82b | the week of 2027-01-11 |
+| A second business's calls and in-app voice aren't served yet | WP82b (WP82b-1 built 2026-12-14, not proven) | the week of 2027-01-11 |
 | The daily brief, Slack, meeting chat and the meeting bot cover the first business only | WP82d | the week of 2027-01-04 |
 
+
+### WP82b-1: voice serves the right business and never guesses (built 2026-12-14)
+
+**Owner outcome:** with two or more businesses, the in-app call works in
+each one, with that business's assistant and names and its own PIN, and
+the call screen says "Call for Tony's Plumbing". A phone call says which
+business it is for ("Good morning, Tony. This is your Tony's Plumbing
+brief."). WorkPal never guesses a business from the owner's phone number.
+
+**Flag:** `MWP_MULTI_BUSINESS` on the worker and the web, off by default.
+Off: exactly as today, except one always-on fix (below).
+
+**What changed:**
+- **No guessing (flag on).** One owner registers the same mobile for each
+  business, so a phone alone can't say which is meant. An outbound job with
+  no business id to a shared phone opens nothing, logs `outbound_unrouted`
+  and hangs up. It never falls back to the worker's own workspace (the
+  pilot). A business id that names no business is refused, not re-guessed
+  from the phone. "Shared" has one definition: the registry's
+  `owners_sharing` (the registry has no account id, so the phone is the tie).
+- **Each business's own PIN on its calls.** On the call path, a business
+  other than this deployment's own never sees the served business's settings
+  (`MWP_OWNER_PIN_HASH` first of all), so B's calls judge B's PIN. Before
+  this, a scheduled call for B with the support override set was judged by
+  the pilot's PIN. "Own" means its workspace is `MWP_WORKSPACE_DIR` (so a
+  mistyped `MWP_PILOT_BUSINESS_ID` never strips the pilot's override), or,
+  with no workspace dir, its id is the served id. Always on whenever
+  `MWP_PILOT_BUSINESS_ID` is set (a deliberate change with the flag off: it
+  fails closed); with the flag on, also when it is unset.
+- **The routing log holds no phone numbers (always on),** only the last two
+  digits to tell attempts apart.
+- **In-app voice for every business the worker serves (flag on).** The web
+  no longer refuses business B. A business the worker doesn't serve still
+  gets "not ready". The session is stamped with B's own workspace, and a
+  session for A can't open B or the reverse (WP82a-2 checks, unchanged).
+- **The call says which business** when two or more share the owner's
+  phone: the morning line, the free-mode prompt that quotes it, and the
+  in-app opening. One business: unchanged.
+
+**Tests:** 16 new (the suite goes from 5561 to 5577).
+
+**Deploy:** the worker first, then the web, after #68. No new variables.
+`MWP_MULTI_BUSINESS` stays off in production. RoseDen, before deploy: check
+the production registry for owner phones shared by two records (for example
+the pilot and the owner's second account), and whether any outbound dispatch
+(scheduler, manual `dial.py`) goes out without `business_id`. With the flag
+off neither changes, but both decide what happens when it goes on.
+RoseDen, on the worker, before deploy: confirm whether `MWP_BUSINESS_REGISTRY`
+is set, and that `MWP_PILOT_BUSINESS_ID` is either unset or exactly the
+pilot's `business_id` in the registry. (A mistyped id can't strip the pilot's
+own PIN override: the business whose workspace is `MWP_WORKSPACE_DIR` keeps
+it.) The always-on changes ship with the worker; the web has none.
+
+**Rollback:** flag-on parts: unset `MWP_MULTI_BUSINESS` on the web, then the
+worker. Always-on parts (each business's own PIN, numbers kept out of the
+log): redeploy the previous `railway-worker` commit. Lines already in
+`routing-log.jsonl` keep full numbers until RoseDen purges or trims them.
+
+**Proof (staging, two dummy businesses, fictional numbers):** an in-app call
+in B hears B's names, and B's PIN approves a B card; from B, A's card is not
+visible or approvable; a tab still on A gets the 409; an outbound test
+dispatch without `business_id` to the phone both share opens nothing and the
+log has no number; with the flag off, the pilot-style business behaves
+exactly as today. Always on, flag off, with `MWP_PILOT_BUSINESS_ID` and
+`MWP_OWNER_PIN_HASH` set: a scheduled call for B refuses the pilot's PIN and
+accepts B's, and a pilot call still accepts the pilot's PIN; an inbound call
+to an unregistered fictional number leaves only "…NN" in the routing log; a
+one-business account's morning line is word for word as today. It stays
+"built, not proven" until MetaMuse runs these.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| Calling in on a shared line still trusts caller ID; the keypad PIN before anything private comes with picking a business on a call (`MWP_SHARED_LINE_PIN`, own security review) | WP82b-2 | the week of 2027-01-18 |
+| Picking or switching business on a call ("switch to Bella Salon") | WP82b-2 | the week of 2027-01-18 |
+| Caller ID still counts as sign-in on one-business accounts, the pilot included (the owner brief says it never should) | owner's answer asked by 2026-12-21, then WP82b-2 | the week of 2027-01-18 |
+| An added business has no phone line of its own; its calls show the pilot's number, so a callback reaches the pilot | WP82c-carrier | target the week of 2027-02-01, confirm with RoseDen |
+| A second business's calls speak in the deployment's voice (`MWP_TTS_VOICE`), not its own choice | WP82b-2 | the week of 2027-01-18 |
+| With the flag off, an outbound job with no business id still takes the first business that matches the phone | WP82b-2 (production switch-on, RoseDen) | the week of 2027-01-18 |
+| Routing-log lines written before WP82b-1 still hold full phone numbers | RoseDen purge on the volume | the week of 2026-12-21 |
+| The in-app voice rate limit is per owner, across all their businesses | WP82e | the week of 2027-02-01 |
+| An outbound job that names no single business rings the owner, then hangs up (only a manual dispatch can; the scheduler always names its business). Refusing before dialling | WP82b-2 | the week of 2027-01-18 |
+| An inbound call whose dispatch names an unknown business still routes by the dialled number (the phone system's own signal) | WP82b-2 | the week of 2027-01-18 |
 
 ## Deliberately later
 

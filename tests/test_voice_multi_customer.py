@@ -185,8 +185,9 @@ def test_unknown_number_reaches_nothing_and_is_logged_centrally(two_businesses):
     entries = routing_log_for(registry.path).entries()
     assert len(entries) == 1
     assert entries[0]["action"] == "unknown_number"
-    assert entries[0]["dialed"] == "+15559999999"
-    assert entries[0]["caller"] == "+15550109999"
+    # WP82b: the routing log holds no phone numbers, only the last two digits.
+    assert entries[0]["dialed"] == "\u202699"
+    assert entries[0]["caller"] == "\u202699"
     # A call whose dialed number cannot even be read is logged the same way.
     assert livekit_worker.resolve_inbound_route(registry, dialed_number=None) is None
     assert len(routing_log_for(registry.path).entries()) == 2
