@@ -750,8 +750,8 @@ never chased.
 | A written note from the owner's mailbox offered beside the invoice email | WP79b-2 (done) | the week of 2026-12-14 |
 | An invoice sent from the owner's own mailbox, in their words, with the QuickBooks invoice (QuickBooks' own email has no message field) | WP79d-1c-3b | the week of 2027-01-11 |
 | Create an invoice; record a payment in QuickBooks | WP79d-1a (built) | the week of 2026-12-21 |
-| A standing weekly chase of unpaid invoices | WP79e (owner-set routines) | the week of 2026-12-21 |
-| Owner questions on any schedule and more than three (today: three, in the morning brief; MyCo runs plain-language jobs on any schedule) | WP79e (owner-set routines) | the week of 2026-12-21 |
+| A standing weekly chase of unpaid invoices | WP79e-1 (built; off until `MWP_ROUTINES=1`) | the week of 2026-12-21 |
+| Owner questions on any schedule (today: three, in the morning brief; MyCo runs plain-language jobs on any schedule). The brief keeps three, so the call stays short | WP79e-2 (question routines) | the week of 2027-01-04 |
 | Editing a change on the card in the app before the yes (on a call, WorkPal cancels and proposes it again) | WP79b-3b (done) | the week of 2026-12-14 |
 | A text-message reminder to the customer | the text channel (deferred) | named with the text channel |
 | The invoice re-check before sending compares the amount too, so a partial payment after the yes stops it | WP79b-3a (done) | the week of 2026-12-14 |
@@ -2013,7 +2013,7 @@ Until the proof runs, report WP79g-1 as built, not proven.
 | The Settings card: "What WorkPal can change", one switch per kind, "2 of 4 on" per app, "Not ready yet. Coming the week of …", "Paused by WorkPal…", and a confirm before turning off when something is waiting | WP79g-2 (built) | the week of 2026-12-21 |
 | Turning a kind on or off on a call or in Slack ("turn off QuickBooks messages"); until then the call says where in Settings | WP79g-3a | the week of 2026-12-28 |
 | A lock that also covers a second process | WP79g-2 (built) | the week of 2026-12-21 |
-| A standing yes for recurring work (the owner's yes, shaped by the owner) | WP79e | the week of 2026-12-21 |
+| A standing yes for recurring work: one yes per run, covering only the drafts read back by name and amount; never a yes for a future run | WP79e-1 (built: the batch yes in the app); on a call WP79e-1b | the week of 2026-12-28 |
 
 ### WP79g-2: the owner's switch card in Settings (the week of 2026-12-21)
 
@@ -2242,9 +2242,131 @@ Until then, report WP79g-3a as built, not proven.
 | The "New" tag and the list of waiting items in the card's confirm | WP79g-3b | the week of 2026-12-28 |
 | The Settings Disconnect confirm inline | WP79g-3c | the week of 2026-12-28 |
 
-### WP79e: owner-set routines (week of 2026-12-21)
+### WP79e-1: routines, starting with a standing invoice chase (the week of 2026-12-21)
 
-A standing weekly chase of unpaid invoices, set by the owner.
+Based on `unified-main`, not stacked on the WP79g PRs. Off unless
+`MWP_ROUTINES=1` on the worker and the web service.
+
+**What the owner gets.** On the Everyday jobs page, "Your routines"
+replaces the sample "Invoice chasing" switch, which did nothing. The
+owner picks how often (daily, weekdays, weekly on chosen days, or monthly
+on day 1 to 28) and a time (15-minute steps, in the business's time
+zone), taps Review, reads the worker's read-back, and taps Set it up:
+
+> Every Monday at 9 in the morning, I'll find unpaid invoices and draft a
+> reminder for each. Nothing goes out until you say yes. Set that up?
+> Done. First run Monday the 21st.
+
+Each row reads "Chase unpaid invoices · Mondays, 9:00 AM · Next: Mon Dec
+21", with Pause (or Resume) and Remove (with an inline confirm), and the
+last run ("Last run Mon 9:00 AM: nothing overdue."). Up to 10 routines
+per business. After a one-off chase, the job card offers "Want me to do
+this every Monday at 9?"
+
+**A run only drafts.** Each overdue invoice with an email on file gets
+one reminder draft in the approval queue, with the same wording as the
+one-off chase (one shared helper). The guards:
+
+- An invoice with a draft already waiting is not drafted again.
+- An invoice drafted in the last 7 days is skipped, whether that draft was
+  sent, is waiting, or was turned down, and whether a routine or a one-off
+  chase drafted it (both are read from the approval queue). A turned-down
+  draft is not drafted again until the week is up.
+- After 3 sent reminders it stops drafting and says: "Bloom has had three
+  reminders. You may want to call them."
+
+**After a run.** No new outbound calls. If Slack is connected, a DM:
+"Monday invoice chase: Three reminders ready. Acme $1,200, Bloom $450,
+Cole $300. Nothing goes out until you say yes, in the app or on your
+next call." (Slack never approves.) The card shows the same
+notice with "Send all three, or go one by one?", and the next call opens
+with it while the drafts are still waiting. Nothing found: no message,
+only the card line. A failed run: "Your Monday chase didn't run because
+I couldn't read your invoices. I'll try again next Monday." (A daily
+routine says "tomorrow".)
+
+**The batch yes (decided).** "Standing yes" means one yes per run,
+covering only the drafts read back by name and amount. It never approves
+a future run, so "Nothing goes out until you say yes" stays true. In the
+app, "Send all three" lists each reminder by name and amount, with its
+recipient and subject read fresh from the queue (what the phone's
+read-back says; a draft with nothing to show is never offered); the PIN is
+asked once and covers only those items. The worker refuses the whole
+batch (409 `run_changed`, with the list as it is now) unless the ids
+match that run's drafts still waiting, exactly. Each item then goes
+through the single-approve door (gateway clear yes, guarded execute), and
+the app says "Sent three." only from each execution's recorded outcome
+("Sent two of three. Cole's reminder didn't go: …"). One yes sends at most
+10; a bigger run is approved one by one. If the app loses the answer
+mid-way, it says "We couldn't confirm what went out. Check your approvals
+before trying again.", never "not sent". This is not
+`approve --all` (low risk and type filters only), which stays as it is.
+
+**How it is safe to run.**
+
+- Each business's routines live in its own workspace root
+  (`routines.json`). The scheduler runs on its own thread and loops over
+  every business in the registry (or the one workspace), so routines are
+  not pilot-only. A root listed twice runs once. The store takes a lock
+  file other processes honour (WP79g-2's pattern), so a second worker
+  replica can't claim the same run.
+- Starting a run writes the local date (`last_period`) and `running` in
+  one locked write, before any work. A restart, a second tick, or two
+  ticks at once find the period taken. Times are wall-clock in the
+  business's own zone (its `delivery.timezone`; the worker's
+  `MWP_TIMEZONE` only when it names none): the owner's midnight, not UTC's; in the spring DST gap the run
+  starts when the clock jumps past it; in the autumn repeat it runs once.
+  A missed slot runs later the same day, never on a later day. A run cut
+  off mid-way is settled "interrupted" after 30 minutes and not re-run
+  that day.
+
+**Handoff for RoseDen and MetaMuse.**
+
+- Before the proof: the owner's PIN is set on the pilot (MetaMuse checks).
+  Routines follow the business's `delivery.timezone`; the daily loop
+  follows `MWP_TIMEZONE`. RoseDen checks the two agree on the pilot before
+  setting `MWP_ROUTINES=1`.
+- Deploy: the worker, then the web service, both with the flag off.
+  Then RoseDen sets `MWP_ROUTINES=1` on railway-worker and railway-web.
+  No other variables. No new secrets.
+- Proof on the pilot:
+  1. On Everyday jobs, set up a daily routine due 5 minutes ahead. The
+     read-back matches the line above.
+  2. When it runs: the card shows the last run, and each overdue invoice
+     with an email has one draft in the queue. With Slack connected, one DM.
+  3. Restart the worker after the run. No second run that day, no second
+     set of drafts.
+  4. Turn down one draft on day 1. The day-2 run does not draft that
+     invoice again.
+  5. Pause it: the next day nothing runs. Resume it. Then Remove it and
+     set up a weekly one (there is no edit; change is remove and set up).
+  6. "Send all": the PIN once, then MetaMuse checks Sent mail for exactly
+     the drafts named, and nothing else.
+  7. A second business in the registry: its card and queue show nothing
+     from the pilot's routine. With no second business, report this step
+     not proven, not passed.
+  8. Unset the flag: the card hides, and the waiting drafts can still be
+     approved one by one.
+- Rollback: unset `MWP_ROUTINES` on both services. Routines stop running
+  and the card hides. `routines.json` stays; drafts already in the queue
+  stay and can still be approved or rejected one by one.
+
+Until the proof runs, report WP79e-1 as built, not proven.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| Setting up, pausing and removing a routine on a call (the voice read-back) | WP79e-1b | built the week of 2026-12-28, after PR #50 merges |
+| The batch yes on a call: each reminder read by name and amount, then "Say your PIN to send all three." (today: one by one on a call) | WP79e-1b | built the week of 2026-12-28, after PR #50 merges |
+| Setting up a routine in Slack with a typed yes (needs the typed-yes hold from WP79g-3a, PR #50) | WP79e-1b | built the week of 2026-12-28, after PR #50 merges |
+| A Slack notice for a business other than the one this worker serves, in registry mode (the Slack token is the worker's own; today: the card and the next call carry it) | WP79e-1b | the week of 2026-12-28 |
+| Changing a routine's schedule in place (today: remove it and set up a new one) | WP79e-1b | the week of 2026-12-28 |
+| Drafts waiting from a run shown on Home (today: they are in Approvals with every other item, on the Everyday jobs card, and on the next call) | WP79e-1b | the week of 2026-12-28 |
+| Question routines on the same engine | WP79e-2 | the week of 2027-01-04 |
+| Routines that start on an event ("when an invoice goes overdue"). Lindy has these; we are behind until then | WP79e-3 | the week of 2027-01-11 |
+| After the owner turns down the same invoice's reminder twice, stop drafting it and say "You've turned down Bloom's reminder twice, so I'll leave it unless you ask." (today: redrafted a week later) | WP79e-1b | the week of 2026-12-28 |
+| A Slack DM for a run when Slack is connected but the DM fails (today: logged; the card and the next call still carry it) | WP79e-1b | the week of 2026-12-28 |
 
 ## Deliberately later
 
