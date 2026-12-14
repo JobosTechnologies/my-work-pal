@@ -730,7 +730,7 @@ class _FreeAgent:
 
             @function_tool()
             async def cancel_action(self, action_id: str) -> str:
-                """Cancel a waiting action so it can never be sent."""
+                """Cancel a waiting action so it can never be sent. Only when the owner clearly says to cancel or stop it; for 'skip', 'later' or 'not now', leave it waiting."""
                 return self._mwp_state.cancel(action_id)
 
             @function_tool()

@@ -55,6 +55,21 @@ BATCH_MAX = 10                  # the most drafts one yes may send
 REMIND_GAP = timedelta(days=7)
 MAX_REMINDERS = 3
 STALE_RUNNING = timedelta(minutes=30)
+# WP79e-1b-3b: after this many owner turn-downs in a row, an invoice is
+# left alone until the owner asks. Only these cancels are the owner's own
+# no: every other cancel (switching a kind off, a replaced draft, a stuck
+# action closed out) is not a turn-down.
+TURN_DOWNS_TO_SKIP = 2
+TURN_DOWN_REASONS = frozenset({
+    "rejected by owner in the app",          # workspace_api reject
+    "cancelled by owner on voice call",      # FoundationBridge.cancel: "stop" / "cancel it" on a call
+})
+# A Slack notice that didn't go through is tried again on later passes:
+# at most 3 tries in all, within 6 hours, never 9 PM to 7 AM.
+NOTICE_TRIES = 3
+NOTICE_WINDOW = timedelta(hours=6)
+NOTICE_BACKOFF = (timedelta(minutes=30), timedelta(hours=2))
+QUIET_FROM, QUIET_UNTIL = 21, 7
 _NUMBER_WORDS = ("no", "one", "two", "three", "four", "five", "six", "seven",
                  "eight", "nine", "ten")
 
@@ -357,6 +372,57 @@ def stop_line(who: str) -> str:
     return f"{who or 'This client'} has had {count_word(MAX_REMINDERS)} reminders. You may want to call them."
 
 
+def skip_notice(who: str) -> str:
+    """Said once, when an invoice is first left alone after two turn-downs."""
+    who = who or "this client"
+    return f"You said no to {who}'s reminder twice, so I'll stop drafting it."
+
+
+def skip_card(who: str) -> str:
+    """The card's line while the skip holds."""
+    who = who or "this client"
+    return f"Skipping {who}: you said no to the last two reminders."
+
+
+def is_turn_down(state: Any, reason: Any) -> bool:
+    """Only the owner's own cancel, before any yes. A dismiss comes from an
+    operator or Hermes, and a spoken "no" leaves the draft waiting (it
+    later expires): neither counts."""
+    return state == "cancelled" and str(reason or "").strip() in TURN_DOWN_REASONS
+
+
+def turned_down_streak(entries: Sequence[Mapping[str, Any]],
+                       outcome: Callable[[str], tuple[str | None, str]]) -> str | None:
+    """The newest turn-down's id when the owner turned down this invoice's
+    last :data:`TURN_DOWNS_TO_SKIP` settled drafts; else None.
+
+    A sent (or failed) draft breaks the streak, so sending one resets it.
+    Drafts still waiting, expired ones and cancels that weren't the
+    owner's no are passed over: they neither count nor break it.
+    """
+    dated = []
+    for p in entries:
+        when = _parse(p.get("at"))
+        pid = str(p.get("id") or "")
+        if pid and when is not None:
+            dated.append((when, pid))
+    dated.sort(reverse=True)
+    seen: set[str] = set()
+    downs: list[str] = []
+    for _when, pid in dated:
+        if pid in seen:
+            continue
+        seen.add(pid)
+        state, reason = outcome(pid)
+        if state in ("executed", "failed", "executing", "approved"):
+            return None                       # a yes breaks the streak
+        if is_turn_down(state, reason):
+            downs.append(pid)
+            if len(downs) >= TURN_DOWNS_TO_SKIP:
+                return downs[0]
+    return None
+
+
 def failed_line(routine: Mapping[str, Any], run_day: date, reason: str, now: datetime, tz: Any) -> str:
     nxt = next_run(routine, now, tz)
     gap = (nxt - run_day).days if nxt else None
@@ -409,12 +475,13 @@ class RoutinesStore:
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return {"routines": [], "reminders": {}}
+            return {"routines": [], "reminders": {}, "told": {}}
         if not isinstance(data, dict):
-            return {"routines": [], "reminders": {}}
+            return {"routines": [], "reminders": {}, "told": {}}
         routines = [r for r in data.get("routines") or [] if isinstance(r, dict)]
         reminders = data.get("reminders") if isinstance(data.get("reminders"), dict) else {}
-        return {"routines": routines, "reminders": reminders}
+        told = data.get("told") if isinstance(data.get("told"), dict) else {}
+        return {"routines": routines, "reminders": reminders, "told": told}
 
     def _save(self, data: Mapping[str, Any]) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -546,9 +613,17 @@ class RoutinesStore:
                 if r.get("id") == routine_id and last.get("run_id") == run_id:
                     last.update(status=result.status, finished_at=_iso(now),
                                 summary=result.summary, items=list(result.items),
-                                stopped=list(result.stopped))
+                                stopped=list(result.stopped),
+                                skipping=[s["who"] for s in result.skipping],
+                                skipped=list(result.skipped))
                     r["last_run"] = last
                     break
+            if result.status in ("done", "nothing"):
+                # Kept only while the skip holds: a paid or restarted invoice drops out.
+                still = {s["invoice"] for s in result.skipping}
+                data["told"] = {k: v for k, v in data["told"].items() if k in still}
+            for s in result.skipping:
+                data["told"][s["invoice"]] = s["newest"]
             for inv_id, entries in result.reminders.items():
                 kept = data["reminders"].setdefault(inv_id, [])
                 kept.extend(entries)
@@ -575,6 +650,57 @@ class RoutinesStore:
                 self._save(data)
         return settled
 
+    def told(self) -> dict[str, str]:
+        """Per invoice, the newest turn-down the owner was already told about."""
+        with self._locked():
+            return {str(k): str(v) for k, v in self._load()["told"].items()}
+
+    def mark_notice(self, routine_id: str, run_id: str, now: datetime) -> None:
+        """The run's Slack notice didn't go through: try again later."""
+        with self._locked():
+            data = self._load()
+            for r in data["routines"]:
+                last = r.get("last_run") or {}
+                if r.get("id") == routine_id and last.get("run_id") == run_id:
+                    if isinstance(last.get("notice"), dict):
+                        return
+                    last["notice"] = {"tries": 1, "first_at": _iso(now),
+                                      "next_at": _iso(now + NOTICE_BACKOFF[0])}
+                    self._save(data)
+                    return
+
+    def take_notice(self, routine_id: str, run_id: str, now: datetime) -> bool:
+        """Claim one retry before sending: the same run, still pending,
+        tries left, and due. Counted first, so two workers never both send."""
+        with self._locked():
+            data = self._load()
+            for r in data["routines"]:
+                last = r.get("last_run") or {}
+                note = last.get("notice")
+                if r.get("id") != routine_id or last.get("run_id") != run_id:
+                    continue
+                if not isinstance(note, dict) or int(note.get("tries") or 0) >= NOTICE_TRIES:
+                    return False
+                nxt = _parse(note.get("next_at"))
+                if nxt is not None and now < nxt:
+                    return False
+                note["tries"] = int(note.get("tries") or 0) + 1
+                gap = NOTICE_BACKOFF[min(note["tries"] - 1, len(NOTICE_BACKOFF) - 1)]
+                note["next_at"] = _iso(now + gap)
+                self._save(data)
+                return True
+        return False
+
+    def clear_notice(self, routine_id: str, run_id: str) -> None:
+        with self._locked():
+            data = self._load()
+            for r in data["routines"]:
+                last = r.get("last_run") or {}
+                if r.get("id") == routine_id and last.get("run_id") == run_id and "notice" in last:
+                    del last["notice"]
+                    self._save(data)
+                    return
+
     def reminders(self) -> dict[str, list[dict[str, Any]]]:
         with self._locked():
             return {k: list(v) for k, v in self._load()["reminders"].items()
@@ -590,6 +716,10 @@ class RunResult:
     summary: str
     items: list[dict[str, Any]] = field(default_factory=list)   # {id, invoice, who, amount}
     stopped: list[str] = field(default_factory=list)            # names past the reminder cap
+    # WP79e-1b-3b: invoices left alone after two turn-downs ({invoice, who,
+    # newest}), and the names the owner hasn't been told about yet.
+    skipping: list[dict[str, Any]] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
     reminders: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
 
@@ -605,7 +735,7 @@ class ChaseQueue(Protocol):
 
 
 def run_chase(queue: ChaseQueue, reminders: Mapping[str, Sequence[Mapping[str, Any]]],
-              run_id: str, now: datetime) -> RunResult:
+              run_id: str, now: datetime, *, told: Mapping[str, str] | None = None) -> RunResult:
     """Draft one reminder per unpaid, overdue invoice, with the guards.
 
     * An invoice with a draft already waiting is not drafted again.
@@ -616,7 +746,17 @@ def run_chase(queue: ChaseQueue, reminders: Mapping[str, Sequence[Mapping[str, A
     * After :data:`MAX_REMINDERS` sent reminders the chase stops
       drafting for that invoice and says to call instead.
     * No email address on file: no draft (said in the summary).
+    * After the owner turned down its last two drafts, an invoice is left
+      alone until a reminder for it is sent; the owner is told once.
     """
+    told = told or {}
+    reason_of = getattr(queue, "reason_of", None)
+
+    def outcome(action_id: str) -> tuple[str | None, str]:
+        state = queue.state_of(action_id)
+        reason = reason_of(action_id) if (callable(reason_of) and state == "cancelled") else ""
+        return state, reason or ""
+
     try:
         overdue = [i for i in queue.overdue() if str(i.get("direction") or "") == "sent"]
     except Exception as exc:  # noqa: BLE001 - said plainly, never a fake success
@@ -641,6 +781,12 @@ def run_chase(queue: ChaseQueue, reminders: Mapping[str, Sequence[Mapping[str, A
         past = list(reminders.get(inv_id) or [])
         known = {str(p.get("id") or "") for p in past}
         past += [p for p in queued_before.get(inv_id) or [] if str(p.get("id") or "") not in known]
+        newest = turned_down_streak(past, outcome)    # before the 7-day gap: told on time
+        if newest:
+            result.skipping.append({"invoice": inv_id, "who": who or inv_id, "newest": newest})
+            if told.get(inv_id) != newest:
+                result.skipped.append(who or inv_id)
+            continue
         recent = [p for p in past if (when := _parse(p.get("at"))) and now - when < REMIND_GAP]
         if recent:
             continue
@@ -664,7 +810,7 @@ def run_chase(queue: ChaseQueue, reminders: Mapping[str, Sequence[Mapping[str, A
         parts.append(f"{count_word(n).capitalize()} reminder{'s' if n != 1 else ''} drafted")
     if no_email:
         parts.append(f"{count_word(no_email)} with no email address on file")
-    if not result.items and not result.stopped:
+    if not result.items and not result.stopped and not result.skipped:
         result.status = "nothing"
         result.summary = "; ".join(parts) or "nothing new to chase"
     else:
@@ -723,6 +869,20 @@ class StateDbChaseQueue:
             return None
         action = state_db.get_pending_action(self._config, action_id)
         return str(action.get("state")) if isinstance(action, Mapping) else None
+
+    def reason_of(self, action_id: str) -> str:
+        """Why a draft was cancelled, so only the owner's own no counts.
+
+        A draft the owner had already said yes to and then stopped is
+        hesitation, not a no: it reads as no reason, so it never counts."""
+        import state_db
+
+        if not action_id:
+            return ""
+        action = state_db.get_pending_action(self._config, action_id)
+        if not isinstance(action, Mapping) or action.get("approved_at"):
+            return ""
+        return str(action.get("cancel_reason") or "")
 
     def queue(self, inv: Mapping[str, Any], email: str, run_id: str) -> str | None:
         from .jobs import queue_chase_draft
@@ -798,7 +958,8 @@ def card_row(routine: Mapping[str, Any], now: datetime, tz: Any) -> dict[str, An
             stamp = f"{DAY_SHORT[local.weekday()]} {_clock({'time': local.strftime('%H:%M')})}"
         status = last.get("status")
         if status == "nothing":
-            text = f"Last run {stamp}: nothing overdue."
+            text = (f"Last run {stamp}: nothing new to draft." if last.get("skipping")
+                    else f"Last run {stamp}: nothing overdue.")
         elif status == "done":
             n = len(last.get("items") or [])
             text = f"Last run {stamp}: {count_word(n)} reminder{'s' if n != 1 else ''} drafted."
@@ -811,7 +972,8 @@ def card_row(routine: Mapping[str, Any], now: datetime, tz: Any) -> dict[str, An
         row["last"] = text
         row["last_status"] = status
         row["run_id"] = last.get("run_id")
-        row["stopped"] = [stop_line(w) for w in last.get("stopped") or []]
+        row["stopped"] = ([stop_line(w) for w in last.get("stopped") or []]
+                          + [skip_card(w) for w in last.get("skipping") or []])
     return row
 
 
@@ -833,8 +995,60 @@ NotifyHook = Callable[[Business, Mapping[str, Any], RunResult, datetime], None]
 TzFor = Callable[[Business], Any]
 
 
+# A resend hook: try a run's Slack notice again, rebuilt from what is
+# still true now. Returns None when there is nothing left to say (the
+# notice is dropped), anything else when sent; raises when it failed.
+ResendHook = Callable[[Business, Mapping[str, Any], datetime], Any]
+
+
+def notice_due(routine: Mapping[str, Any], now: datetime, tz: Any) -> str | None:
+    """For a run whose Slack notice didn't go through: "send", "wait",
+    "drop", or None when no notice is pending."""
+    last = routine.get("last_run") or {}
+    note = last.get("notice")
+    if not isinstance(note, Mapping):
+        return None
+    first = _parse(note.get("first_at"))
+    if (routine.get("paused") or first is None or now - first > NOTICE_WINDOW
+            or int(note.get("tries") or 0) >= NOTICE_TRIES):
+        return "drop"
+    hour = now.astimezone(tz).hour
+    if hour >= QUIET_FROM or hour < QUIET_UNTIL:
+        return "wait"
+    nxt = _parse(note.get("next_at"))
+    return "send" if nxt is None or now >= nxt else "wait"
+
+
+def _retry_notices(store: "RoutinesStore", business: Business, routines: Sequence[Mapping[str, Any]],
+                   now: datetime, tz: Any, resend: ResendHook) -> None:
+    mine = getattr(resend, "mine", None)
+    for routine in routines:
+        due = notice_due(routine, now, tz)
+        if due is None or due == "wait":
+            continue
+        if callable(mine) and not mine(business):
+            # Another worker's business: never claimed, never dropped here.
+            continue
+        rid = str(routine.get("id"))
+        run_id = str((routine.get("last_run") or {}).get("run_id") or "")
+        if due == "drop":
+            store.clear_notice(rid, run_id)
+            continue
+        if not store.take_notice(rid, run_id, now):
+            continue
+        try:
+            sent = resend(business, store.get(rid) or routine, now)
+        except Exception as exc:  # noqa: BLE001 - already counted; tried again later
+            logger.warning("routines: notice retry failed (%s)", type(exc).__name__)
+            continue
+        store.clear_notice(rid, run_id)      # sent, or nothing left to say
+        if sent is None:
+            logger.info("routines: notice dropped, nothing left to say")
+
+
 def tick(businesses: Iterable[Business], now: datetime, *, run: RunHook,
-         tz_for: TzFor, notify: NotifyHook | None = None) -> int:
+         tz_for: TzFor, notify: NotifyHook | None = None,
+         resend: ResendHook | None = None) -> int:
     """One pass over every business: run whatever is due. Returns runs started.
 
     Contained per business and per routine: one failure never stops the
@@ -860,6 +1074,12 @@ def tick(businesses: Iterable[Business], now: datetime, *, run: RunHook,
         except Exception as exc:  # noqa: BLE001
             logger.warning("routines: %s unreadable (%s)", business.business_id, type(exc).__name__)
             continue
+        if resend is not None:
+            try:
+                _retry_notices(store, business, routines, now, tz, resend)
+                routines = store.all()
+            except Exception as exc:  # noqa: BLE001 - never stops the runs
+                logger.warning("routines: notice retries failed (%s)", type(exc).__name__)
         for routine in routines:
             try:
                 claimed = store.claim(str(routine.get("id")), now, tz)
@@ -885,6 +1105,12 @@ def tick(businesses: Iterable[Business], now: datetime, *, run: RunHook,
                     notify(business, store.get(str(taken.get("id"))) or taken, result, now)
                 except Exception as exc:  # noqa: BLE001 - the card still shows it
                     logger.warning("routines: notice failed (%s)", type(exc).__name__)
+                    if resend is not None:
+                        try:
+                            store.mark_notice(str(taken.get("id")), run_id, now)
+                        except Exception as mark_exc:  # noqa: BLE001
+                            logger.warning("routines: notice retry not recorded (%s)",
+                                           type(mark_exc).__name__)
     return started
 
 
@@ -907,7 +1133,50 @@ def notice_text(routine: Mapping[str, Any], result: RunResult, now: datetime, tz
         else:
             lines.append(ask_line(len(result.items)))
     lines.extend(stop_line(w) for w in result.stopped)
-    return " ".join(lines) or None
+    lines.extend(skip_notice(w) for w in result.skipped)
+    return _titled(run_day, lines, bool(result.items))
+
+
+def _titled(run_day: date, lines: Sequence[str], has_ready: bool) -> str | None:
+    """A notice with no ready line still says which run it's about."""
+    if not lines:
+        return None
+    text = " ".join(lines)
+    return text if has_ready else f"{run_title(run_day)}: {text}"
+
+
+def still_waiting_line(routine: Mapping[str, Any], run_day: date,
+                       items: Sequence[Mapping[str, Any]]) -> str:
+    """A retried notice: only what is still waiting now."""
+    n = len(items)
+    names = ", ".join(f"{i.get('who') or 'A client'} {i.get('amount') or ''}".strip() for i in items)
+    word = "reminder" if n == 1 else "reminders"
+    verb = "is" if n == 1 else "are"
+    return f"{run_title(run_day)}: {count_word(n).capitalize()} {word} {verb} still waiting. {names}."
+
+
+def retry_text(root: Path, config: Any, routine: Mapping[str, Any], now: datetime, tz: Any,
+               state_of: Callable[[str], str | None] | None = None) -> str | None:
+    """A run's Slack notice rebuilt from what is true now: drafts already
+    handled are left out. None when there is nothing left to say."""
+    last = routine.get("last_run") or {}
+    when = _parse(last.get("at"))
+    if when is None:
+        return None
+    run_day = when.astimezone(tz).date()
+    if last.get("status") == "failed":
+        return failed_line(routine, run_day, str(last.get("summary") or "something went wrong"),
+                           now, tz)
+    if last.get("status") != "done":
+        return None
+    lines = []
+    waiting = waiting_items(root, config, routine, state_of)
+    if waiting:
+        lines.append(still_waiting_line(routine, run_day, waiting))
+        lines.append("Nothing goes out until you say yes, in the app or on your next call.")
+    lines.extend(stop_line(w) for w in last.get("stopped") or [])
+    lines.extend(skip_notice(w) for w in last.get("skipped") or [])
+    return _titled(run_day, lines, bool(waiting))
 
 
 def _config_for(root: Path) -> Any:
@@ -947,7 +1216,8 @@ def production_run(business: Business, routine: Mapping[str, Any], run_id: str,
     config = _config_for(business.root)
     tz = production_tz(business)
     queue = StateDbChaseQueue(config, business.root, now.astimezone(tz).date())
-    return run_chase(queue, RoutinesStore(business.root).reminders(), run_id, now)
+    store = RoutinesStore(business.root)
+    return run_chase(queue, store.reminders(), run_id, now, told=store.told())
 
 
 def _served_here(business: Business, env: Mapping[str, str] | None = None) -> bool:
@@ -987,6 +1257,39 @@ def production_notify(business: Business, routine: Mapping[str, Any], result: Ru
     get_slack_client(config).reply_to_owner(text)
 
 
+def production_resend(business: Business, routine: Mapping[str, Any], now: datetime) -> Any:
+    """Try a run's Slack notice again, rebuilt fresh. None: nothing to say
+    (or this worker can't reach this business's Slack), so it's dropped."""
+    if not _served_here(business):
+        return None
+    config = _config_for(business.root)
+    try:
+        from providers.slack_workspace import get_slack_client, slack_config
+    except Exception:  # noqa: BLE001
+        return None
+    if not slack_config(config):
+        return None
+    text = retry_text(business.root, config, routine, now, production_tz(business))
+    if not text:
+        return None
+    return get_slack_client(config).reply_to_owner(text)
+
+
+def _resend_mine(business: Business) -> bool:
+    """Whether this worker can reach this business's Slack at all."""
+    if not _served_here(business):
+        return False
+    try:
+        from providers.slack_workspace import slack_config
+
+        return bool(slack_config(_config_for(business.root)))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+production_resend.mine = _resend_mine  # type: ignore[attr-defined]
+
+
 def businesses_from_env(env: Mapping[str, str] | None = None) -> list[Business]:
     """Every business this worker serves: the registry's, else the one workspace."""
     from .voice_config import resolve_business_registry, resolve_workspace_dir
@@ -1008,11 +1311,13 @@ class RoutinesDriver:
     def __init__(self, *, businesses: Callable[[], Iterable[Business]] = businesses_from_env,
                  run: RunHook = production_run, tz_for: TzFor = production_tz,
                  notify: NotifyHook | None = production_notify, tick_seconds: float = 60.0,
-                 now_fn: Callable[[], datetime] | None = None) -> None:
+                 now_fn: Callable[[], datetime] | None = None,
+                 resend: ResendHook | None = production_resend) -> None:
         self._businesses = businesses
         self._run = run
         self._tz_for = tz_for
         self._notify = notify
+        self._resend = resend
         self.tick_seconds = tick_seconds
         self._now_fn = now_fn or (lambda: datetime.now(timezone.utc))
         self._lock = threading.Lock()
@@ -1028,7 +1333,7 @@ class RoutinesDriver:
                 logger.warning("routines: business list failed (%s)", type(exc).__name__)
                 return 0
             return tick(businesses, self._now_fn(), run=self._run, tz_for=self._tz_for,
-                        notify=self._notify)
+                        notify=self._notify, resend=self._resend)
         finally:
             self._lock.release()
 

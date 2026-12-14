@@ -2362,8 +2362,8 @@ Until the proof runs, report WP79e-1 as built, not proven.
 | Drafts waiting from a run shown on Home (today: they are in Approvals with every other item, on the Everyday jobs card, and on the next call) | WP79e-1b-3a | built, not proven; see below |
 | Question routines on the same engine | WP79e-2 | the week of 2027-01-04 |
 | Routines that start on an event ("when an invoice goes overdue"). Lindy has these; we are behind until then | WP79e-3 | the week of 2027-01-11 |
-| After the owner turns down the same invoice's reminder twice, stop drafting it and say "You've turned down Bloom's reminder twice, so I'll leave it unless you ask." (today: redrafted a week later) | WP79e-1b-3b | the week of 2026-12-28 |
-| A Slack DM for a run when Slack is connected but the DM fails (today: logged; the card and the next call still carry it) | WP79e-1b-3b | the week of 2026-12-28 |
+| After the owner turns down the same invoice's reminder twice, stop drafting it and say so once ("You said no to Bloom's reminder twice, so I'll stop drafting it.") | WP79e-1b-3b | built, not proven; see below |
+| A Slack DM for a run when Slack is connected but the DM fails | WP79e-1b-3b | built, not proven; see below |
 
 ### WP79e-1b-1: set up, change, pause and remove a routine on a call and in Slack (built 2026-12-12)
 
@@ -2444,7 +2444,7 @@ the flag first, and the question lapses after 10 minutes.
 |---|---|---|
 | The batch yes on a call, PIN typed on the keypad (never spoken; refused on an in-app call) | WP79e-1b-2 | the week of 2026-12-28 |
 | Home waiting drafts, and changing a routine on the app card | WP79e-1b-3a | built, not proven; see below |
-| Stop after two turn-downs, Slack DM retry | WP79e-1b-3b | the week of 2026-12-28 |
+| Stop after two turn-downs, Slack DM retry | WP79e-1b-3b | built, not proven; see below |
 | A Slack notice for another business in registry mode | WP79a-3 (Connect Slack through Composio) | the week of 2026-12-28 |
 | Every other week ("I can't do every other week yet. Every Monday at 9 instead?") | WP79e-1c | the week of 2027-01-04 |
 | Days 29 to 31 of the month (today: "The 28th instead?") | WP79e-1c | the week of 2027-01-04 |
@@ -2512,10 +2512,83 @@ Approvals. No data changes.
 
 | Gap | WP | Date |
 |---|---|---|
-| Stop after two turn-downs ("You've turned down Bloom's reminder twice, so I'll leave it unless you ask. Just say: chase Bloom."), Slack DM retry | WP79e-1b-3b | the week of 2026-12-28 |
+| Stop after two turn-downs, Slack DM retry | WP79e-1b-3b | built, not proven; see below |
 | A Slack notice for another business in registry mode | WP79a-3 (Connect Slack through Composio) | the week of 2026-12-28 |
-| Two routines with drafts waiting: the Home count adds them up, but Review opens the first run's list only | WP79e-1b-3b | the week of 2026-12-28 |
+| Two routines with drafts waiting: the Home count adds them up, but Review opens the first run's list only | WP79e-1b-3c | the week of 2026-12-28 |
 | (Cross-reference, not a 3a gap.) A missing or corrupt PIN attempt file reads as empty and resets the counts (the PIN must still match); it should fail closed. Must land before WP79e-1b-2's keypad batch yes is switched on | WP79e-1b-2b (PIN attempt store fails closed) | the week of 2026-12-21 |
+
+### WP79e-1b-3b: stop after two turn-downs, retry a failed Slack notice (built 2026-12-13)
+
+Scheduler only. Rides `MWP_ROUTINES`; no new flag (program manager: the
+skip only means fewer drafts, and the retry only messages the owner's own
+Slack DM).
+
+- **Stop after two turn-downs.** When the owner said no to an invoice's
+  last two chase drafts (routine or one-off), the chase stops drafting it
+  and says so once, in that run's Slack notice: "You said no to Bloom's
+  reminder twice, so I'll stop drafting it." The card keeps "Skipping
+  Bloom: you said no to the last two reminders." while it holds. A sent
+  reminder for it breaks the streak; a new streak is told again. Checked
+  before the 7-day gap, so the owner is told on time.
+- **What counts as a no:** only the owner's own cancel of a draft still
+  waiting: Reject in the app ("rejected by owner in the app"), or "stop" /
+  "cancel it" on a call ("cancelled by owner on voice call"). Not: a
+  cancel after a yes (hesitation), switching the job off, a replaced
+  draft, a stuck action closed out, a dismiss (operator or Hermes), an
+  expired draft, a failed send. A plain spoken "no" on a call leaves the
+  draft waiting until it expires, so it doesn't count (gap below). The
+  call's cancel tool now says to cancel only on a clear "cancel" or
+  "stop", never on "skip" or "later".
+- **Retry a failed Slack notice.** If the run's DM fails, later passes try
+  again: at most 3 tries in all, within 6 hours, never 9 PM to 7 AM
+  business time (30 minutes, then 2 hours apart). Each retry is claimed
+  and counted in the store before it sends, so two workers never both
+  send. It is rebuilt from what is true now ("Monday invoice chase: One
+  reminder is still waiting. Bloom $450. ..."); drafts already handled
+  are left out, and with nothing left to say it is dropped. Dropped too
+  if the routine is paused or removed, or a newer run has happened.
+
+**Store:** `routines.json` gains `told` (per invoice, the newest no the
+owner was told about) and `last_run.notice`. Old code keeps each routine
+whole, so `last_run.notice` survives; it drops `told` on its next save,
+so after a rollback and roll-forward the owner may hear the skip line
+once more. Harmless.
+
+**Deploy order:** PRs #50, #53, #59, #61, then this PR. Worker
+(`railway-worker`) first, then web. No new variables. The app's routine
+changes (pause, remove, 3a's Change) write `routines.json` through
+workspace_api. If `railway-web` serves workspace_api on the same volume,
+deploy worker and web together; otherwise an old web save drops `told`
+and the skip line is repeated once. RoseDen: confirm which service
+serves workspace_api and whether it shares the worker's volume, and
+that the pilot doesn't approve or dismiss through Hermes.
+
+**Proof** (MetaMuse, on staging with test names only; until it runs,
+report WP79e-1b-3b as built, not proven):
+1. Run the one-off "Chase overdue invoices", Reject its draft for a test
+   customer in the app, run it again, Reject again.
+2. Move the routine a few minutes ahead and let it run: one Slack DM with
+   "You said no to <test customer>'s reminder twice, so I'll stop
+   drafting it."; the card shows the Skipping line; no new draft for that
+   invoice; other overdue invoices are still drafted.
+3. The next run: no repeat DM, and the card line is still there.
+4. Retry (RoseDen sets and restores the staging Slack token; staging
+   only): break the token, let a run happen, approve one of its drafts,
+   restore the token within 30 minutes: one DM lists only the drafts
+   still waiting.
+
+**Rollback:** revert; redeploy the worker. The card's extra lines are
+ignored by old web code. No other data changes.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| Restart a skipped invoice by name: "chase Bloom" on a call or in Slack (MyCo takes "nudge Dana about invoice #2218" in a thread; we're behind until then, and the skip line promises nothing until it ships). Until then, the one-off Chase overdue invoices drafts it again; sending it restarts the routine's chase | WP79e-1b-4 | the week of 2027-01-04 |
+| The skip line isn't said on the next call (owners without Slack only see the card line) | WP79e-1b-4 | the week of 2027-01-04 |
+| A plain spoken "no" to a chase draft on a call leaves it waiting, so two spoken no's don't stop the chase | WP79e-1b-4 | the week of 2027-01-04 |
+| Two routines with drafts waiting: Review on Home opens the first run's list only | WP79e-1b-3c | the week of 2026-12-28 |
+| A Slack notice for another business in registry mode | WP79a-3 | the week of 2026-12-28 |
 
 ## Deliberately later
 
