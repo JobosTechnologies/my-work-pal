@@ -60,6 +60,10 @@ from typing import Callable
 
 STRIPE_API_BASE = "https://api.stripe.com"
 TRIAL_PERIOD_DAYS = 14
+# WP82a-3: the free trial is once per account until the owner decides
+# otherwise (one constant). A second business of an account whose trial
+# was used subscribes with no trial; it is never refused a plan.
+TRIAL_ONCE_PER_ACCOUNT = True
 WEBHOOK_TOLERANCE_SECONDS = 300
 
 PAID_PLANS = ("workpal", "team")
@@ -275,16 +279,38 @@ class BillingService:
 
     # -- reads ------------------------------------------------------------
 
-    def summary(self, business: dict) -> dict:
+    def summary(self, business: dict, owner_id: str | None = None) -> dict:
         """GET /api/billing's payload, straight from the record."""
         billing = billing_of(business)
-        return {
+        out = {
             "plan": business.get("plan", "free"),
             "billing_status": billing["billing_status"],
             "trial_end": billing["trial_end"],
             "current_period_end": billing["current_period_end"],
             "configured": self.configured,
         }
+        used_on = self.trial_used_on(owner_id, business) if owner_id else None
+        if used_on is not None:
+            out["trial_used_on"] = used_on
+        return out
+
+    def trial_used_on(self, owner_id: str, business: dict) -> str | None:
+        """The name of another business of this account that used the
+        trial, or None (WP82a-3; None whenever the rule is off)."""
+        if not TRIAL_ONCE_PER_ACCOUNT:
+            return None
+        lister = getattr(self._store, "businesses_for", None)
+        if lister is None:
+            return None
+        this_id = business.get("business_id")
+        for other in lister(owner_id):
+            if other.get("business_id") == this_id:
+                continue
+            held = billing_of(other)
+            raw = other.get("billing") if isinstance(other.get("billing"), dict) else {}
+            if raw.get("trial_used") or held.get("trial_end") or held.get("stripe_subscription_id"):
+                return other.get("business_name") or "your other business"
+        return None
 
     # -- starting a trial ---------------------------------------------------
 
@@ -348,7 +374,6 @@ class BillingService:
                     # The decisions record: 14-day trial, card on file
                     # when the trial starts (Checkout's collection is
                     # on by default; naming it keeps it that way).
-                    "subscription_data[trial_period_days]": str(TRIAL_PERIOD_DAYS),
                     "subscription_data[metadata][business_id]": business.get(
                         "business_id", ""
                     ),
@@ -357,6 +382,9 @@ class BillingService:
                     "metadata[business_id]": business.get("business_id", ""),
                     "success_url": f"{self._base_url}/app/?billing=success",
                     "cancel_url": f"{self._base_url}/app/?billing=cancelled",
+                    # WP82a-3: the trial once per account (see above).
+                    **({} if self.trial_used_on(owner_id, business) is not None
+                       else {"subscription_data[trial_period_days]": str(TRIAL_PERIOD_DAYS)}),
                 },
             )
         except StripeUnreachable:
@@ -460,6 +488,10 @@ class BillingService:
             str(sub.get("status", "")), billing["billing_status"]
         )
         billing["trial_end"] = _iso(sub.get("trial_end"))
+        if billing["trial_end"]:
+            # WP82a-3: once a trial has started it stays used, even after
+            # the subscription is cancelled and these fields are cleared.
+            billing["trial_used"] = True
         billing["current_period_end"] = _iso(sub.get("current_period_end"))
         price_id = None
         items = sub.get("items")

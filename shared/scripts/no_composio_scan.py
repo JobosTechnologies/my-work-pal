@@ -69,6 +69,8 @@ BRIDGE_FILES = frozenset({
     "tests/test_composio_writes_wp79d1c.py",
     "tests/test_composio_writes_wp79d1c2.py",
     "tests/test_composio_writes_wp79d1d1.py",
+    # WP82a-3: the owner's release test drafts a QuickBooks action.
+    "tests/test_composio_release_wp82a3.py",
     "tests/test_app_switches_wp79g1.py",
     "tests/test_app_switches_wp79g2.py",
     "tests/test_app_switches_wp79g3a.py",

@@ -109,10 +109,110 @@ _QUEUE_ACTION = re.compile(r"^/api/queue/([^/]+)/(approve|reject|revise|options|
 WIZARD_URL = "/#/welcome/1"
 _APP_INDEX_PATHS = {"/app", "/app/", "/app/index.html"}
 
+# WP82a-3: one account, several businesses (MWP_MULTI_BUSINESS=1).
+# The app sends the business each page was loaded with; a page whose
+# business is no longer the active one is refused before anything is
+# read or written.
+BUSINESS_HEADER = "X-MWP-Business"
+# Plain links that start a round trip for one business: they carry the
+# business as ?b= (the page adds it) and are refused for any other.
+_BUSINESS_LINKS = {"/connect/google-data/start", "/connect/app/start", "/auth/pin-reset/start"}
+# Account-level routes: not about one business, so no business check.
+_ACCOUNT_ROUTES = {"/api/me", "/api/businesses", "/api/businesses/active"}
+# Reached by Stripe or the operator, never by the app's pages: no
+# same-origin or JSON-type check.
+_CSRF_EXEMPT = {"/api/billing/webhook", "/api/admin/import-google-token"}
+
 
 class Handler(SimpleHTTPRequestHandler):
+    # WP82a-3: one request per connection. The business pin below lives
+    # on this thread for one request; keep-alive would let a second
+    # request on the same connection start with it (a test holds this).
+    protocol_version = "HTTP/1.0"
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(LANDING_ROOT), **kwargs)
+
+    def handle_one_request(self):
+        try:
+            super().handle_one_request()
+        finally:
+            store = self._pinnable_store()
+            if store is not None:
+                store.clear_pin()
+
+    def end_headers(self):
+        # WP82a-3: no page of this service may be shown inside another
+        # site's frame (a hidden frame could trick a click on Approve).
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+        super().end_headers()
+
+    def _pinnable_store(self):
+        auth = getattr(self.server, "auth_service", None)
+        store = getattr(auth, "store", None)
+        return store if hasattr(store, "clear_pin") else None
+
+    def _bound(self, route) -> None:
+        """Run one request for exactly one business (WP82a-3).
+
+        Off (the default), today's request, untouched. On: a state-
+        changing API call must be the app's own (JSON, and its Origin,
+        when sent, the app's public address); the signed-in account's
+        active business is pinned for the whole request; and a page that
+        was loaded for another business is refused with 409 before
+        anything is read or written.
+        """
+        auth = getattr(self.server, "auth_service", None)
+        config = getattr(auth, "config", None)
+        if not getattr(config, "multi_business", False):
+            route()
+            return
+        path = urllib.parse.urlsplit(self.path).path
+        changing = self.command in ("POST", "PUT", "DELETE", "PATCH")
+        if changing and path.startswith("/api/") and path not in _CSRF_EXEMPT:
+            origin = (self.headers.get("Origin") or "").rstrip("/")
+            if origin and origin != config.public_base_url.rstrip("/"):
+                self._send_json(403, {"error": "bad_origin"})
+                return
+            kind = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if kind != "application/json":
+                self._send_json(403, {"error": "json_required"})
+                return
+        store = self._auth.store
+        owner_id = self._session_owner_id()
+        active = store.active_business_id(owner_id) if owner_id else None
+        if not active:
+            route()
+            return
+        if path.startswith("/api/") and path not in _ACCOUNT_ROUTES:
+            sent = (self.headers.get(BUSINESS_HEADER) or "").strip()
+            stale = bool(sent) and sent != active
+            if not sent and changing and len(store.businesses_for(owner_id)) > 1:
+                stale = True  # an old page that names no business never acts
+            if stale:
+                record = store.business_by_id(owner_id, active) or {}
+                self._send_json(409, {
+                    "error": "business_changed",
+                    "active_business_id": active,
+                    "active_business_name": record.get("business_name") or "",
+                })
+                return
+        if path in _BUSINESS_LINKS:
+            named = (urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                     .get("b") or [""])[0].strip()
+            if (named and named != active) or (
+                    not named and len(store.businesses_for(owner_id)) > 1):
+                record = store.business_by_id(owner_id, active) or {}
+                name = record.get("business_name") or "another business"
+                self._send_text(409, f"You switched to {name} in another tab, so nothing "
+                                     "happened here. Open the app again to carry on.")
+                return
+        store.pin_business(owner_id, active)
+        try:
+            route()
+        finally:
+            store.clear_pin()
 
     # -- WP28 routes ----------------------------------------------------
 
@@ -200,7 +300,9 @@ class Handler(SimpleHTTPRequestHandler):
         if self._session_owner_id() != owner["id"]:
             self._pin_reset_failed("session")
             return
-        grant = self._auth.pin_reset_grants.issue(owner["id"])
+        # WP82a-3: the grant is for the business this round trip ended in.
+        grant = self._auth.pin_reset_grants.issue(
+            owner["id"], business_id=self._auth.store.pinned_business_id(owner["id"]))
         cookie = self._cookie_header(
             grant, PIN_RESET_TTL_SECONDS,
             name=PIN_RESET_COOKIE, path=_PIN_RESET_PATH,
@@ -294,17 +396,51 @@ class Handler(SimpleHTTPRequestHandler):
             self._send_json(401, {"error": "not signed in"})
             return
         owner, business = found
-        self._send_json(
-            200,
-            {
-                "email": owner["email"],
-                "name": owner["name"],
-                "provider": owner["provider"],
-                "business_id": business["business_id"],
-                "business_name": business["business_name"],
-                "plan": business.get("plan", "free"),
-            },
-        )
+        me = {
+            "email": owner["email"],
+            "name": owner["name"],
+            "provider": owner["provider"],
+            "business_id": business["business_id"],
+            "business_name": business["business_name"],
+            "plan": business.get("plan", "free"),
+        }
+        if self._multi_business_on():
+            me["businesses"] = self._auth.businesses_view(owner["id"])["businesses"]
+        self._send_json(200, me)
+
+    # -- WP82a-3: several businesses ---------------------------------------
+
+    def _api_businesses_get(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        self._send_json(200, self._auth.businesses_view(owner_id))
+
+    def _api_businesses_switch(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        payload, error = self._read_json_body("the switch")
+        if error is not None:
+            self._send_json(error[0], error[1])
+            return
+        status, result = self._auth.switch_business(owner_id, payload)
+        self._send_json(status, result)
+
+    def _api_businesses_add(self) -> None:
+        found = self._auth.owner_for_session(self._session_cookie_value())
+        if found is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        owner, current = found
+        status, result = self._auth.add_business(owner["id"], current)
+        self._send_json(status, result)
+
+    def _multi_business_on(self) -> bool:
+        auth = getattr(self.server, "auth_service", None)
+        return bool(getattr(getattr(auth, "config", None), "multi_business", False))
 
     # -- WP29 routes ------------------------------------------------------
 
@@ -959,7 +1095,19 @@ class Handler(SimpleHTTPRequestHandler):
     # -- HTTP verbs -------------------------------------------------------
 
     def do_GET(self):
+        self._bound(self._route_get)
+
+    def do_POST(self):
+        self._bound(self._route_post)
+
+    def do_PUT(self):
+        self._bound(self._route_put)
+
+    def _route_get(self):
         parts = urllib.parse.urlsplit(self.path)
+        if parts.path == "/api/businesses" and self._multi_business_on():
+            self._api_businesses_get()
+            return
         if parts.path == "/auth/pin-reset/start":
             self._pin_reset_start()
             return
@@ -1029,8 +1177,14 @@ class Handler(SimpleHTTPRequestHandler):
             return
         super().do_GET()
 
-    def do_POST(self):
+    def _route_post(self):
         parts = urllib.parse.urlsplit(self.path)
+        if parts.path == "/api/businesses" and self._multi_business_on():
+            self._api_businesses_add()
+            return
+        if parts.path == "/api/businesses/active" and self._multi_business_on():
+            self._api_businesses_switch()
+            return
         if parts.path == "/auth/logout":
             self._logout()
             return
@@ -1093,7 +1247,7 @@ class Handler(SimpleHTTPRequestHandler):
             return
         self._send_json(404, {"error": "not found"})
 
-    def do_PUT(self):
+    def _route_put(self):
         parts = urllib.parse.urlsplit(self.path)
         if parts.path == "/api/wizard":
             self._api_wizard_put()

@@ -496,6 +496,7 @@ a { color: inherit; }
      phone layout (top bar, tab bar, menu view) takes over. ---- */
 @media (max-width: 900px) and (min-width: 761px) {
   .shell { grid-template-columns: 76px minmax(0, 1fr); }
+  .biz-switch { padding-inline: var(--space-1); font-size: 12px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
   .brand { justify-content: center; padding: var(--space-5) var(--space-2) var(--space-3); }
   .brand > span { display: none; }
   .side-scroll { padding: 0 var(--space-1) var(--space-3); }
@@ -1439,6 +1440,18 @@ body[data-view="customize"] .customview { display: block; }
 .app-card:hover .app-card__connect { border-color: var(--ink-subtle); }
 .app-dialog-backdrop { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; padding: var(--space-4); background: rgba(0, 0, 0, .5); }
 .app-dialog-backdrop[hidden] { display: none; }
+/* WP82a-3: the business switch, list and notices. */
+.biz-switch { overflow-wrap: anywhere; width: 100%; min-height: 44px; margin-bottom: var(--space-2); padding: var(--space-2) var(--space-3); text-align: left; font: 600 14px/20px var(--font-sans); color: var(--ink); background: none; border: 1px solid var(--border); border-radius: var(--radius-md); cursor: pointer; }
+.biz-switch[hidden] { display: none; }
+.biz-switch:focus-visible, .biz-row:focus-visible, .topbar .brand-name[role="button"]:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.biz-list { margin-top: var(--space-4); }
+.biz-row { width: 100%; min-height: 44px; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; padding: var(--space-2) var(--space-3); text-align: left; font: 500 15px/22px var(--font-sans); color: var(--ink); background: none; border: 0; border-radius: var(--radius-md); cursor: pointer; }
+.biz-row:hover { background: var(--surface-300); }
+.biz-row[aria-current="true"] { font-weight: 700; }
+.biz-row--add { color: var(--ink-muted); }
+.biz-scope-note { margin: 0 0 var(--space-4); }
+.topbar .brand-name[role="button"] { display: inline-block; line-height: 44px; margin-block: -11px; min-width: 0; max-width: 55vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.biz-scope-note[hidden] { display: none; }
 .gdata-notice { margin-top: var(--space-6); padding: var(--space-4); display: flex; align-items: flex-start; gap: var(--space-3); }
 .gdata-notice[hidden] { display: none; }
 .gdata-notice__text { flex: 1; margin: 0; font: var(--text-body-sm); color: var(--ink); }
@@ -1452,11 +1465,11 @@ body[data-view="customize"] .customview { display: block; }
 #bq-rows .mwp-btn { flex: none; }
 #bq-saved { font: var(--text-body-sm); }
 @media (max-width: 760px) { #bq-form .settings-control { flex: 1 1 100%; min-height: 44px; font-size: 16px; } }
-#gdata-dialog .mwp-btn, #gdata-section .mwp-btn, #capp-dialog .mwp-btn, #capp-section .mwp-btn, #bq-section .mwp-btn { min-height: 44px; }
-#gdata-dialog .app-dialog__close, #capp-dialog .app-dialog__close { width: 44px; height: 44px; }
+#biz-dialog .mwp-btn, #biz-stale .mwp-btn, #gdata-dialog .mwp-btn, #gdata-section .mwp-btn, #capp-dialog .mwp-btn, #capp-section .mwp-btn, #bq-section .mwp-btn { min-height: 44px; }
+#gdata-dialog .app-dialog__close, #capp-dialog .app-dialog__close, #biz-dialog .app-dialog__close { width: 44px; height: 44px; }
 #gdata-dialog-title:focus, #capp-dialog-title:focus { outline: none; }
-@media (max-width: 430px) { #gdata-dialog .app-dialog__actions .mwp-btn, #capp-dialog .app-dialog__actions .mwp-btn { flex: 1 1 100%; justify-content: center; } }
-#gdata-dialog .app-dialog__actions, #capp-dialog .app-dialog__actions { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-5); }
+@media (max-width: 430px) { #gdata-dialog .app-dialog__actions .mwp-btn, #capp-dialog .app-dialog__actions .mwp-btn, #biz-dialog .app-dialog__actions .mwp-btn, #biz-stale .app-dialog__actions .mwp-btn { flex: 1 1 100%; justify-content: center; } }
+#gdata-dialog .app-dialog__actions, #capp-dialog .app-dialog__actions, #biz-dialog .app-dialog__actions, #biz-stale .app-dialog__actions { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-5); }
 .app-dialog { position: relative; width: 100%; max-width: 460px; max-height: calc(100vh - var(--space-8)); overflow-y: auto; padding: var(--space-6); background: var(--surface-200); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); box-shadow: 0 16px 40px rgba(0, 0, 0, .25); }
 .app-dialog__close { position: absolute; top: var(--space-3); right: var(--space-3); width: 34px; height: 34px; display: grid; place-items: center; border: 0; border-radius: var(--radius-pill); background: none; color: var(--ink-muted); cursor: pointer; }
 .app-dialog__close:hover { color: var(--ink); background: var(--surface-300); }
@@ -1802,6 +1815,73 @@ body[data-view="customize"] .customview { display: block; }
 .setup-state--todo .setup-state__dot { background: var(--surface-300); }
 #firstrun-panel[hidden] { display: none; }
 </style>
+<script>
+  // WP82a-3: one account, several businesses. Every call this page makes
+  // to /api names the business the page was loaded for (X-MWP-Business),
+  // and a state-changing call says it is JSON. When the server answers
+  // 409 business_changed (the owner switched in another tab), the page
+  // is blocked by one notice and nothing here acted. Links that start a
+  // connection or a PIN reset carry the business too (?b=). With the
+  // switch off on the server, all of this is ignored and nothing changes.
+  (function(){
+    if (!window.fetch) return;
+    var nativeFetch = window.fetch.bind(window);
+    var ready = null;
+    function me(){
+      if (!ready) {
+        ready = nativeFetch('/api/me', { credentials: 'same-origin' }).then(function(r){
+          return r.ok ? r.json() : null;
+        }).then(function(m){
+          window.MWP_ME = m || null;
+          window.MWP_BUSINESS = (m && m.business_id) || '';
+          return window.MWP_BUSINESS;
+        }).catch(function(){ ready = null; window.MWP_BUSINESS = ''; return ''; });
+      }
+      return ready;
+    }
+    window.mwpMe = function(){ return me().then(function(){ return window.MWP_ME; }); };
+    window.fetch = function(input, init){
+      var isReq = (typeof Request !== 'undefined') && (input instanceof Request);
+      var url = typeof input === 'string' ? input : ((input && input.url) || '');
+      var u;
+      try { u = new URL(url, window.location.href); } catch (e) { return nativeFetch(input, init); }
+      if (u.origin !== window.location.origin || u.pathname.indexOf('/api/') !== 0 || u.pathname === '/api/me') {
+        return nativeFetch(input, init);
+      }
+      var opts = {};
+      for (var k in (init || {})) opts[k] = init[k];
+      var method = String(opts.method || (isReq ? input.method : 'GET')).toUpperCase();
+      return me().then(function(biz){
+        var h = new Headers(opts.headers || (isReq ? input.headers : {}));
+        if (biz) h.set('X-MWP-Business', biz);
+        if (method !== 'GET' && method !== 'HEAD' && !h.has('Content-Type') &&
+            (opts.body == null || typeof opts.body === 'string')) {
+          h.set('Content-Type', 'application/json');
+        }
+        opts.headers = h;
+        if (!opts.credentials) opts.credentials = 'same-origin';
+        return nativeFetch(input, opts).then(function(resp){
+          if (resp.status === 409) {
+            resp.clone().json().then(function(b){
+              if (b && b.error === 'business_changed' && window.mwpShowStale) window.mwpShowStale(b);
+            }).catch(function(){});
+          }
+          return resp;
+        });
+      });
+    };
+    var LINKS = /^\/(connect\/(google-data|app)|auth\/pin-reset)\/start$/;
+    document.addEventListener('click', function(e){
+      var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+      if (!a || !window.MWP_BUSINESS) return;
+      var u;
+      try { u = new URL(a.getAttribute('href'), window.location.href); } catch (x) { return; }
+      if (u.origin !== window.location.origin || !LINKS.test(u.pathname)) return;
+      u.searchParams.set('b', window.MWP_BUSINESS);
+      a.setAttribute('href', u.pathname + u.search);
+    }, true);
+  })();
+</script>
 </head>
 <body data-view="home" data-auth="pending">
 <div class="shell">
@@ -1844,6 +1924,7 @@ body[data-view="customize"] .customview { display: block; }
         <svg class="mwp-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         Settings
       </button>
+      <button class="biz-switch" type="button" data-biz-switch hidden aria-haspopup="dialog" aria-controls="biz-dialog"></button>
       <button class="account" type="button" data-open-settings aria-label="Demo Owner, Sample Co — open settings">
         <span class="avatar" aria-hidden="true">DO</span>
         <span class="who"><b>Demo Owner</b><span>Sample Co · Owner</span></span>
@@ -1856,6 +1937,7 @@ body[data-view="customize"] .customview { display: block; }
   <main class="main">
     <div class="homeview">
       <div class="center-wrap">
+        <p class="mwp-meta biz-scope-note" id="biz-scope-note" role="status" hidden></p>
         <!-- WP46: Needs you. A standing section at the top of the
              home view, fed by the same real queue as the approval
              sections below: the queue takeover fills
@@ -2300,6 +2382,7 @@ Sample Co</div>
               <button class="mwp-nav__item" type="button" data-open-settings><svg class="mwp-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>Settings</button>
       </nav>
       <div class="line-status"><span class="mwp-dot"></span>Your WorkPal line · Quiet hours 9:00 PM to 7:00 AM</div>
+      <button class="biz-switch" type="button" data-biz-switch hidden aria-haspopup="dialog" aria-controls="biz-dialog"></button>
       <button class="account" type="button" data-open-settings aria-label="Demo Owner, Sample Co — open settings">
         <span class="avatar" aria-hidden="true">DO</span>
         <span class="who"><b>Demo Owner</b><span>Sample Co · Owner</span></span>
@@ -7605,6 +7688,16 @@ Sample Co</div>
         actionsEl.appendChild(makeButton('Manage billing', true, function(){
           go('/api/billing/portal', null, 'Billing could not open just now. Try again in a moment.');
         }));
+      } else if (b.trial_used_on) {
+        // WP82a-3: the free trial is once per account for now.
+        var here = (window.MWP_ME && window.MWP_ME.business_name) || 'this business';
+        if (noteEl) noteEl.textContent = 'Your free trial was used on ' + b.trial_used_on + '. Choose a plan to start ' + here + '.';
+        actionsEl.appendChild(makeButton('Choose WorkPal', true, function(){
+          go('/api/billing/start-trial', { plan: 'workpal' }, 'Billing could not open just now. Try again in a moment.');
+        }));
+        actionsEl.appendChild(makeButton('Choose WorkPal Team', false, function(){
+          go('/api/billing/start-trial', { plan: 'team' }, 'Billing could not open just now. Try again in a moment.');
+        }));
       } else {
         if (noteEl) noteEl.textContent = 'Start a 14-day free trial. Your card is taken when the trial starts, and charged only when the trial ends.';
         actionsEl.appendChild(makeButton('Start WorkPal trial', true, function(){
@@ -10666,6 +10759,212 @@ Sample Co</div>
     }).then(function(res){
       if (res.data && res.data.wired) takeover(res.data);
     }).catch(function(){});
+  })();
+</script>
+<!-- WP82a-3: the business list and the stale-page notice. -->
+<div class="app-dialog-backdrop" id="biz-dialog" hidden>
+  <div class="app-dialog" role="dialog" aria-modal="true" aria-labelledby="biz-dialog-title">
+    <button class="app-dialog__close" type="button" data-biz-close aria-label="Close"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    <h2 class="app-dialog__name" id="biz-dialog-title" tabindex="-1">Your businesses</h2>
+    <ul class="app-dialog__list biz-list" id="biz-list"></ul>
+    <div id="biz-add-confirm" hidden>
+      <p class="app-dialog__use" id="biz-add-text"></p>
+      <div class="app-dialog__actions">
+        <button class="mwp-btn mwp-btn--primary" type="button" id="biz-add-go">Add and set up</button>
+        <button class="mwp-btn" type="button" id="biz-add-cancel">Cancel</button>
+      </div>
+    </div>
+    <p class="app-dialog__use biz-msg" id="biz-msg" role="status" aria-live="polite"></p>
+  </div>
+</div>
+<div class="app-dialog-backdrop" id="biz-stale" hidden>
+  <div class="app-dialog" role="alertdialog" aria-modal="true" aria-labelledby="biz-stale-title" aria-describedby="biz-stale-text">
+    <h2 class="app-dialog__name" id="biz-stale-title" tabindex="-1">This page is out of date</h2>
+    <p class="app-dialog__use" id="biz-stale-text">Nothing happened here.</p>
+    <div class="app-dialog__actions">
+      <button class="mwp-btn mwp-btn--primary" type="button" id="biz-stale-go">Reload</button>
+    </div>
+  </div>
+</div>
+<script>
+  (function(){
+    var shell = document.querySelector('.shell');
+    var stale = document.getElementById('biz-stale');
+    window.mwpShowStale = function(b){
+      if (!stale || !stale.hidden) return;
+      var name = (b && b.active_business_name) || '';
+      document.getElementById('biz-stale-title').textContent = name ? 'You\u2019re now in ' + name : 'This page is out of date';
+      document.getElementById('biz-stale-text').textContent = name
+        ? 'You switched to ' + name + ' in another tab, so nothing happened here.'
+        : 'Nothing happened here. Reload to see where you are.';
+      document.getElementById('biz-stale-go').textContent = name ? 'Show ' + name : 'Reload';
+      // Any other open box closes first: only this notice stays live.
+      document.querySelectorAll('.app-dialog-backdrop').forEach(function(d){
+        if (d !== stale && !d.hidden) d.hidden = true;
+      });
+      if (shell) shell.setAttribute('inert', '');
+      stale.hidden = false;
+      document.getElementById('biz-stale-go').focus();
+    };
+    var go = document.getElementById('biz-stale-go');
+    if (go) go.addEventListener('click', function(){ window.location.reload(); });
+
+    var dialog = document.getElementById('biz-dialog');
+    var list = document.getElementById('biz-list');
+    var msg = document.getElementById('biz-msg');
+    var confirmBox = document.getElementById('biz-add-confirm');
+    var switches = document.querySelectorAll('[data-biz-switch]');
+    var addRow = null;
+    var opener = null;
+    var current = '';
+    function say(text){ if (msg) msg.textContent = text || ''; }
+    function open(from){
+      opener = from || null;
+      say('');
+      confirmBox.hidden = true;
+      if (shell) shell.setAttribute('inert', '');
+      dialog.hidden = false;
+      document.getElementById('biz-dialog-title').focus();
+    }
+    function close(){
+      dialog.hidden = true;
+      if (shell && stale.hidden) shell.removeAttribute('inert');
+      if (opener && opener.focus) opener.focus();
+    }
+    dialog.addEventListener('click', function(e){ if (e.target === dialog) close(); });
+    dialog.addEventListener('keydown', function(e){ if (e.key === 'Escape') close(); });
+    dialog.querySelector('[data-biz-close]').addEventListener('click', close);
+    function post(path, body){
+      return fetch(path, { method: 'POST', body: JSON.stringify(body || {}) }).then(function(r){
+        return r.json().catch(function(){ return {}; }).then(function(d){ return { status: r.status, data: d }; });
+      });
+    }
+    function rowsBusy(busy){
+      list.querySelectorAll('.biz-row').forEach(function(r){ r.disabled = busy; });
+    }
+    function render(m){
+      var held = (m && m.businesses) || null;
+      if (!held) return; // the switch is off on the server
+      current = m.business_name || '';
+      var active = m.business_id;
+      list.innerHTML = '';
+      held.forEach(function(b){
+        var li = document.createElement('li');
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'biz-row';
+        var name = document.createElement('span');
+        if (b.id === active) {
+          var tick = document.createElement('span');
+          tick.setAttribute('aria-hidden', 'true');
+          tick.textContent = '\u2713 ';
+          name.appendChild(tick);
+        }
+        name.appendChild(document.createTextNode(b.name));
+        btn.appendChild(name);
+        if (b.id === active) {
+          btn.setAttribute('aria-current', 'true');
+          var cur = document.createElement('span');
+          cur.className = 'visually-hidden';
+          cur.textContent = ' (current)';
+          btn.appendChild(cur);
+        }
+        if (!b.setup_done) {
+          var meta = document.createElement('span');
+          meta.className = 'mwp-meta biz-row__meta';
+          meta.textContent = 'Setup not finished';
+          btn.appendChild(meta);
+        }
+        btn.addEventListener('click', function(){
+          if (b.id === active) { close(); return; }
+          var failed = 'Couldn\u2019t switch to ' + b.name + '. You\u2019re still in ' + current + '. Try again in a moment.';
+          rowsBusy(true);
+          say('Switching to ' + b.name + '\u2026');
+          post('/api/businesses/active', { business_id: b.id }).then(function(s){
+            if (s.status === 200) { window.location.href = '/app/'; return; }
+            rowsBusy(false);
+            say(s.status === 404 ? 'That business isn\u2019t on your account. Reload to see your list.' : failed);
+          }).catch(function(){ rowsBusy(false); say(failed); });
+        });
+        li.appendChild(btn);
+        list.appendChild(li);
+      });
+      var addLi = document.createElement('li');
+      var add = document.createElement('button');
+      add.type = 'button';
+      add.className = 'biz-row biz-row--add';
+      add.textContent = '+ Add a business';
+      add.addEventListener('click', function(){
+        say('');
+        document.getElementById('biz-add-text').textContent =
+          'Add another business? You\u2019ll set it up next. ' + current + ' keeps running.';
+        confirmBox.hidden = false;
+        document.getElementById('biz-add-go').focus();
+      });
+      addRow = add;
+      addLi.appendChild(add);
+      list.appendChild(addLi);
+      switches.forEach(function(sw){
+        sw.textContent = held.length > 1 ? current : '+ Add a business';
+        if (held.length > 1) {
+          var caret = document.createElement('span');
+          caret.setAttribute('aria-hidden', 'true');
+          caret.textContent = ' \u25BE';
+          sw.appendChild(caret);
+        }
+        sw.setAttribute('aria-label', held.length > 1 ? 'Switch business. Now in ' + current : 'Add a business');
+        sw.hidden = false;
+      });
+      document.querySelectorAll('.topbar .brand-name').forEach(function(el){
+        if (held.length < 2) return;
+        el.textContent = current;
+        var caret = document.createElement('span');
+        caret.setAttribute('aria-hidden', 'true');
+        caret.textContent = ' \u25BE';
+        el.appendChild(caret);
+        el.setAttribute('role', 'button');
+        el.setAttribute('tabindex', '0');
+        el.setAttribute('aria-haspopup', 'dialog');
+        el.setAttribute('aria-label', 'Switch business. Now in ' + current);
+        el.addEventListener('click', function(){ open(el); });
+        el.addEventListener('keydown', function(e){ if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(el); } });
+      });
+      // A business that is not the first is told plainly what works so far.
+      if (held.length > 1 && held[0].id !== active) {
+        var note = document.getElementById('biz-scope-note');
+        if (note) {
+          note.textContent = current + ' works for approvals in the app. Calls, the daily brief, Slack and the meeting bot still cover ' + held[0].name + ' only.';
+          note.hidden = false;
+        }
+      }
+      var left = null;
+      try { left = sessionStorage.getItem('mwp-biz-note'); sessionStorage.removeItem('mwp-biz-note'); } catch (e) {}
+      if (left) {
+        var n2 = document.getElementById('biz-scope-note');
+        if (n2) { n2.textContent = left; n2.hidden = false; }
+      }
+    }
+    switches.forEach(function(sw){ sw.addEventListener('click', function(){ open(sw); }); });
+    function backToAdd(){ confirmBox.hidden = true; if (addRow) addRow.focus(); }
+    document.getElementById('biz-add-cancel').addEventListener('click', backToAdd);
+    document.getElementById('biz-add-go').addEventListener('click', function(){
+      var btn = this;
+      btn.disabled = true;
+      post('/api/businesses', {}).then(function(s){
+        btn.disabled = false;
+        if (s.status === 200 && s.data.wizard_url) { window.location.href = s.data.wizard_url; return; }
+        if (s.status === 409 && s.data.error === 'business_cap') {
+          backToAdd();
+          say('You have 5 businesses, the most an account can hold for now. Write to us if you need more.'); return;
+        }
+        if (s.status === 429) { backToAdd(); say('You\u2019ve just added 3 businesses. Try again in about an hour.'); return; }
+        say('Couldn\u2019t add the business just now. Try again in a moment.');
+      }).catch(function(){
+        btn.disabled = false;
+        say('Couldn\u2019t add the business just now. Try again in a moment.');
+      });
+    });
+    if (window.mwpMe) window.mwpMe().then(render).catch(function(){});
   })();
 </script>
 </body>

@@ -296,6 +296,12 @@ body.wiz-mode header,body.wiz-mode .site-foot{display:none}
 .wiz-actions{display:flex;gap:16px;align-items:center;margin-top:28px;flex-wrap:wrap;position:sticky;bottom:0;background:var(--paper);border-top:1px solid var(--line);padding:14px 0;z-index:30}
 .wiz-back{font-weight:650;color:var(--muted)}
 .wiz-back:hover{color:var(--ink)}
+.wiz-biz-back{margin:0 0 16px}
+.wiz-biz-back .wiz-back{display:inline-flex;align-items:center;min-height:44px}
+.biz-stale-backdrop{position:fixed;inset:0;z-index:100;display:grid;place-items:center;padding:16px;background:rgba(0,0,0,.5)}
+.biz-stale-backdrop[hidden]{display:none}
+.biz-stale-box{max-width:460px;width:100%;padding:24px;background:var(--paper,#fff);color:var(--ink);border-radius:16px}
+.biz-stale-box .btn{min-height:44px}
 .wiz-note{margin-top:16px;font-size:.87rem}
 /* ===== v7: app preview (onboarding step 6) ===== */
 .app-preview{border:1px solid var(--line);border-radius:20px;overflow:hidden;margin-top:24px;background:#f4f5eb}
@@ -349,6 +355,73 @@ body.wiz-mode header,body.wiz-mode .site-foot{display:none}
 
 .tools-static{display:flex;flex-wrap:wrap;gap:12px;justify-content:center;padding:8px 0;list-style:none;margin:0}.tools-static .tool-tile small{margin-left:6px;opacity:.75;font-size:.8em}.tool-tile.is-coming{border-style:dashed;color:var(--muted)}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}.hero-note{margin-top:10px;text-transform:none;letter-spacing:0;font-size:.85rem;font-weight:500;color:var(--muted)}.price-cta-off{margin-top:auto;color:var(--muted);font-weight:650;text-align:center;min-height:48px;display:flex;align-items:center;justify-content:center}
 </style>
+<script>
+  // WP82a-3: one account, several businesses. Every call this page makes
+  // to /api names the business the page was loaded for (X-MWP-Business),
+  // and a state-changing call says it is JSON. When the server answers
+  // 409 business_changed (the owner switched in another tab), the page
+  // is blocked by one notice and nothing here acted. Links that start a
+  // connection or a PIN reset carry the business too (?b=). With the
+  // switch off on the server, all of this is ignored and nothing changes.
+  (function(){
+    if (!window.fetch) return;
+    var nativeFetch = window.fetch.bind(window);
+    var ready = null;
+    function me(){
+      if (!ready) {
+        ready = nativeFetch('/api/me', { credentials: 'same-origin' }).then(function(r){
+          return r.ok ? r.json() : null;
+        }).then(function(m){
+          window.MWP_ME = m || null;
+          window.MWP_BUSINESS = (m && m.business_id) || '';
+          return window.MWP_BUSINESS;
+        }).catch(function(){ ready = null; window.MWP_BUSINESS = ''; return ''; });
+      }
+      return ready;
+    }
+    window.mwpMe = function(){ return me().then(function(){ return window.MWP_ME; }); };
+    window.fetch = function(input, init){
+      var isReq = (typeof Request !== 'undefined') && (input instanceof Request);
+      var url = typeof input === 'string' ? input : ((input && input.url) || '');
+      var u;
+      try { u = new URL(url, window.location.href); } catch (e) { return nativeFetch(input, init); }
+      if (u.origin !== window.location.origin || u.pathname.indexOf('/api/') !== 0 || u.pathname === '/api/me') {
+        return nativeFetch(input, init);
+      }
+      var opts = {};
+      for (var k in (init || {})) opts[k] = init[k];
+      var method = String(opts.method || (isReq ? input.method : 'GET')).toUpperCase();
+      return me().then(function(biz){
+        var h = new Headers(opts.headers || (isReq ? input.headers : {}));
+        if (biz) h.set('X-MWP-Business', biz);
+        if (method !== 'GET' && method !== 'HEAD' && !h.has('Content-Type') &&
+            (opts.body == null || typeof opts.body === 'string')) {
+          h.set('Content-Type', 'application/json');
+        }
+        opts.headers = h;
+        if (!opts.credentials) opts.credentials = 'same-origin';
+        return nativeFetch(input, opts).then(function(resp){
+          if (resp.status === 409) {
+            resp.clone().json().then(function(b){
+              if (b && b.error === 'business_changed' && window.mwpShowStale) window.mwpShowStale(b);
+            }).catch(function(){});
+          }
+          return resp;
+        });
+      });
+    };
+    var LINKS = /^\/(connect\/(google-data|app)|auth\/pin-reset)\/start$/;
+    document.addEventListener('click', function(e){
+      var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+      if (!a || !window.MWP_BUSINESS) return;
+      var u;
+      try { u = new URL(a.getAttribute('href'), window.location.href); } catch (x) { return; }
+      if (u.origin !== window.location.origin || !LINKS.test(u.pathname)) return;
+      u.searchParams.set('b', window.MWP_BUSINESS);
+      a.setAttribute('href', u.pathname + u.search);
+    }, true);
+  })();
+</script>
 </head>
 <body>
 <a class="skip" href="#/">Skip to content</a>
@@ -1229,6 +1302,84 @@ route();
       });
     });
   }).catch(function(){});
+})();
+</script>
+<div class="biz-stale-backdrop" id="biz-stale" hidden>
+  <div class="biz-stale-box" role="alertdialog" aria-modal="true" aria-labelledby="biz-stale-title" aria-describedby="biz-stale-text">
+    <h2 id="biz-stale-title" tabindex="-1">This page is out of date</h2>
+    <p id="biz-stale-text">Nothing happened here.</p>
+    <button class="btn" type="button" id="biz-stale-go">Reload</button>
+  </div>
+</div>
+<script>
+// WP82a-3: the wizard's own stale-page notice (the owner set up B while A
+// was open in another tab, or the other way round).
+(function(){
+  var stale = document.getElementById('biz-stale');
+  window.mwpShowStale = function(b){
+    if (!stale || !stale.hidden) return;
+    var name = (b && b.active_business_name) || '';
+    document.getElementById('biz-stale-title').textContent = name ? 'You\u2019re now in ' + name : 'This page is out of date';
+    document.getElementById('biz-stale-text').textContent = name
+      ? 'You switched to ' + name + ' in another tab, so nothing happened here.'
+      : 'Nothing happened here. Reload to see where you are.';
+    document.getElementById('biz-stale-go').textContent = name ? 'Show ' + name : 'Reload';
+    Array.prototype.forEach.call(document.body.children, function(el){
+      if (el !== stale && el.tagName !== 'SCRIPT') el.setAttribute('inert', '');
+    });
+    stale.hidden = false;
+    document.getElementById('biz-stale-go').focus();
+  };
+  document.getElementById('biz-stale-go').addEventListener('click', function(){ window.location.href = '/app/'; });
+})();
+</script>
+<script>
+// WP82a-3: setting up an added business never traps the owner in it.
+// With two or more businesses and this one unfinished, every wizard step
+// offers one way back to a business that is set up.
+(function(){
+  if (!window.mwpMe) return;
+  var done = false;
+  function maybe(){
+    if (done || window.location.hash.indexOf('#/welcome') !== 0) return;
+    done = true;
+    window.mwpMe().then(function(me){
+      var held = (me && me.businesses) || null;
+      if (!held || held.length < 2) return;
+      var here = null, back = null;
+      held.forEach(function(b){ if (b.id === me.business_id) here = b; });
+      if (!here || here.setup_done) return;
+      held.forEach(function(b){ if (b.id !== here.id && b.setup_done) back = b; });
+      if (!back) held.forEach(function(b){ if (!back && b.id !== here.id) back = b; });
+      if (!back) return;
+      document.querySelectorAll('section[id^="page-welcome-"] .wrap').forEach(function(wrap){
+        var p = document.createElement('p');
+        p.className = 'wiz-biz-back';
+        var a = document.createElement('a');
+        a.className = 'wiz-back';
+        a.href = '/app/';
+        a.textContent = '\u2190 Back to ' + back.name;
+        var note = document.createElement('span');
+        note.className = 'wiz-note';
+        note.setAttribute('role', 'status');
+        a.addEventListener('click', function(e){
+          e.preventDefault();
+          fetch('/api/businesses/active', { method: 'POST', body: JSON.stringify({ business_id: back.id }) }).then(function(r){
+            if (!r.ok) throw new Error('switch');
+            try { sessionStorage.setItem('mwp-biz-note', 'Saved. Finish setting up ' + (here.name || 'your new business') + ' any time from Your businesses.'); } catch (x) {}
+            window.location.href = '/app/';
+          }).catch(function(){
+            note.textContent = ' Couldn\u2019t switch to ' + back.name + '. You\u2019re still in ' + (here.name || 'this business') + '. Try again in a moment.';
+          });
+        });
+        p.appendChild(a);
+        p.appendChild(note);
+        wrap.insertBefore(p, wrap.firstChild);
+      });
+    }).catch(function(){});
+  }
+  maybe();
+  window.addEventListener('hashchange', maybe);
 })();
 </script>
 </body></html>

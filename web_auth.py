@@ -237,6 +237,9 @@ class WebAuthConfig:
     routines: bool = False
     # WP71: the meeting bot's chat webhook token (a secret: env only).
     recall_webhook_token: str = ""
+    # WP82a-3: one account, several businesses. On only with
+    # MWP_MULTI_BUSINESS=1 here; the worker must be on first (WP82a-2).
+    multi_business: bool = False
 
     @classmethod
     def from_env(cls, env: dict | None = None) -> "WebAuthConfig":
@@ -271,6 +274,7 @@ class WebAuthConfig:
             brief_questions=str(env.get("MWP_BRIEF_QUESTIONS", "")).strip() == "1",
             routines=str(env.get("MWP_ROUTINES", "")).strip() == "1",
             recall_webhook_token=env.get("MWP_RECALL_WEBHOOK_TOKEN", ""),
+            multi_business=str(env.get("MWP_MULTI_BUSINESS", "")).strip() == "1",
         )
 
     def worker_mappings(self) -> list[WorkerApiMapping]:
@@ -413,8 +417,12 @@ class WorkerApiUnreachable(Exception):
     """The worker's workspace API did not answer (or answered nonsense)."""
 
 
+WORKER_BUSINESS_HEADER = "X-MWP-Business-Id"
+
+
 def worker_http_json(
-    method: str, url: str, token: str, body: dict | None, timeout: float
+    method: str, url: str, token: str, body: dict | None, timeout: float,
+    *, business_id: str | None = None,
 ) -> tuple[int, dict]:
     """One JSON call to the worker API. Returns (status, payload).
 
@@ -432,6 +440,7 @@ def worker_http_json(
         headers={
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
+            **({WORKER_BUSINESS_HEADER: business_id} if business_id else {}),
         },
     )
     try:
@@ -457,7 +466,15 @@ def worker_http_json(
 
 
 class WorkerApiClient:
-    """Calls one worker's workspace API through the injectable seam."""
+    """Calls one worker's workspace API through the injectable seam.
+
+    WP82a-3: a client built for a business carries that business's id
+    on every call it makes (the worker's ``X-MWP-Business-Id``). It is
+    set once, here, by the server, never per call and never from the
+    browser, so no call site can forget it: a worker whose
+    multi-business switch is off would otherwise answer a call with no
+    id from the pilot's workspace.
+    """
 
     def __init__(
         self,
@@ -465,11 +482,13 @@ class WorkerApiClient:
         *,
         http_json: Callable[..., tuple[int, dict]] | None = None,
         timeout: float = WORKER_API_TIMEOUT_SECONDS,
+        business_id: str | None = None,
     ) -> None:
         self._base = mapping.base_url.rstrip("/")
         self._token = mapping.token
         self._http = http_json or worker_http_json
         self._timeout = timeout
+        self.business_id = business_id or None
 
     def _call(
         self,
@@ -479,13 +498,16 @@ class WorkerApiClient:
         *,
         timeout: float | None = None,
     ) -> tuple[int, dict]:
-        return self._http(
+        args = (
             method,
             f"{self._base}{path}",
             self._token,
             body,
             self._timeout if timeout is None else timeout,
         )
+        if self.business_id:
+            return self._http(*args, business_id=self.business_id)
+        return self._http(*args)
 
     def queue(self) -> tuple[int, dict]:
         return self._call("GET", "/internal/queue")
@@ -735,6 +757,7 @@ class AccountStore:
         self.path = Path(db_path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
+        self._pin = threading.local()  # WP82a-3: see pin_business
         with self._connect() as conn:
             conn.executescript(
                 """
@@ -958,7 +981,30 @@ class AccountStore:
             )
         return True
 
+    # WP82a-3: the business this request acts for. The web pins it once
+    # at the start of a signed-in request (serve_web's dispatcher) and
+    # clears it in a finally, so every ``get_business`` during that
+    # request (the wizard, settings, billing, the worker calls) answers
+    # for that one business, and a switch in another tab mid-request
+    # cannot move it. The pin answers only for its own account: any
+    # other owner id gets that owner's first business, as before.
+
+    def pin_business(self, owner_id: str, business_id: str) -> None:
+        self._pin.value = (owner_id, business_id)
+
+    def clear_pin(self) -> None:
+        self._pin.value = None
+
+    def pinned_business_id(self, owner_id: str) -> str | None:
+        held = getattr(self._pin, "value", None)
+        if held and held[0] == owner_id:
+            return held[1]
+        return None
+
     def get_business(self, owner_id: str) -> dict | None:
+        pinned = self.pinned_business_id(owner_id)
+        if pinned:
+            return self.business_by_id(owner_id, pinned)
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT record FROM businesses WHERE owner_id = ?", (owner_id,)
@@ -1150,17 +1196,20 @@ class PinResetGrants:
     """
 
     def __init__(self) -> None:
-        self._grants: dict[str, tuple[str, float]] = {}
+        self._grants: dict[str, tuple[str, float, str]] = {}
         self._lock = threading.Lock()
 
-    def issue(self, owner_id: str, now: float | None = None) -> str:
+    def issue(self, owner_id: str, now: float | None = None, *,
+              business_id: str | None = None) -> str:
         grant = secrets.token_urlsafe(32)
         now = time.time() if now is None else now
         with self._lock:
-            self._grants[grant] = (owner_id, now + PIN_RESET_TTL_SECONDS)
+            self._grants[grant] = (owner_id, now + PIN_RESET_TTL_SECONDS, business_id or "")
         return grant
 
-    def consume(self, grant: str | None, owner_id: str, now: float | None = None) -> bool:
+    def consume(self, grant: str | None, owner_id: str, now: float | None = None, *,
+                business_id: str | None = None) -> bool:
+        """WP82a-3: a grant issued in one business never resets another's PIN."""
         if not grant:
             return False
         now = time.time() if now is None else now
@@ -1168,8 +1217,9 @@ class PinResetGrants:
             entry = self._grants.pop(grant, None)
         if entry is None:
             return False
-        bound, expires = entry
-        return hmac.compare_digest(bound, owner_id) and now <= expires
+        bound, expires, bound_business = entry
+        return (hmac.compare_digest(bound, owner_id) and now <= expires
+                and hmac.compare_digest(bound_business, business_id or ""))
 
 
 def _b64encode(raw: bytes) -> str:
@@ -1350,6 +1400,10 @@ class AuthService:
         self._http_get = http_get or http_get_json
         self._worker_http = worker_http
         self.voice_limit = VoiceRateLimit()
+        # WP82a-3: adds per account in the last hour (in memory; the cap
+        # of 5 is the store's and survives restarts).
+        self._adds: dict[str, list[float]] = {}
+        self._add_lock = threading.Lock()
         # WP32: Stripe billing over the same store (web_billing.py).
         self.billing = BillingService(
             secret_key=config.stripe_secret_key,
@@ -1469,12 +1523,99 @@ class AuthService:
         # WP44: sign-in is the provisioning retry point — a business
         # whose wizard finished but whose worker setup has not landed
         # yet gets another try on every sign-in until it does. The
-        # attempt never blocks or fails the sign-in.
-        try:
-            self._attempt_provisioning(owner["id"])
-        except Exception:
-            pass
+        # attempt never blocks or fails the sign-in. WP82a-3: every
+        # business of the account gets its try, each pinned in turn.
+        self._attempt_provisioning_all(owner["id"])
         return "sign_in", owner
+
+    def _attempt_provisioning_all(self, owner_id: str) -> None:
+        previous = getattr(self.store._pin, "value", None)
+        try:
+            for business in self.store.businesses_for(owner_id):
+                business_id = business.get("business_id")
+                if not business_id:
+                    continue
+                try:
+                    self.store.pin_business(owner_id, business_id)
+                    self._attempt_provisioning(owner_id)
+                except Exception:
+                    pass
+        finally:
+            self.store._pin.value = previous
+
+    # -- WP82a-3: several businesses on one account -------------------------
+
+    ADD_BUSINESS_PER_HOUR = 3
+    NEW_BUSINESS_NAME = "New business"
+
+    def businesses_view(self, owner_id: str) -> dict:
+        """GET /api/businesses: this account's businesses and the active one."""
+        out = []
+        for record in self.store.businesses_for(owner_id):
+            business_id = record.get("business_id")
+            if not business_id:
+                continue
+            out.append({
+                "id": business_id,
+                "name": record.get("business_name") or self.NEW_BUSINESS_NAME,
+                "setup_done": bool((record.get("wizard") or {}).get("wizard_complete")),
+            })
+        return {"active": self.store.active_business_id(owner_id), "businesses": out}
+
+    def switch_business(self, owner_id: str, payload: object) -> tuple[int, dict]:
+        """POST /api/businesses/active: switch to one of this account's own."""
+        business_id = payload.get("business_id") if isinstance(payload, dict) else None
+        if not isinstance(business_id, str) or not self.store.set_active_business(
+                owner_id, business_id):
+            return 404, {"error": "unknown_business"}
+        return 200, self.businesses_view(owner_id)
+
+    def add_business(self, owner_id: str, current: dict) -> tuple[int, dict]:
+        """POST /api/businesses: a new, empty business on this account.
+
+        The server makes the id; nothing is taken from the request. The
+        new record starts on Free with its own fresh workspace, and
+        carries from the business the owner is in only the owner's name
+        and time zone: never its billing (a shared Stripe customer would
+        send one business's payments to the other), PIN, provisioning,
+        number or setup state.
+        """
+        held = self.store.businesses_for(owner_id)
+        if len(held) >= MAX_BUSINESSES_PER_ACCOUNT:
+            return 409, {"error": "business_cap", "cap": MAX_BUSINESSES_PER_ACCOUNT}
+        now = time.time()
+        with self._add_lock:
+            recent = [t for t in self._adds.get(owner_id, []) if now - t < 3600]
+            if len(recent) >= self.ADD_BUSINESS_PER_HOUR:
+                self._adds[owner_id] = recent
+                return 429, {"error": "rate_limited"}
+            business_id = f"biz_{uuid.uuid4().hex}"
+            workspace = self.config.workspaces_dir / business_id
+            try:
+                self._create_workspace(workspace, self.NEW_BUSINESS_NAME)
+            except OSError:
+                return 500, {"error": "add_failed"}
+            record = new_business_record(
+                business_id=business_id,
+                business_name=self.NEW_BUSINESS_NAME,
+                workspace_root=str(workspace),
+                owner_name=str(current.get("owner_name") or ""),
+            )
+            if current.get("timezone"):
+                record["timezone"] = current["timezone"]
+            if not self.store.add_business(
+                    owner_id, record, created_at=datetime.now(timezone.utc).isoformat()):
+                import shutil
+
+                shutil.rmtree(workspace, ignore_errors=True)  # never an orphan folder
+                if len(self.store.businesses_for(owner_id)) >= MAX_BUSINESSES_PER_ACCOUNT:
+                    return 409, {"error": "business_cap", "cap": MAX_BUSINESSES_PER_ACCOUNT}
+                return 500, {"error": "add_failed"}
+            recent.append(now)
+            self._adds[owner_id] = recent
+        self.store.set_active_business(owner_id, business_id)
+        return 200, {"business_id": business_id, "name": self.NEW_BUSINESS_NAME,
+                     "wizard_url": "/#/welcome/1"}
 
     def _find_or_create(self, provider_name: str, profile: dict) -> dict:
         owner = self.store.get_owner(provider_name, profile["subject"])
@@ -1706,7 +1847,7 @@ class AuthService:
         attempts = int(current.get("attempts") or 0) + 1
         status = "pending"
         error: str | None = None
-        client = self._deployment_worker()
+        client = self._deployment_worker(business.get("business_id"))
         if client is None:
             error = "worker_not_configured"
         else:
@@ -1794,8 +1935,53 @@ class AuthService:
             return None
         for mapping in self.config.worker_mappings():
             if mapping.business_id and business_id == mapping.business_id:
+                if not self.config.multi_business:
+                    return WorkerApiClient(mapping, http_json=self._worker_http)
+                # WP82a-3: the pilot names itself when the worker serves
+                # several businesses; a worker that does not (yet) knows
+                # it only as the business it serves, so it gets today's
+                # call with no id (which that worker answers as the pilot).
+                named = WorkerApiClient(
+                    mapping, http_json=self._worker_http, business_id=business_id)
+                if self._worker_serves(named):
+                    return named
                 return WorkerApiClient(mapping, http_json=self._worker_http)
-        return None
+        if not self.config.multi_business:
+            return None
+        # WP82a-3: any other business of this deployment, once the worker
+        # holds it, is served by the same worker under its own id.
+        if (business.get("provisioning") or {}).get("status") != "done":
+            return None
+        mapping = self.config.deployment_mapping()
+        if mapping is None:
+            return None
+        client = WorkerApiClient(
+            mapping, http_json=self._worker_http, business_id=business_id)
+        return client if self._worker_serves(client) else None
+
+    # A worker that does not serve a business answers 404 unknown_business
+    # (its switch is off, or the business is not on it yet) or 400
+    # business_required. That is "not connected", never a 502: the answer
+    # is kept for a minute per business so screens stay quiet and cheap.
+    _SERVES_TTL_SECONDS = 60.0
+
+    def _worker_serves(self, client: WorkerApiClient) -> bool:
+        key = client.business_id or ""
+        now = time.monotonic()
+        cache = self.__dict__.setdefault("_serves_cache", {})
+        held = cache.get(key)
+        if held is not None and now - held[1] < self._SERVES_TTL_SECONDS:
+            return held[0]
+        try:
+            status, payload = client.queue()
+        except WorkerApiUnreachable:
+            return True  # silence is not a refusal: the real call reports it
+        serves = not (
+            (status == 404 and payload.get("error") == "unknown_business")
+            or (status == 400 and payload.get("error") == "business_required")
+        )
+        cache[key] = (serves, now)
+        return serves
 
     def mapping_warnings(self) -> list[str]:
         """Boot-time mapping warnings, config plus the store (WP50).
@@ -1817,9 +2003,21 @@ class AuthService:
                     "the accounts store: no owner is wired. Check the value against "
                     "the pilot business record's id."
                 )
+        if self.config.multi_business:
+            if self.config.public_base_url.startswith(("http://localhost", "http://127.0.0.1")):
+                lines.append(
+                    "MWP_MULTI_BUSINESS is on but MWP_PUBLIC_BASE_URL is a local address: "
+                    "every change in the app from the real site will be refused (403 "
+                    "bad_origin). Set MWP_PUBLIC_BASE_URL to the app's exact address."
+                )
+            if not self.config.pilot_business_id:
+                lines.append(
+                    "MWP_MULTI_BUSINESS is on but MWP_PILOT_BUSINESS_ID is unset: in-app "
+                    "voice is refused for every business."
+                )
         return lines
 
-    def _deployment_worker(self) -> WorkerApiClient | None:
+    def _deployment_worker(self, business_id: str | None = None) -> WorkerApiClient | None:
         """The deployment's worker client, whichever business asks.
 
         Provisioning and the token relay are deployment-level roads:
@@ -1830,7 +2028,10 @@ class AuthService:
         mapping = self.config.deployment_mapping()
         if mapping is None:
             return None
-        return WorkerApiClient(mapping, http_json=self._worker_http)
+        # WP82a-3: with several businesses on, a call about one business
+        # names it (the same id the body carries); off, today's call.
+        named = business_id if self.config.multi_business else None
+        return WorkerApiClient(mapping, http_json=self._worker_http, business_id=named)
 
     @staticmethod
     def _not_wired_queue() -> dict:
@@ -2127,7 +2328,8 @@ class AuthService:
         """
         business = self._business_or_raise(owner_id)
         pin = _validate_pin_payload(payload)
-        if not self.pin_reset_grants.consume(grant, owner_id):
+        if not self.pin_reset_grants.consume(
+                grant, owner_id, business_id=self.store.pinned_business_id(owner_id)):
             return 403, {
                 "error": "Your reset has expired. Tap Forgot your PIN and sign in again.",
                 "code": "reset_expired",
@@ -2213,6 +2415,11 @@ class AuthService:
         the wrong order fails soft. Too many starts is a 429.
         """
         business = self._business_or_raise(owner_id)
+        if (self.config.multi_business
+                and business.get("business_id") != self.config.pilot_business_id):
+            # WP82a-3: in-app voice serves the first business only until
+            # calls work per business (WP82b).
+            return 503, {"error": "voice_not_ready"}
         client = self._worker_for(business)
         if client is None:
             return 503, {"error": "voice_not_ready"}
@@ -2327,7 +2534,7 @@ class AuthService:
 
     def billing_for(self, owner_id: str) -> tuple[int, dict]:
         """(status, payload) for GET /api/billing."""
-        return 200, self.billing.summary(self._business_or_raise(owner_id))
+        return 200, self.billing.summary(self._business_or_raise(owner_id), owner_id)
 
     def start_trial_for(
         self, owner_id: str, payload: object
@@ -2371,7 +2578,7 @@ class AuthService:
     def _google_data_road(self, owner_id: str) -> tuple[WorkerApiClient | None, str | None]:
         business = self._business_or_raise(owner_id)
         business_id = str(business.get("business_id") or "").strip() or None
-        return self._deployment_worker(), business_id
+        return self._deployment_worker(business_id), business_id
 
     def google_data_status_for(self, owner_id: str) -> tuple[int, dict]:
         """(status, payload) for GET /api/google-data."""

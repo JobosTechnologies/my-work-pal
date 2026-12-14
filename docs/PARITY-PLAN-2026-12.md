@@ -2755,13 +2755,15 @@ Order (product, program and security reviews of the plan, 2026-12-13):
 |---|---|---|---|
 | WP82a-1 | The account store holds several businesses. No behaviour change | none (store only) | built 2026-12-13 |
 | WP82a-2 | The worker serves each business from its own workspace; a business-scoped request without its business is refused, never answered from the pilot | `MWP_MULTI_BUSINESS` | built 2026-12-13 |
-| WP82a-3 | The app: switcher, add a business, every request bound to one business, the owner's A/B release test over real HTTP | `MWP_MULTI_BUSINESS` | the week of 2026-12-21 |
+| WP82a-3a | The app: every request bound to one business, the stale-page refusal, the safety checks, add and switch, a plain switcher, the owner's A/B release test over real HTTP | `MWP_MULTI_BUSINESS` | built 2026-12-13 |
+| WP82a-3b | The polished switcher, business labels on approval cards, the prefilled wizard and the "same PIN" choice | `MWP_MULTI_BUSINESS` | the week of 2026-12-21 |
 | WP82d | Daily brief, Slack, meeting chat and the meeting bot per business | `MWP_MULTI_BUSINESS` | the week of 2027-01-04 |
 | WP82b | Calls pick the business: caller ID only a hint, "which business?" after the caller is verified, an ambiguous number never guessed; one app voice room per business | `MWP_MULTI_BUSINESS` | the week of 2027-01-11 |
 | WP82c | Phone verification by code (a short call first; text needs 10DLC) and the duplicate guard, both dark and released together | `MWP_PHONE_VERIFY`, `MWP_PHONE_GUARD` | the week of 2027-01-18 |
 
 `MWP_MULTI_BUSINESS` stays unset in production until WP82a, WP82d and
-WP82b have all landed; it may be set on staging only.
+WP82b have all landed and the owner has answered whether each added
+business gets its own trial; it may be set on staging only.
 
 ### WP82a-1: the account store holds several businesses (built 2026-12-13)
 
@@ -2807,8 +2809,8 @@ that the accounts file has an empty `extra_businesses` table, a new
 
 | Gap | WP | Date |
 |---|---|---|
-| A second business can't be added, switched to or used yet | WP82a-3 | the week of 2026-12-21 |
-| Billing per business: each business has its own flat plan (no per-seat or usage pricing) and starts on Free (product); whether a second business gets its own 14-day trial is the owner's call, open. Until then the add flow stays off | WP82a-3 | the week of 2026-12-21 |
+| A second business can't be added, switched to or used yet | WP82a-3a | built 2026-12-13 |
+| Billing per business: each business has its own flat plan (no per-seat or usage pricing) and starts on Free (product); the trial is once per account until the owner decides whether a second business gets its own 14-day trial; the production flag stays unset until then | owner | open |
 | At most 5 businesses per account | WP82e (more per account, on request) | the week of 2027-02-01 |
 | Moving a business between accounts (needs a transfer plan for connected apps, pending approvals and scheduled calls) | WP83 | not scheduled; owner's instruction |
 
@@ -2883,10 +2885,131 @@ header is refused and A's item stays waiting.
 
 | Gap | WP | Date |
 |---|---|---|
-| The web doesn't send the business yet, so only the served business is reachable | WP82a-3 | the week of 2026-12-21 |
+| The web doesn't send the business yet, so only the served business is reachable | WP82a-3a | built 2026-12-13 |
 | A call for a second business, and its app voice session, are not answered for that business's workspace yet (refused, never routed to the pilot) | WP82b | the week of 2027-01-11 |
 | Slack, meeting chat, the daily loop and the meeting bot serve only the served business | WP82d | the week of 2027-01-04 |
 | Each extra business's worker service is opened once and kept until restart, with no cap | WP82d | the week of 2027-01-04 |
+
+### WP82a-3a: the app acts for one business per request (built 2026-12-13)
+
+Web only. Program split WP82a-3 in two: this part (the binding, the
+safety checks, the owner's release test and a plain switcher) and
+WP82a-3b (the polished switcher, business labels on approval cards, the
+prefilled wizard and the "same PIN" choice). Off by default:
+`MWP_MULTI_BUSINESS=1` on the web turns it on. Off, the web behaves
+exactly as today, apart from two always-on additions that change nothing
+for the pilot: no page may be shown inside another site's frame
+(`X-Frame-Options: DENY`, `frame-ancestors 'none'`), and the app's own
+calls now say they are JSON.
+
+- **One business per request.** On, each signed-in request is pinned to
+  the account's active business at its start and unpinned in a finally,
+  so every read and write in that request (wizard, settings, billing,
+  the worker calls, and page loads such as the onboarding gate) acts for
+  that one business, and a switch in another tab can't move it. The pin
+  answers only for its own account. The web serves one request per
+  connection, so a pin never carries into the next request (a test holds
+  this).
+- **Every page names its business.** The app and the wizard send the
+  business each page was loaded for on every `/api` call. A page whose
+  business is no longer the active one gets 409 `business_changed`
+  before anything is read or written, and is blocked by one notice:
+  "You're now in Bella Salon. You switched to Bella Salon in another
+  tab, so nothing happened here." with one button, "Show Bella Salon".
+  With two or more businesses, a change from a page that names no
+  business (an old cached page) is refused the same way. Links that start
+  a Google or app connection or a PIN reset carry the business (`?b=`)
+  and are refused for any other, so a stale tab can't connect QuickBooks
+  to the wrong business.
+- **The worker hears the business from the server, never the browser.**
+  The web's worker client carries the business id on every call it
+  makes, set once when the client is built (a test calls every method).
+  Another business of the account reaches the deployment's worker once
+  its setup is done. A worker that does not serve a business (its
+  switch off, or the business not on it yet) answers "not connected",
+  never a 502. The pilot falls back to today's call while the worker is
+  not switched on, so either switching order works.
+- **Adding a business:** `POST /api/businesses`. The server makes the id;
+  nothing is taken from the request. The new business has its own fresh
+  workspace, starts on Free as "New business", and carries from the
+  business the owner is in only the owner's name and time zone: never
+  its billing (a shared Stripe customer would send one business's
+  payments to the other), PIN, setup state, number or worker setup.
+  Three adds an hour, five businesses per account. The owner goes
+  straight to the wizard, which offers "← Back to Bella Salon" on every
+  step.
+- **Switching:** `POST /api/businesses/active`, to one of the account's
+  own businesses only (404 otherwise). The plain switcher: "Your
+  businesses" on a computer (a button above the account), and the
+  business name in the phone's top bar once there are two.
+- **The trial is once per account** until the owner decides (one
+  constant). Once a trial has started it stays used, even after the
+  subscription is cancelled. A second business of an account whose trial was used is
+  never refused a plan: its billing page says "Your free trial was used
+  on Bella Salon. Choose a plan to start Tony's Plumbing." and Checkout
+  opens with no trial. The production flag stays unset until the owner
+  answers.
+- **What a second business does today:** approvals in the app. Its home
+  says so: "Tony's Plumbing works for approvals in the app. Calls, the
+  daily brief, Slack and the meeting bot still cover Bella Salon only."
+  In-app voice answers "not ready" for it.
+- **Safety checks, on with the flag:** a state-changing `/api` call must
+  be JSON, and its `Origin`, when sent, must be the app's public address
+  (`MWP_PUBLIC_BASE_URL`); a missing `Origin` is allowed. The boot log
+  warns when that address is a local one. The Stripe
+  webhook and the operator's token relay skip these checks.
+- **PIN reset** grants are for the business the reset ended in; one
+  issued in A never resets B's PIN.
+- **Sign-in** retries worker setup for every business of the account,
+  not only the first.
+
+**Release test (the owner's, exactly), over real HTTP, real web service
+to real worker, two dummy businesses each with its own QuickBooks
+connection:** a QuickBooks invoice email is drafted in A; the owner
+switches to B; approving A's item from B's page is refused, A's item
+stays waiting and nothing is sent; the same from a stale page still on A
+is 409 and A's PIN files are unchanged; back in A, the approval runs once
+with A's QuickBooks connection, and B is untouched. Passed 2026-12-13.
+QuickBooks (Composio) answers are faked in the test; MetaMuse proves it
+on staging against the QuickBooks sandboxes.
+
+**Deploy:** web only, flag off. Order: #53, #59, #60, #63, #64, #65 and
+#66 merged, and #66's worker live on `railway-worker` first. RoseDen
+backs up the accounts file before merging. Staging only, two dummy
+businesses: RoseDen checks that `MWP_PUBLIC_BASE_URL` on staging is the
+app's exact origin (otherwise every app change gets 403 `bad_origin`),
+then sets the web flag, then the worker's three variables (WP82a-2).
+RoseDen also confirms no page of the app is shown inside another site's
+frame (none in `ui/`).
+
+**Rollback:** unset `MWP_MULTI_BUSINESS` on the web (a restart). Extra
+businesses stay in the store, hidden, and come back when it is set
+again. A revert is also safe. The two always-on parts (frame headers,
+the JSON content type on the app's own calls) are undone only by a
+revert. RoseDen restores the accounts-file backup if the store is
+damaged.
+
+**Proof (MetaMuse):** production, flag off: the pilot signs in, the app
+loads (fresh, and from a page cached before the deploy), one approval,
+one settings save, "Disconnect Google" and the billing page work as
+before; a signed-out visitor loads the landing page, and a brand-new
+signup completes the wizard (both pages now run the new call wrapper even
+with the flag off). Staging, flag on, two dummy businesses with QuickBooks sandboxes:
+the release test above by hand in two tabs; adding a third business;
+the 409 notice after switching in another tab.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| The switcher is plain; approval cards don't name their business; the wizard isn't prefilled from the account; the PIN step for a new business offers "Set a new PIN" only. "Use the same PIN as Bella Salon" waits until it checks against Bella Salon's own PIN gate and lockout (security) | WP82a-3b | the week of 2026-12-21 |
+| A business started but never finished can't be removed | WP82e | the week of 2027-02-01 |
+| Each added business gets its own trial, if the owner chooses it (one constant) | WP82a-3b | the week of 2026-12-21 |
+| A second business's calls and in-app voice aren't served yet ("not ready") | WP82b | the week of 2027-01-11 |
+| The daily brief, Slack, meeting chat and the meeting bot cover the first business only | WP82d | the week of 2027-01-04 |
+| The three-adds-an-hour limit is kept in memory and resets on a deploy (the cap of five is stored) | WP82e | the week of 2027-02-01 |
+| A switch in another tab during a PIN reset or app connection round trip (after the start link): the reset lands on the business active when it finished; an app connection fails closed at the worker | WP82a-3b | the week of 2026-12-21 |
+| Two trial checkouts started for two businesses before Stripe's first webhook lands can both include a trial | WP82a-3b | the week of 2026-12-21 |
 
 ## Deliberately later
 
