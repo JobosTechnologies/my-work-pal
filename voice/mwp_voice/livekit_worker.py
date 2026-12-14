@@ -674,6 +674,11 @@ class _FreeAgent:
                 return await asyncio.to_thread(self._mwp_state.propose_invoice_message, customer, message, invoice_number)
 
             @function_tool()
+            async def propose_booking_cancel(self, guest: str = "", day: str = "", time: str = "", reason: str = "") -> str:
+                """Propose cancelling one upcoming one-to-one Calendly booking: guest (their name or email), day (YYYY-MM-DD) and time (HH:MM, 24-hour) if the owner said them, and reason (the owner's exact words, if they gave one; Calendly sends it to the guest). Give the guest or the day. Calendly emails the guest and it can't be undone. This queues it for approval; it cancels nothing."""
+                return await asyncio.to_thread(self._mwp_state.propose_booking_cancel, guest, day, time, reason)
+
+            @function_tool()
             async def propose_payment(self, customer: str, amount: str, invoice_number: str = "", paid_on: str = "", method: str = "") -> str:
                 """Propose recording a payment a customer already made on one or more of their unpaid QuickBooks invoices: amount (a number), invoice_number (if they have more than one; for one payment covering several, every number, like "1050, 1051"), paid_on (YYYY-MM-DD, empty for today), method (check, cash, card, bank transfer). This queues it for approval; it records nothing and never charges a card."""
                 return await asyncio.to_thread(self._mwp_state.propose_payment, customer, amount, invoice_number, paid_on, method)

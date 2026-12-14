@@ -141,6 +141,7 @@ def test_the_slack_tools_are_a_fixed_allowlist_with_no_way_to_approve():
         "propose_customer",  # WP79d-1b
         "propose_billing_email",  # WP79d-1d: only the sent item's id, never an address
         "propose_invoice_message",  # WP79d-1c-3a
+        "propose_booking_cancel",  # WP79d-2b-1
         # WP79c-2: the owner's own brief questions (WorkPal's own setting, not the queue).
         "brief_questions", "check_brief_question", "add_brief_question",
         "remove_brief_question",

@@ -1447,6 +1447,21 @@ class VoiceBridge:
         payload = app_writes.plan_invoice_message(self._root, customer, invoice_number, message)
         return self._queue_app_write(app_writes.INVOICE_MESSAGE, payload)
 
+    def propose_booking_cancel(self, guest: str = "", day: str = "", time: str = "",
+                               reason: str = "") -> dict[str, Any]:
+        """WP79d-2b-1: queue cancelling one upcoming Calendly booking, found in
+        code. Cancels nothing until the owner's yes and PIN."""
+        from datetime import datetime
+
+        from . import app_writes
+
+        self._offer_or_refuse(app_writes.CANCEL, "I can't cancel Calendly bookings here yet.")
+        zone = self.owner_timezone()
+        payload = app_writes.plan_booking_cancel(
+            self._root, guest, day, time, reason, now=datetime.now(zone),
+            tz=getattr(zone, "key", None) or str(zone))
+        return self._queue_app_write(app_writes.CANCEL, payload)
+
     def propose_payment(self, customer: str, amount: str, invoice_number: str = "",
                         paid_on: str = "", method: str = "") -> dict[str, Any]:
         """WP79d-1a: queue a payment on one unpaid QuickBooks invoice (no charge).

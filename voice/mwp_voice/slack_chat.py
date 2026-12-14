@@ -140,6 +140,15 @@ SLACK_TOOLS: dict[str, dict[str, Any]] = {
         "replaces any message there. Nothing is changed or emailed.",
         customer=dict(_STR), message=dict(_STR), invoice_number=dict(_STR, optional=True),
     ),
+    "propose_booking_cancel": _spec(
+        "Queue cancelling one upcoming one-to-one Calendly booking, for the owner's approval "
+        "and PIN: guest (their name or email), day (YYYY-MM-DD) and time (HH:MM, 24-hour) if "
+        "the owner said them, reason (their exact words, if given; Calendly sends it to the "
+        "guest). Give the guest or the day. Calendly emails the guest and it can't be undone. "
+        "Nothing is cancelled now.",
+        guest=dict(_STR, optional=True), day=dict(_STR, optional=True),
+        time=dict(_STR, optional=True), reason=dict(_STR, optional=True),
+    ),
     "propose_payment": _spec(
         "Queue recording a payment a customer already made on one or more of their unpaid "
         "QuickBooks invoices, for the owner's approval: amount, invoice_number (if more than "
@@ -223,7 +232,7 @@ _PROPOSALS = {"propose_email", "propose_calendar_invite", "propose_sheet_row", "
               "propose_outlook_draft", "propose_deal_update", "propose_invoice_send",
               "propose_deal_note", "propose_deal_task", "propose_new_contact", "propose_new_deal",
               "propose_invoice", "propose_payment", "propose_customer",
-              "propose_billing_email", "propose_invoice_message"}
+              "propose_billing_email", "propose_invoice_message", "propose_booking_cancel"}
 _ACTION_ID = re.compile(r"Action id (\S+) is waiting")
 
 

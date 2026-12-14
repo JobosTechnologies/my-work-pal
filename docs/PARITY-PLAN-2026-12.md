@@ -584,8 +584,10 @@ with QuickBooks first, and the changes are folded in below.
 | Real owners on QuickBooks (Intuit production keys on the auth config) | operator sitting | before WP79a's step 5 |
 | Outlook as the owner's main mailbox | WP73 on the Composio connection | the week of 2026-12-21 |
 | Calendly reads (new bookings, cancellations, the week's bookings) | WP79d-2a (built) | the week of 2026-12-21 |
-| Calendly cancel and one-time booking links, behind the owner's yes | WP79d-2b | the week of 2026-12-28 |
-| Calendly no-shows, two-time links, paid and group cancels | WP79d-2b-2 | the week of 2027-01-04 |
+| Calendly cancel, behind the owner's yes and PIN | WP79d-2b-1 (built) | the week of 2026-12-28 |
+| Calendly one-time booking links, emailed from the owner's Gmail, behind the yes and PIN | WP79d-2b-2 | the week of 2027-01-04 |
+| Calendly no-shows, two-time links, paid and group cancels | WP79d-2b-3 | the week of 2027-01-11 |
+| A per-app off for reads and writes (one app's auth config variable) | WP79a-3 | the week of 2026-12-28 |
 | Calendly bookings heard as they happen (webhooks), and Calendly names on Google calendar titles | WP79d-2c | the week of 2027-01-11 |
 | Square reads (payments, invoices, customers) | WP79d-3 | the week of 2026-12-21 |
 | Square writes (Composio has no Square invoice or payment tool; a Composio proxy call if confirmed) | WP79f | the week of 2026-12-28 |
@@ -2357,9 +2359,13 @@ replacing generic Google calendar titles with Calendly names. Rows below.
    connected in Composio's dashboard under a test user id, in the same
    Composio project as the worker's key. Send that user id with the
    connected account id, for the probe.
-5. Open questions for the operator: whether Composio's Calendly toolkit
-   accepts a custom auth config, whether Calendly's plan limits API access
-   on the free tier, and whether our Composio plan covers the extra app.
+5. Answered 2026-12-12 from the vendors' own docs: Composio accepts our
+   own Calendly auth config (the same route as QuickBooks); Calendly's free
+   plan allows the API calls WorkPal uses; adding Calendly costs nothing
+   extra on Composio (tool calls are metered; connections through our own
+   app are free). The Calendly sitting mirrors the QuickBooks one: our own
+   Calendly OAuth app, a custom auth config in the JobOS workspace, a free
+   test account.
 
 **Deploy (RoseDen):**
 
@@ -2414,13 +2420,140 @@ Until the proof runs, report WP79d-2a as built, not proven.
 
 | Gap | WP | Date |
 |---|---|---|
-| Cancelling a booking, after the owner's yes and PIN | WP79d-2b | the week of 2026-12-28 |
-| Emailing a one-time booking link, after the owner's yes | WP79d-2b | the week of 2026-12-28 |
-| Marking a no-show | WP79d-2b-2 | the week of 2027-01-04 |
-| A one-time link that offers two chosen times | WP79d-2b-2 | the week of 2027-01-04 |
-| Cancelling paid and group bookings | WP79d-2b-2 | the week of 2027-01-04 |
+| Cancelling a booking, after the owner's yes and PIN | WP79d-2b-1 (built) | the week of 2026-12-28 |
+| Emailing a one-time booking link, after the owner's yes and PIN | WP79d-2b-2 | the week of 2027-01-04 |
+| Marking a no-show | WP79d-2b-3 | the week of 2027-01-11 |
+| A one-time link that offers two chosen times | WP79d-2b-3 | the week of 2027-01-11 |
+| Cancelling paid and group bookings | WP79d-2b-3 | the week of 2027-01-11 |
 | New bookings more than 30 days out, in the brief | WP79d-2c | the week of 2027-01-11 |
-| A per-app off for reads (today: disconnect each owner, or `MWP_COMPOSIO_APPS` for all apps) | WP79d-2b | the week of 2026-12-28 |
+| A per-app off for reads and writes (today: disconnect each owner, or `MWP_COMPOSIO_APPS` for all apps) | WP79a-3 | the week of 2026-12-28 |
 | Hearing of a new booking or cancellation as it happens (Calendly webhooks), not only in the brief | WP79d-2c | the week of 2027-01-11 |
 | The Google calendar's generic Calendly titles replaced by the invitee's name in the brief | WP79d-2c | the week of 2027-01-11 |
 | Calendly's sign-in under our own name | operator: our own Calendly OAuth app (item 1) | the week of 2026-12-21 |
+
+### WP79d-2b-1: cancelling a Calendly booking, after the owner's yes and PIN
+
+The program manager split WP79d-2b in three: **2b-1** (this package)
+cancels one booking; **2b-2** (the week of 2027-01-04) emails a one-time
+booking link from the owner's Gmail, a new shape (a Composio write and a
+Gmail send under one approval); **2b-3** (the week of 2027-01-11) covers
+no-shows, two-time links, and paid and group cancels. The per-app off for
+reads and writes is its own package, **WP79a-3**, branched from
+`unified-main`, because it touches the pilot's live apps.
+
+This branch is built on WP79d-2a's (PR #54) and is **not to be merged**
+until #54 and #50 to #52 are in. It is then rebased onto `unified-main`
+and the full suite rerun. #50 may need `calendly` in its voice list of
+kinds; that is checked at the rebase.
+
+**Do (built):**
+
+- **Proposing it.** `propose_booking_cancel(guest, day, time, reason)` on a
+  call, in Slack and in the app's queue. The booking is found in code among
+  the next 30 days' upcoming bookings, by the guest's name or email and/or
+  the day (and time). Several matches are listed and nothing is queued
+  ("2 bookings match: …. Which one? Tell me the day and time."). Never an
+  id the model typed.
+- **Refused, nothing queued:** a past booking, a group booking (more than
+  one guest), a paid booking (refunds stay in Calendly), a booking whose
+  guest can't be read, a reason over 300 characters, and more upcoming
+  bookings than one read holds without a day.
+- **The item** (`calendly.cancel`, high risk: the PIN, because Calendly
+  emails the guest and it can't be undone). The read-back:
+
+  > Cancel Dana Ruiz's Site walk on Friday, December 18 at 2 PM? Calendly
+  > emails Dana Ruiz that it's cancelled, with your reason: "…". Calendly
+  > also takes it off your linked calendar. It can't be undone; they'd have
+  > to book again. Cancel it?
+
+  With no reason given, WorkPal doesn't ask for one (product call).
+
+  The card shows Calendly booking, When, Guest (name and email), Reason
+  sent to them, and Calendly emails them: Yes. Nothing on it is editable:
+  reject and ask again.
+- **Checked before the claim** (`CALENDLY_GET_EVENT` and the guest list,
+  read fresh): still active, still upcoming, at the same time, the same one
+  guest, unpaid. Calendly records a reschedule as this booking cancelled
+  and a new one made, so a rescheduled booking stops with "Dana Ruiz's Site
+  walk was rescheduled in Calendly; it's a new booking now. Ask me again
+  with the new time."
+- **The call** is `CALENDLY_CANCEL_SCHEDULED_EVENT` with `event_uuid` and,
+  only if the owner gave one, `reason` (argument names from Composio's
+  published toolkit, version `20261210_00`).
+- **Registered** as high risk, in the guardrail's write and destructive
+  lists, and final on failure: a cancel that may have landed is never
+  retried, and the owner is told to check Calendly.
+- **Its own switch:** `calendly` in `MWP_COMPOSIO_WRITES`, shown in
+  Settings as "Booking cancellations" (not ready until the week of 2026-12-28,
+  this package's proof). The owner's own switch (WP79g) applies.
+- **The probe** gains two steps: it reads the first booking again with
+  `CALENDLY_GET_EVENT` (the check before the claim), and, only with both
+  `--cancel-test-booking <uuid>` and `--this-is-a-test-account`, cancels
+  that one test booking and prints the reply's shape.
+
+**Needed from the operator (names only):**
+
+1. WP79d-2a's items, done and its proof run.
+2. On the test Calendly account: three one-to-one bookings whose guest
+   addresses MetaMuse controls (one for the probe, one for proof step 1,
+   one for proof step 3; Calendly emails the guest on cancel), plus a group
+   booking and a past booking. A paid booking needs Stripe on the test
+   account; if that isn't possible, the paid refusal is proven by tests
+   only. No real addresses go in the repo.
+3. Answered 2026-12-12: Calendly's free plan allows API writes on a
+   user's behalf (cancel included), so the free test account works.
+
+**Deploy (RoseDen):**
+
+1. After #54 and #50 to #52 merge, this branch is rebased on
+   `unified-main` and the suite rerun. Then merge; deploy the worker, then
+   the web. `MWP_COMPOSIO_WRITES` has no `calendly`, so nothing is
+   offered and nothing changes.
+2. On the worker, run the probe with
+   `--cancel-test-booking <uuid> --this-is-a-test-account` against a test
+   booking. It must show `cancel_test_booking.ok: true` and
+   `after_cancel.active: false`, and `get_event.workpal_reads_event: true`.
+   If not, stop. The output goes to MetaMuse; the test booking's uuid is
+   never committed.
+3. Add `calendly` to `MWP_COMPOSIO_WRITES` on the worker and the web.
+4. After the proof, a follow-up commit removes `calendly` from
+   `NOT_READY_UNTIL` in `app_switches.py`, so a later pause shows "paused",
+   not "not ready".
+
+**Rollback:** take `calendly` out of `MWP_COMPOSIO_WRITES`. No code
+change; the variable change restarts the service, so do it outside the
+owner's call time (RoseDen confirms whether a restart drops a live call).
+Anything waiting is refused before the claim. A booking already
+cancelled stays cancelled; the guest books again. To remove the code, also
+reject any waiting `calendly.cancel` items, then revert and redeploy.
+
+**Proof** (on Railway, with the switch on and the test account; MetaMuse
+records it):
+
+1. On a call, ask to cancel the test booking "because I'm out sick". Hear
+   the full read-back, approve with the PIN. Calendly shows it cancelled;
+   the guest's inbox has Calendly's email with the reason; it is gone from
+   the linked calendar; the audit log has the row.
+2. The next brief counts the cancellation.
+3. Queue a cancel, then reschedule that booking in Calendly before
+   approving. It is refused before the claim with "…was rescheduled in
+   Calendly; it's a new booking now. Ask me again with the new time." and
+   nothing is cancelled.
+4. Queue a cancel from Slack and approve it in the web app with the PIN:
+   the shared queue and its card work.
+5. Ask to cancel a group booking, a paid one and a past one: each is
+   refused with nothing queued.
+
+Until the proof runs, report WP79d-2b-1 as built, not proven.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| Emailing a one-time booking link from the owner's Gmail, after the yes and PIN | WP79d-2b-2 | the week of 2027-01-04 |
+| "Send them a new link?" offered after a cancel | WP79d-2b-2 | the week of 2027-01-04 |
+| Cancelling paid and group bookings | WP79d-2b-3 | the week of 2027-01-11 |
+| Marking a no-show | WP79d-2b-3 | the week of 2027-01-11 |
+| A one-time link that offers two chosen times | WP79d-2b-3 | the week of 2027-01-11 |
+| Rescheduling a booking for the guest (Calendly has no reschedule call; today: cancel, then a link) | WP79d-2b-3 | the week of 2027-01-11 |
+| A per-app off for reads and writes | WP79a-3 | the week of 2026-12-28 |

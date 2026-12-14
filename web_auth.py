@@ -2265,7 +2265,8 @@ class AuthService:
     CONNECTABLE_APPS = ("quickbooks", "hubspot", "outlook", "calendly")
     # WP79g: the kinds of change the owner switches, and their states.
     SWITCH_KINDS = ("quickbooks", "quickbooks_records", "quickbooks_messages",
-                    "quickbooks_customers", "hubspot", "hubspot_records", "outlook")
+                    "quickbooks_customers", "hubspot", "hubspot_records", "outlook",
+                    "calendly")
     SWITCH_STATES = ("on", "off", "not_ready", "paused")
 
     @classmethod
