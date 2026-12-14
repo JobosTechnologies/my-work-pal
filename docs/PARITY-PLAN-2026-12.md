@@ -2754,7 +2754,7 @@ Order (product, program and security reviews of the plan, 2026-12-13):
 | Part | What | Flag | Date |
 |---|---|---|---|
 | WP82a-1 | The account store holds several businesses. No behaviour change | none (store only) | built 2026-12-13 |
-| WP82a-2 | The worker serves each business from its own workspace; a business-scoped request without its business is refused, never answered from the pilot | `MWP_MULTI_BUSINESS` | the week of 2026-12-21 |
+| WP82a-2 | The worker serves each business from its own workspace; a business-scoped request without its business is refused, never answered from the pilot | `MWP_MULTI_BUSINESS` | built 2026-12-13 |
 | WP82a-3 | The app: switcher, add a business, every request bound to one business, the owner's A/B release test over real HTTP | `MWP_MULTI_BUSINESS` | the week of 2026-12-21 |
 | WP82d | Daily brief, Slack, meeting chat and the meeting bot per business | `MWP_MULTI_BUSINESS` | the week of 2027-01-04 |
 | WP82b | Calls pick the business: caller ID only a hint, "which business?" after the caller is verified, an ambiguous number never guessed; one app voice room per business | `MWP_MULTI_BUSINESS` | the week of 2027-01-11 |
@@ -2807,10 +2807,86 @@ that the accounts file has an empty `extra_businesses` table, a new
 
 | Gap | WP | Date |
 |---|---|---|
-| A second business can't be added, switched to or used yet | WP82a-2, WP82a-3 | the week of 2026-12-21 |
+| A second business can't be added, switched to or used yet | WP82a-3 | the week of 2026-12-21 |
 | Billing per business: each business has its own flat plan (no per-seat or usage pricing) and starts on Free (product); whether a second business gets its own 14-day trial is the owner's call, open. Until then the add flow stays off | WP82a-3 | the week of 2026-12-21 |
 | At most 5 businesses per account | WP82e (more per account, on request) | the week of 2027-02-01 |
 | Moving a business between accounts (needs a transfer plan for connected apps, pending approvals and scheduled calls) | WP83 | not scheduled; owner's instruction |
+
+### WP82a-2: the worker serves each business from its own workspace (built 2026-12-13)
+
+Worker only. Off by default, and off unless all three are set on the
+worker: `MWP_MULTI_BUSINESS=1`, `MWP_PILOT_BUSINESS_ID` (the id of the
+business this worker serves) and `MWP_BUSINESS_REGISTRY`. Set without the
+other two, it stays off and logs that once. `MWP_PILOT_BUSINESS_ID` on
+the worker must equal the web's. `MWP_BUSINESS_REGISTRY` must name the
+file the provisioner already writes (default `business-registry.json`
+beside the workspace). Setting it also turns on WP23 call routing, so
+staging only. RoseDen confirms whether the production worker has it set
+today. The registry must list the served business with its own
+workspace: at start-up the worker checks that `MWP_PILOT_BUSINESS_ID`
+names its own workspace there, and stays off (logged) if not. With the
+flag off and no `MWP_PILOT_BUSINESS_ID`, any header is refused, the
+pilot's own id included. Switching on: the web flag first (WP82a-3),
+then the worker; the other way round every app request from the pilot
+is refused until the web sends the business.
+
+- **Off (today):** a request without `X-MWP-Business-Id` is the served
+  business, exactly as before. A header naming any other business is
+  refused (404 `unknown_business`). The web sends no header until
+  WP82a-3, so nothing changes.
+- **On:** every business-scoped request (queue, scan, approve, reject,
+  revise, options, save email, routines, Send all, settings, PIN, PIN
+  reset, jobs, usage, brief questions, meetings, support reconnect,
+  voice session) must name its business: 400 `business_required`
+  otherwise. The served business's id is served as today; any other id
+  is looked up in the registry and gets its own service over its own
+  workspace and state.db, built once and reused. Unknown is 404, a
+  workspace that fails to open is 503, and a registry entry pointing at
+  the served workspace is refused. Never a fallback to the served
+  workspace, so an action id from business A asked through business B is
+  looked up in B's state.db and refused before any PIN check.
+- **Another business never sees the served business's own settings:**
+  its service runs without `MWP_OWNER_PIN_HASH`, `MWP_WORKSPACE_DIR`,
+  `MWP_BUSINESS_NAME`, `MWP_OWNER_NAME`, `MWP_ASSISTANT_NAME`,
+  `MWP_OWNER_PHONE`, `MWP_VOICE`, `MWP_TTS_VOICE`,
+  `MWP_GOOGLE_TOKEN_PATH` and `MWP_CALL_LOG_PATH`. Its PIN is its own workspace's, and
+  its app voice session is stamped with its own workspace id.
+- **Routes that name their business in the body** (provisioning,
+  Composio connections, Google token import) keep doing so; a header that
+  disagrees with the body, or names another business while the body names
+  none, is refused (400 `business_mismatch`). A token
+  import now clears the connection-health record of the business it was
+  for, not the served one.
+- **Slack and meeting chat** still serve the served business only; a
+  header naming another business is refused (WP82d).
+
+**Deploy:** worker only, flag off. Order: #65 merged first; this worker
+on `railway-worker` before any WP82a-3 web deploy. WP82a-3 sends no
+header while the web flag is off. An old worker ignores the header and
+would answer from the pilot. Turning it on happens only on staging,
+together with WP82a-3.
+
+**Rollback:** unset `MWP_MULTI_BUSINESS` on the worker (a restart); a
+revert is also safe (nothing is stored). After WP82a-3 is live, turn the
+web flag off first, then unset or revert on the worker.
+
+**Proof:** now (production, flag off): MetaMuse runs approve, settings,
+Send all, app voice and a Google token relay on the pilot, and the app's
+reconnect row clears. Staging before WP82a-3: RoseDen calls the internal
+API with the header for two dummy businesses. Staging after WP82a-3, two
+dummy businesses: with the flag
+on, a request without the header is refused; each business's queue
+shows only its own items; approving business A's item with business B's
+header is refused and A's item stays waiting.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| The web doesn't send the business yet, so only the served business is reachable | WP82a-3 | the week of 2026-12-21 |
+| A call for a second business, and its app voice session, are not answered for that business's workspace yet (refused, never routed to the pilot) | WP82b | the week of 2027-01-11 |
+| Slack, meeting chat, the daily loop and the meeting bot serve only the served business | WP82d | the week of 2027-01-04 |
+| Each extra business's worker service is opened once and kept until restart, with no cap | WP82d | the week of 2027-01-04 |
 
 ## Deliberately later
 

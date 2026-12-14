@@ -485,6 +485,18 @@ class WorkspaceProvisioner:
     # there is no default-workspace fallback, so a connect can never
     # land on the pilot's workspace by omission.
 
+    @property
+    def registry(self) -> FileBusinessRegistry:
+        """The worker-side registry (WP82a-2 reads it to serve each business)."""
+        return self._registry
+
+    def workspace_root_for(self, business_id: Any) -> Path | None:
+        """A registered business's workspace, or None (WP82a-2)."""
+        if not isinstance(business_id, str) or not business_id.strip():
+            return None
+        record = self._registry.by_id(business_id.strip())
+        return Path(record.workspace_root) if record is not None else None
+
     def _composio_root(self, body: Any) -> tuple[Path | None, tuple[int, dict[str, Any]] | None]:
         business_id = body.get("business_id") if isinstance(body, Mapping) else None
         if not isinstance(business_id, str) or not business_id.strip():

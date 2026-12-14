@@ -113,6 +113,7 @@ import logging
 import os
 import sys
 import tempfile
+import threading
 import uuid
 from dataclasses import replace
 from pathlib import Path
@@ -213,6 +214,7 @@ def _build_bridge() -> VoiceBridge:
 _REGISTRY: FileBusinessRegistry | None = None
 _REGISTRY_RESOLVED = False
 _BUSINESS_BRIDGES: dict[str, VoiceBridge] = {}
+_BUSINESS_BRIDGES_LOCK = threading.Lock()
 
 
 def _business_registry() -> FileBusinessRegistry | None:
@@ -232,10 +234,13 @@ def _bridge_for_business(record: BusinessRecord) -> VoiceBridge:
     A workspace that cannot be loaded raises — the call fails rather
     than being served from another business's data or the sample.
     """
-    bridge = _BUSINESS_BRIDGES.get(record.business_id)
-    if bridge is None:
-        bridge = VoiceBridge.open(record.workspace_root)
-        _BUSINESS_BRIDGES[record.business_id] = bridge
+    # WP82a-2: the workspace API's thread fills this too, so one lock keeps
+    # one bridge (one set of locks) per workspace.
+    with _BUSINESS_BRIDGES_LOCK:
+        bridge = _BUSINESS_BRIDGES.get(record.business_id)
+        if bridge is None:
+            bridge = VoiceBridge.open(record.workspace_root)
+            _BUSINESS_BRIDGES[record.business_id] = bridge
     return bridge
 
 

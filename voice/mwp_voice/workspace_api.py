@@ -537,10 +537,21 @@ class WorkspaceApiService:
         self._slack: Any = None
         self._slack_lock = threading.Lock()
 
+    @property
+    def root(self) -> Path:
+        """The workspace this service serves (WP82a-2)."""
+        return Path(self._bridge.root)
+
     # -- in-app voice (WP61) -------------------------------------------
 
     def _voice_env(self) -> Mapping[str, str]:
         return os.environ if self._env is None else self._env
+
+    def _own_root(self) -> Any:
+        """This service's workspace: its bridge's, else (a bridge without a
+        root) the env's. WP82a-2: a non-served business's service has no
+        MWP_WORKSPACE_DIR, so its own bridge always decides."""
+        return getattr(self._bridge, "root", None) or resolve_workspace_dir(self._voice_env())
 
     def _app_business_id(self, requested: Any) -> str | None:
         """The business id to stamp on the app dispatch, if any.
@@ -558,7 +569,9 @@ class WorkspaceApiService:
             from .business_registry import FileBusinessRegistry
 
             record = FileBusinessRegistry(registry_path).by_id(requested)
-            served = resolve_workspace_dir(env)
+            # WP82a-2: this service's own workspace, never the env's
+            # (a non-served business's service has no MWP_WORKSPACE_DIR).
+            served = self._own_root()
             if record is None or not served:
                 return None
             if Path(record.workspace_root).resolve() != Path(served).resolve():
@@ -578,8 +591,10 @@ class WorkspaceApiService:
         env = self._voice_env()
         business_id = self._app_business_id(body.get("business_id"))
         # The call is stamped with this workspace's own id; the worker
-        # that answers accepts it only for the same workspace.
-        workspace = workspace_id(resolve_workspace_dir(env))
+        # that answers accepts it only for the same workspace. WP82a-2:
+        # this service's workspace, so business B's session is never
+        # stamped with the pilot's.
+        workspace = workspace_id(self._own_root())
         with self._voice_lock:
             try:
                 session = self._mint(
@@ -1745,7 +1760,16 @@ class WorkspaceApiService:
             try:
                 from . import core_five
 
-                core_five.clear_connection_health(self._bridge.root)
+                # WP82a-2: the workspace the token was written to, not
+                # this worker's own.
+                lookup = getattr(self._provisioner, "workspace_root_for", None)
+                named = body.get("business_id")
+                # No business named (the pilot's token relay): the token
+                # went to this worker's own workspace, as before WP82.
+                root = (lookup(named) if (named and lookup is not None)
+                        else self._bridge.root)
+                if root is not None:
+                    core_five.clear_connection_health(root)
             except Exception:
                 logger.exception("workspace api: connection health clear failed")
         return status, payload
@@ -1844,8 +1868,27 @@ class WorkspaceApiService:
 # -- the HTTP adapter -------------------------------------------------------------
 
 
-def make_handler(service: WorkspaceApiService, token: str) -> type[BaseHTTPRequestHandler]:
-    """A request handler class serving ``service`` behind the token."""
+# WP82a-2: routes that name their business in the body (provisioning,
+# connections, token import) or serve the worker's own business only
+# until WP82d (Slack, meeting chat). Every other route is business-scoped.
+_BODY_NAMED = ("/internal/provision", "/internal/google-token")
+_BODY_NAMED_PREFIXES = ("/internal/composio/", "/internal/composio-apps/")
+_SERVED_ONLY = ("/internal/slack/event", "/internal/meetings/chat")
+
+
+def make_handler(
+    service: WorkspaceApiService, token: str, businesses: Any = None
+) -> type[BaseHTTPRequestHandler]:
+    """A request handler class serving ``service`` behind the token.
+
+    ``businesses`` (WP82a-2, a ``BusinessServices``) picks the service for
+    each business-scoped request from its ``X-MWP-Business-Id``; without
+    it every request is ``service``'s, as before.
+    """
+    from .business_services import HEADER, BusinessServices
+
+    resolver = businesses if businesses is not None else BusinessServices(service, env={})
+    served_service = service
 
     class WorkspaceApiHandler(BaseHTTPRequestHandler):
         server_version = "mwp-workspace-api"
@@ -1894,6 +1937,27 @@ def make_handler(service: WorkspaceApiService, token: str) -> type[BaseHTTPReque
                 self._send_json(401, {"error": "unauthorized"})
                 return
             path = urlparse(self.path).path
+            named = (self.headers.get(HEADER) or "").strip()
+            if path in _BODY_NAMED or path.startswith(_BODY_NAMED_PREFIXES):
+                service = served_service
+                in_body = body.get("business_id") if isinstance(body, Mapping) else None
+                in_body = in_body.strip() if isinstance(in_body, str) else ""
+                # A header that disagrees with the body, or names another
+                # business while the body names none (which would land in
+                # this worker's own workspace), is refused.
+                if named and named != (in_body or resolver.served_id):
+                    self._send_json(400, {"error": "business_mismatch"})
+                    return
+            elif path in _SERVED_ONLY:
+                service = served_service
+                if named and named != resolver.served_id:
+                    self._send_json(404, {"error": "unknown_business"})
+                    return
+            else:
+                service, refused, error = resolver.for_request(named)
+                if service is None:
+                    self._send_json(refused, error)
+                    return
             try:
                 if method == "GET" and path == "/internal/queue":
                     status, payload = service.queue()
@@ -2130,14 +2194,26 @@ def build_workspace_api_server(
         # provisioned hash (the pilot, hand-placed, has none and
         # behaves exactly as before).
         pin_hash = resolve_effective_pin_hash(env, bridge.config)
+        provisioner = _build_provisioner(env, bridge)
         service = WorkspaceApiService(
             bridge,
             pin_configured=pin_hash is not None,
             pin_hash=pin_hash,
-            provisioner=_build_provisioner(env, bridge),
+            provisioner=provisioner,
             env=env,
         )
-        handler = make_handler(service, settings.token or "")
+        # WP82a-2: each business from its own workspace, when switched on.
+        from .business_services import BusinessServices, production_factory
+
+        businesses = BusinessServices(
+            service,
+            env=os.environ if env is None else env,
+            registry=(provisioner.registry
+                      if provisioner is not None and resolve_business_registry(env)
+                      else None),
+            factory=production_factory(provisioner),
+        )
+        handler = make_handler(service, settings.token or "", businesses)
         try:
             return _DualStackServer(("::", settings.port), handler)
         except OSError:
