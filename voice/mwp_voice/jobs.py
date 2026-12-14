@@ -355,6 +355,25 @@ def _invoice_emails(config: Any, root: Path) -> dict[str, str]:
     return out
 
 
+def chase_subject(inv_id: Any) -> str:
+    """The chase reminder's subject (one place, so a call can check it)."""
+    return f"Invoice {inv_id} payment reminder"
+
+
+def chase_body(who: Any, inv_id: Any, amount: Any, due_date: Any, days_overdue: Any) -> str:
+    """The chase reminder's text. WP79e-1b-2 checks a queued draft against
+    it, so a draft edited since it was made is never sent in a batch."""
+    return (
+        f"Hi {who or 'there'},\n\n"
+        f"A friendly reminder that invoice {inv_id} for {amount} "
+        f"was due on {due_date} and is now "
+        f"{days_overdue} days overdue. If payment is "
+        "already on its way, thank you, and please ignore this "
+        "note. Otherwise, could you let us know when to expect "
+        "it?\n\nThank you."
+    )
+
+
 def queue_chase_draft(
     config: Any,
     root: Path,
@@ -385,18 +404,10 @@ def queue_chase_draft(
     inv_id = str(inv.get("id") or "")
     who = str(inv.get("counterparty") or "")
     amount = f"{inv.get('currency')} {core_five._money(inv.get('amount'))}"
-    body = (
-        f"Hi {who or 'there'},\n\n"
-        f"A friendly reminder that invoice {inv_id} for {amount} "
-        f"was due on {inv.get('due_date')} and is now "
-        f"{inv.get('days_overdue')} days overdue. If payment is "
-        "already on its way, thank you, and please ignore this "
-        "note. Otherwise, could you let us know when to expect "
-        "it?\n\nThank you."
-    )
+    body = chase_body(who, inv_id, amount, inv.get("due_date"), inv.get("days_overdue"))
     payload = {
         "to": email,
-        "subject": f"Invoice {inv_id} payment reminder",
+        "subject": chase_subject(inv_id),
         "body": body,
         "source": "invoice_chase",
         "invoice_id": inv_id,

@@ -274,7 +274,8 @@ class ApprovalGateway:
         self._config = config
         self._signer = signer
 
-    def confirm(self, action_id: str, decision: str, approver: str) -> dict[str, Any]:
+    def confirm(self, action_id: str, decision: str, approver: str,
+                reason: str | None = None) -> dict[str, Any]:
         import state_db
 
         if decision != "clear_yes":
@@ -291,7 +292,7 @@ class ApprovalGateway:
             self._config,
             action_id,
             approver=approver,
-            reason="voice call: read-back given, owner said yes",
+            reason=reason or "voice call: read-back given, owner said yes",
             signature=signature,
         )
         if not approved:

@@ -826,6 +826,11 @@ class _FreeAgent:
                 return await asyncio.to_thread(self._mwp_state.apply_routine)
 
             @function_tool()
+            async def read_back_run(self, which: str = "") -> str:
+                """Read back the reminders one routine run drafted, to send them all at once. Read its text word for word, then stop: the call itself hears the yes, asks for the PIN and sends. Never approves or sends anything itself."""
+                return await asyncio.to_thread(self._mwp_state.read_back_run, which)
+
+            @function_tool()
             async def remove_brief_question(self, question: str) -> str:
                 """Remove one of the owner's brief questions, by their words."""
                 return await asyncio.to_thread(self._mwp_state.remove_brief_question, question)
@@ -1584,6 +1589,7 @@ async def _entrypoint(ctx: Any) -> None:
             # owner's own transcribed words, classified by worker code.
             if getattr(event, "is_final", False):
                 state.note_owner_utterance(event.transcript)
+                _speak_announcements()
 
         session.on("user_input_transcribed", _on_owner_words)
         agent = _FreeAgent.build(
@@ -1640,6 +1646,38 @@ async def _entrypoint(ctx: Any) -> None:
     # never become speech, never enter a transcript, and are never
     # logged. On non-SIP calls the event simply never fires.
     dtmf_buffer = DtmfPinBuffer()
+    # WP79e-1b-2: the buffer starts empty for every new PIN step, so digits
+    # typed for one step can never complete another.
+    dtmf_step: list[Any] = [None]
+
+    def _speak_announcements() -> None:
+        # Lines the call itself must say (the batch's PIN prompt, a held
+        # batch, a wrong PIN): fixed words from worker code, never the model.
+        take = getattr(delivery_sink, "take_announcements", None)
+        if not callable(take):
+            return
+        for line in take():
+            session.say(line, allow_interruptions=True)
+
+    batch_tasks: set[Any] = set()
+
+    async def _batch_entry(digits: str) -> None:
+        # WP79e-1b-2: the batch's PIN, approve and send run off the call's
+        # audio thread (they take the routines lock and sign each draft).
+        try:
+            await asyncio.to_thread(delivery_sink.note_pin_entry, digits)
+            _speak_announcements()
+            if delivery_sink.batch_ready():
+                line = await asyncio.to_thread(delivery_sink.send_batch)
+                if line:
+                    session.say(line, allow_interruptions=True)
+        except Exception:  # noqa: BLE001 - logged; the drafts' states stay true
+            logger.exception("batch PIN entry failed")
+
+    def _start_batch_entry(digits: str) -> None:
+        task = asyncio.ensure_future(_batch_entry(digits))
+        batch_tasks.add(task)
+        task.add_done_callback(batch_tasks.discard)
 
     async def _speak_engine_result(result: Any) -> None:
         """Speak a scripted-engine result produced off the llm_node path.
@@ -1673,11 +1711,18 @@ async def _entrypoint(ctx: Any) -> None:
         if callable(reset):
             reset()
         if isinstance(delivery_sink, FreeCallState):
-            if delivery_sink.pin_pending_id is None:
+            step = delivery_sink.pin_pending_id
+            if step != dtmf_step[0]:
+                dtmf_buffer.reset()
+                dtmf_step[0] = step
+            if step is None:
                 return
             submitted = dtmf_buffer.feed(digit)
             if submitted is not None:
-                delivery_sink.note_pin_entry(submitted)
+                if str(step).startswith("run:"):
+                    _start_batch_entry(submitted)
+                else:
+                    delivery_sink.note_pin_entry(submitted)
         else:
             if getattr(delivery_sink, "state", "") != "await_pin":
                 return

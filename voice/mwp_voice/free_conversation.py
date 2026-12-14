@@ -355,6 +355,19 @@ class FreeCallState:
         # approval is waiting on its PIN step.
         self._pin_gate = pin_gate
         self._pin_pending_id: str | None = None
+        # WP79e-1b-2: one routine run's drafts read back as a list, its
+        # yes and PIN heard by worker code; lines the worker speaks itself;
+        # drafts approved and waiting for the worker to send them.
+        self._batch: dict[str, Any] | None = None
+        self._batch_held = False
+        self._batch_seq = 0
+        import threading as _threading
+
+        # The batch state is touched from the worker's event loop (the
+        # owner's words) and from tool and keypad threads: one lock.
+        self._batch_lock = _threading.RLock()
+        self._announce: list[str] = []
+        self._batch_send: dict[str, Any] | None = None
 
     @property
     def pin_pending_id(self) -> str | None:
@@ -398,6 +411,8 @@ class FreeCallState:
         routine question (WP79e-1b-1).
         """
         self._readback_delivered = False
+        if self._batch is not None and not self._batch["pin_open"]:
+            self._batch["heard"] = False
         if self.brief_via == "call":
             try:
                 import time
@@ -419,6 +434,7 @@ class FreeCallState:
         """
         self._switch_heard(text, interrupted)  # WP79g-3a: the switch question
         self._routine_heard(text, interrupted)  # WP79e-1b-1: a routine question
+        self._batch_heard(text, interrupted)    # WP79e-1b-2: a run's list
         if interrupted or self._readback_delivered:
             return False
         if self.pending_readback_id is None:
@@ -435,6 +451,10 @@ class FreeCallState:
         """A read-back is now outstanding for this action, undelivered."""
         self.pending_readback_id = action_id
         self._readback_delivered = False
+        # WP79e-1b-2: a new read-back closes any PIN step still open, so a
+        # PIN typed now can only ever be for what was just read.
+        self._pin_pending_id = None
+        self._batch = None
         # WP63: the call watches every item it discussed, so it can say
         # when one goes through or fails in the app.
         if action_id not in self.discussed_ids:
@@ -493,6 +513,8 @@ class FreeCallState:
         self.heard_owner(text)  # WP79c-2: brief questions need the owner's own yes too
         if not self.caller_verified:
             return None
+        if self._batch is not None:
+            return self._batch_utterance(text)
         if self._pin_pending_id is not None:
             return self._note_pin_utterance(self._pin_pending_id, text)
         action_id = self.pending_readback_id
@@ -590,6 +612,8 @@ class FreeCallState:
         gate = self._pin_gate
         if action_id is None or gate is None:
             return None
+        if self._batch is not None and self._batch["pin_open"]:
+            return self._batch_pin(digits)
         return self._judge_pin(action_id, gate.check_digits(action_id, digits))
 
     def _judge_pin(self, action_id: str, check: Any) -> str | None:
@@ -1199,6 +1223,289 @@ class FreeCallState:
             return f"Nothing changed. Say: \"{exc.message}\""
         return f"Say: \"{line}\""
 
+    # -- one run's reminders with one yes and one PIN (WP79e-1b-2) --------
+
+    def take_announcements(self) -> list[str]:
+        """Lines the worker speaks itself (the PIN prompt, a held batch)."""
+        out, self._announce = self._announce, []
+        return out
+
+    def batch_ready(self) -> bool:
+        """Drafts approved by the PIN, waiting for the worker to send."""
+        return self._batch_send is not None
+
+    def _close_batch(self) -> None:
+        if self._batch is not None and self._batch["pin_open"]:
+            self._pin_pending_id = None
+        self._batch = None
+
+    def _batch_heard(self, text: str, interrupted: bool) -> None:
+        from . import batch_call as bc
+
+        b = self._batch
+        if b is None or interrupted or b["heard"] or b["pin_open"]:
+            return
+        if bc.heard_in(b["items"], text, b["text"]):
+            b["heard"] = True
+
+    def _batch_refusal(self, n: int, ids: list[str], who: dict[str, str]) -> str | None:
+        """Why this call cannot take a PIN for these drafts now, or None."""
+        from . import batch_call as bc
+
+        gate = self._pin_gate
+        if gate is None:
+            return bc.NO_GATE
+        if not gate.configured:
+            return bc.NO_PIN
+        if gate.account_locked():
+            return bc.LOCKED
+        held = gate.batch_held(ids)
+        if held is not None:
+            return bc.held_line(who[held]) if who.get(held) else bc.HELD_SOME
+        if self._batch_held:
+            return bc.held_now(n)
+        if not self._keypad_available:
+            return bc.in_app(n)
+        return None
+
+    def read_back_run(self, which: str = "") -> str:
+        """Read back one routine run's waiting reminders, to send them all
+        with one yes and the keypad PIN. The call hears the yes and the PIN
+        itself; this tool never approves or sends."""
+        from . import batch_call as bc
+        from . import routines as rt
+
+        if (refusal := self._refused()) is not None:
+            return refusal
+        if not bc.on():
+            return f"Say: \"{bc.FLAG_OFF}\""
+        with self._batch_lock:
+            return self._read_back_run(which)
+
+    def _read_back_run(self, which: str) -> str:
+        from . import batch_call as bc
+        from . import routines as rt
+
+        if self._pin_pending_id is not None:            # one PIN step at a time
+            return f"Say: \"{bc.FINISH_FIRST}\""
+        ctx = self._routine_ctx()
+        if ctx is None:
+            return "Say: \"I couldn't reach your routines just now. Nothing has gone out.\""
+        store = ctx[0]
+        bridge = self._bridge
+        candidates = [r for r in store.all()
+                      if rt.waiting_items(bridge.root, bridge.config, r,
+                                          state_of=bridge.action_state)]
+        if not candidates:
+            return f"Say: \"{bc.NOTHING}\""
+        try:
+            routine = rv_pick(candidates, which)
+        except ValueError as exc:
+            return f"Nothing has gone out. Ask or say: \"{exc}\""
+        items, edited, cleared = bc.offered(bridge, routine)
+        if not items:
+            said = " ".join(x for x in (bc.cleared_line(cleared),
+                                        bc.ALL_EDITED if edited else "") if x) or bc.NOTHING
+            return f"Say: \"{said}\""
+        if len(items) > bc.CALL_MAX:
+            return f"Say: \"{bc.too_many(len(items))}\""
+        ids = [i["id"] for i in items]
+        refusal = self._batch_refusal(len(items), ids, {i["id"]: i["who"] for i in items})
+        if refusal is not None:
+            return f"Say: \"{refusal}\""
+        text = bc.readback(routine, items, edited, cleared)
+        self.pending_readback_id = None
+        self._readback_delivered = False
+        self._pin_pending_id = None
+        self._batch = {"routine_id": str(routine.get("id")),
+                       "run_id": str((routine.get("last_run") or {}).get("run_id") or ""),
+                       "items": items, "text": text, "heard": False, "pin_open": False}
+        for action_id in ids:
+            if action_id not in self.discussed_ids:
+                self.discussed_ids.append(action_id)
+        return ("Read this to the owner word for word, every address and subject exactly as "
+                "written, then stop and wait. The call hears their answer itself:\n" + text)
+
+    def _batch_utterance(self, text: str) -> None:
+        """The owner spoke while a run's list is open (worker code only)."""
+        with self._batch_lock:
+            return self._batch_utterance_locked(text)
+
+    def _batch_utterance_locked(self, text: str) -> None:
+        from . import batch_call as bc
+
+        b = self._batch
+        assert b is not None
+        n, ids = len(b["items"]), [i["id"] for i in b["items"]]
+        decision = classify_decision(text)
+        gate = self._pin_gate
+        if b["pin_open"]:
+            if decision == "clear_no":
+                self._close_batch()
+                self._announce.append("Okay. Nothing has gone out.")
+                return None
+            if gate is None:
+                self._close_batch()
+                return None
+            # Anything said during the PIN step is a wrong try, as for one item.
+            self._batch_judged(gate.check_batch(ids, None, spoken=True), n)
+            return None
+        if decision == "clear_no":
+            self._close_batch()
+            return None
+        if not b["heard"]:
+            return None             # said over the list, or before it: never counts
+        if bc.exact_yes(text, n):
+            refusal = self._batch_refusal(n, ids, {i["id"]: i["who"] for i in b["items"]})
+            if refusal is not None or gate is None:
+                self._close_batch()
+                self._announce.append(refusal or bc.NO_GATE)
+                return None
+            for action_id in ids:
+                gate.begin(action_id)
+            b["pin_open"] = True
+            # A fresh key per PIN step: the worker's keypad buffer starts
+            # empty for each, so old digits never carry into a new step.
+            self._batch_seq += 1
+            self._pin_pending_id = f"{bc.KEY_PREFIX}{b['run_id']}:{self._batch_seq}"
+            self._announce.append(bc.pin_prompt(n))
+            return None
+        if decision == "clear_yes" or "yes" in text.lower().split():
+            self._announce.append(bc.which(n))
+        return None
+
+    def _batch_judged(self, check: Any, n: int) -> None:
+        from . import batch_call as bc
+
+        if check.verified:
+            return
+        if check.held:
+            if not check.account_locked:
+                self._batch_held = True
+            self._close_batch()
+            self._announce.append(bc.LOCKED if check.account_locked else bc.held_now(n))
+            return
+        self._announce.append(bc.wrong_pin(check.attempts_left, check.spoken_refused))
+
+    def _batch_pin(self, digits: str) -> None:
+        """A keypad PIN for the open list (worker code only; the worker runs
+        it off the call's audio thread)."""
+        with self._batch_lock:
+            b = self._batch
+            gate = self._pin_gate
+            if b is None or gate is None or not b["pin_open"]:
+                return None
+            n, ids = len(b["items"]), [i["id"] for i in b["items"]]
+            check = gate.check_batch(ids, digits)
+            if not check.verified:
+                self._batch_judged(check, n)
+                return None
+            self._close_batch()
+        try:
+            self._batch_approve(b)
+        except Exception:  # noqa: BLE001 - never silent: say nothing more was approved
+            self._announce.append(bc_nothing_approved(b))
+        return None
+
+    def _batch_approve(self, b: dict[str, Any]) -> None:
+        """Under the routines lock: the list must be exactly what was read
+        back, then each draft gets the gateway's clear yes. Nothing is
+        sent here; the worker sends what was approved."""
+        from . import batch_call as bc
+        from . import routines as rt
+
+        from .foundation_bridge import ApprovalRefused as _Refused
+
+        ctx = self._routine_ctx()
+        if ctx is None:
+            self._announce.append(bc.CHANGED)
+            return
+        store = ctx[0]
+        n = len(b["items"])
+        reason = (f"voice call: batch of {n} from routine run {b['run_id']}, read back, "
+                  "owner said yes, keypad PIN verified")
+        approved: list[str] = []
+        routine: Any = None
+        try:
+            self._batch_approve_locked(b, store, reason, approved)
+        except Exception:  # noqa: BLE001 - stop; what was approved is still sent
+            if not approved:
+                self._announce.append(bc_nothing_approved(b))
+                return
+        if self._batch_send is None and approved:
+            self._batch_send = {"items": b["items"], "approved": approved,
+                                "routine": self._routine_of(store, b)}
+
+    def _routine_of(self, store: Any, b: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return dict(next((r for r in store.all() if str(r.get("id")) == b["routine_id"]),
+                             {}))
+        except Exception:  # noqa: BLE001 - the next-run day is a courtesy
+            return {}
+
+    def _batch_approve_locked(self, b: dict[str, Any], store: Any, reason: str,
+                              approved: list[str]) -> None:
+        from . import batch_call as bc
+        from . import routines as rt
+
+        from .foundation_bridge import ApprovalRefused as _Refused
+
+        with rt._file_locked(store.path):
+            routine = next((r for r in store._load()["routines"]
+                            if str(r.get("id")) == b["routine_id"]), None)
+            if (routine is None
+                    or str((routine.get("last_run") or {}).get("run_id") or "") != b["run_id"]):
+                self._announce.append(bc.CHANGED)
+                return
+            now_items, _, _ = bc.offered(self._bridge, routine)
+            if not bc.same(b["items"], now_items):
+                self._announce.append(bc.CHANGED)
+                return
+            for item in b["items"]:
+                try:
+                    self._bridge.gateway.confirm(item["id"], "clear_yes", self.owner_name,
+                                                 reason=reason)
+                except _Refused:
+                    break                     # stop: approve nothing more
+                approved.append(item["id"])
+        self._batch_send = {"items": b["items"], "approved": approved,
+                            "routine": dict(routine)}
+        if not approved:
+            self._batch_send = None
+            self._announce.append(bc_nothing_approved(b))
+
+    def send_batch(self) -> str:
+        """Send the drafts the PIN approved, one by one, through the same
+        guarded execute as one item. Returns the line to say (worker code)."""
+        from datetime import datetime, timezone
+
+        from . import batch_call as bc
+        from . import routines as rt
+
+        job, self._batch_send = self._batch_send, None
+        if job is None:
+            return ""
+        results: dict[str, tuple[bool, str]] = {}
+        for item in job["items"]:
+            if item["id"] not in job["approved"]:
+                results[item["id"]] = (False, bc.NOT_APPROVED)
+                continue
+            self.run_on_call.add(item["id"])
+            try:
+                outcome = self._bridge.execute(item["id"])
+                results[item["id"]] = (bool(outcome.ok), "")
+            except Exception:  # noqa: BLE001 - a failed send is final; say so plainly
+                results[item["id"]] = (False, "")
+        next_day = ""
+        try:
+            ctx = self._routine_ctx()
+            if ctx is not None:
+                first = rt.next_run(job["routine"], datetime.now(timezone.utc), ctx[2])
+                next_day = rt.day_words(first) if first else ""
+        except Exception:  # noqa: BLE001 - the day is a courtesy
+            next_day = ""
+        return bc.sent_line(job["items"], results, next_day)
+
     def switch_app_change(self, app: str = "", change: str = "", on: Any = None) -> str:
         """Turn one kind of change on or off for this business."""
         import time
@@ -1624,6 +1931,8 @@ class FreeCallState:
             self._readback_delivered = False
         if self._pin_pending_id == action_id:
             self._pin_pending_id = None
+        if self._batch is not None and any(i["id"] == action_id for i in self._batch["items"]):
+            self._close_batch()
         if self._bridge.cancel(action_id):
             return f"Action {action_id} is cancelled. It can never be sent now."
         state = self._bridge.action_state(action_id)
@@ -1659,8 +1968,22 @@ def _hub_line() -> str:
 
 def _routines_line() -> str:
     from .routine_voice import prompt_line
+    from .batch_call import prompt_line as batch_line
 
-    return prompt_line()
+    return prompt_line() + batch_line()
+
+
+def bc_nothing_approved(b: Any) -> str:
+    from . import batch_call as bc
+
+    items = list((b or {}).get("items") or []) or [{"id": "x", "who": ""}]
+    return bc.sent_line(items, {i["id"]: (False, bc.NOT_APPROVED) for i in items})
+
+
+def rv_pick(routines: Any, which: Any) -> Any:
+    from .routine_voice import pick
+
+    return pick(routines, which)
 
 
 def _switches_line() -> str:

@@ -2010,7 +2010,7 @@ Until the proof runs, report WP79g-1 as built, not proven.
 | The Settings card: "What WorkPal can change", one switch per kind, "2 of 4 on" per app, "Not ready yet. Coming the week of …", "Paused by WorkPal…", and a confirm before turning off when something is waiting | WP79g-2 (built) | the week of 2026-12-21 |
 | Turning a kind on or off on a call or in Slack ("turn off QuickBooks messages"); until then the call says where in Settings | WP79g-3a | the week of 2026-12-28 |
 | A lock that also covers a second process | WP79g-2 (built) | the week of 2026-12-21 |
-| A standing yes for recurring work: one yes per run, covering only the drafts read back by name and amount; never a yes for a future run | WP79e-1 (built: the batch yes in the app); on a call WP79e-1b-2 | the week of 2026-12-28 |
+| A standing yes for recurring work: one yes per run, covering only the drafts read back by name and amount; never a yes for a future run | WP79e-1 (built: the batch yes in the app); on a call WP79e-1b-2 (built, not proven; see below) | live after PRs #50, #53 and #59 merge |
 
 ### WP79g-2: the owner's switch card in Settings (the week of 2026-12-21)
 
@@ -2355,7 +2355,7 @@ Until the proof runs, report WP79e-1 as built, not proven.
 | Gap | WP | Date |
 |---|---|---|
 | Setting up, pausing and removing a routine on a call (the voice read-back) | WP79e-1b-1 | built, not proven; see below. Live after PRs #50 and #53 merge |
-| The batch yes on a call: each reminder read by name, amount and the recipient's first name, then "Type your PIN on your keypad, then press # to send all three." (today: one by one on a call) | WP79e-1b-2, with its own security review and its own flag | the week of 2026-12-28 |
+| The batch yes on a call: each reminder read by its exact address, subject and amount, then "Type your PIN on your keypad, then press # to send all three." (today: one by one on a call) | WP79e-1b-2 | built, not proven; see below. Live after PRs #50, #53 and #59 merge |
 | Setting up a routine in Slack with a typed yes (needs the typed-yes hold from WP79g-3a, PR #50) | WP79e-1b-1 | built, not proven; see below. Live after PRs #50 and #53 merge |
 | A Slack notice for a business other than the one this worker serves, in registry mode (the Slack token is the worker's own; today: the card and the next call carry it) | WP79e-1b-3 | the week of 2026-12-28 |
 | Changing a routine's schedule in place (today: remove it and set up a new one) | WP79e-1b-1 | built on a call and in Slack; see below. The app card's own edit stays remove-and-add until WP79e-1b-3, the week of 2026-12-28 |
@@ -2442,11 +2442,126 @@ the flag first, and the question lapses after 10 minutes.
 
 | Gap | WP | Date |
 |---|---|---|
-| The batch yes on a call, PIN typed on the keypad (never spoken; refused on an in-app call) | WP79e-1b-2 | the week of 2026-12-28 |
+| The batch yes on a call, PIN typed on the keypad (never spoken; refused on an in-app call) | WP79e-1b-2 | built, not proven; see below |
 | A Slack notice for another business in registry mode, Home waiting drafts, stop after two turn-downs, Slack DM retry | WP79e-1b-3 | the week of 2026-12-28 |
 | Every other week ("I can't do every other week yet. Every Monday at 9 instead?") | WP79e-1c | the week of 2027-01-04 |
 | Days 29 to 31 of the month (today: "The 28th instead?") | WP79e-1c | the week of 2027-01-04 |
 | More than 10 routines per business (today: "You have ten routines, the most I can keep. Remove one first, then ask me again.") | WP79e-2 | the week of 2027-01-04 |
+
+### WP79e-1b-2: send one run's reminders on a call with one yes and the keypad PIN (built 2026-12-13)
+
+After a routine run drafts reminders, the owner can send them all from a
+call, instead of one by one:
+
+> Your Monday invoice chase drafted three reminders. First, Acme: $1,200.00,
+> to dana@acme.com, subject Invoice INV-1042 payment reminder. Second, ...
+> Send all three?
+> Owner: "Send all three."
+> Type your PIN on your keypad, then press # to send all three. Don't say
+> anything until you press #. Anything you say counts as a wrong try.
+> Sent all three. Your invoice chase runs again Monday the 28th.
+
+- **Every reminder is read by its exact address, its exact subject and its
+  amount**, as queued. The list counts as heard only when one turn that
+  played to the end carried the whole read-back word for word, so each
+  address, subject and amount sits on its own line, in order. A yes said over
+  it, before it, or after a paraphrase does nothing. "Are you still
+  there?" makes it unheard again.
+- **Only an exact yes counts**: "yes", "yeah", "yep", "go ahead", "send
+  them", "send it", "send both", "send all three". "Yes but skip Cole" gets
+  "I can send all three, or go one by one. Which?" and the list stays open.
+- **The PIN is always needed, typed on the keypad.** A spoken PIN never
+  counts. Anything said during the PIN step counts as a wrong try, as for
+  one item ("That counts as a try, because I heard you speak. Type your PIN,
+  then press #. You have 2 tries left."). Saying no cancels and costs no try:
+  "Okay. Nothing has gone out." A wrong try counts against every reminder in
+  the list, so a
+  batch never buys extra guesses. Three wrong: every reminder is held, the
+  batch never reopens on that call, and the next call refuses it. The app
+  can still approve each one.
+- **The call is stricter than the app on purpose.** The app's Send all asks
+  for the PIN only for a critical reminder, because the owner is signed in
+  there. The call always asks. Don't "fix" this.
+- **Only what the chase made is offered**: still waiting, an email, from
+  this run, the text still the chase's own for that invoice (the customer's
+  name, the amount and the invoice's due date; only the days-overdue figure
+  is as written when it was drafted), the invoice still overdue. An edited
+  reminder is left out and said: "Cole's reminder was changed, so it isn't
+  in this batch. I'll ask about it on its own." A reminder whose invoice is
+  no longer overdue is left out and said: "Acme's invoice isn't overdue
+  anymore, so I left that reminder out."
+- **Five at most on a call.** More: "Your invoice chase drafted seven
+  reminders. That's too many to read out on a call. Tap Send all seven in
+  the app, or we can go one by one."
+- **After the PIN the list is read again under the routines lock.** If any
+  reminder was approved, changed, cancelled or added since the read-back,
+  nothing is approved: "The list changed since I read it, so nothing went
+  out. Want me to read it again?" Each reminder then gets the gateway's
+  signed yes, with the reason naming the run, the count and the keypad
+  PIN. If one is refused or anything fails, no more are approved; the ones
+  already approved (the owner said yes to them) are still sent, and the
+  rest are said plainly: "Sent one of three. Bloom's and Cole's didn't go
+  out: I couldn't approve them. Check them in the app."
+- **The call's own code sends**, one by one through the same guarded send
+  as one item, and says what happened from each recorded outcome. A failed
+  send is final and never retried: "Sent two of three. Cole's may not have
+  gone: the email service didn't confirm it. Check your Sent mail before
+  trying again." Sending starts as soon as the PIN is accepted and carries
+  on if the call drops: each reminder ends up sent, or approved and unsent,
+  never sent twice, and Approvals shows its true state. The PIN, approve
+  and send run off the call's audio thread.
+- **Refused, with no read-back**: an unverified caller; no PIN set ("Sending
+  these needs your call PIN, and you haven't set one. Set it in the app's
+  Settings. Nothing has gone out."); PIN approvals locked; a reminder held
+  from wrong PINs; an in-app call ("Sending all three needs your PIN, and
+  this call has no keypad. Tap Send all three in the app. Nothing goes out
+  until you do."); this call can't take a PIN ("I can't send these
+  together on this call. Nothing has gone out. We can go one by one, or tap
+  Send all in the app."); a PIN step already open ("First, let's finish this
+  one. Type your PIN, then press #.").
+- Free mode only. Slack never sends.
+
+**Flag:** `MWP_ROUTINES_BATCH_CALL=1`, which needs `MWP_ROUTINES_VOICE=1`
+and `MWP_ROUTINES=1`. Off: "I can go through them one by one, or you can
+send them all at once in the app." One by one is unchanged.
+
+**Deploy order:** PRs #50, #53, #59, then this PR, with the flag unset.
+Prove WP79e-1b-1. Then set `MWP_ROUTINES_BATCH_CALL=1` on the worker.
+RoseDen confirms which service reads the routine flags and the PIN stores.
+
+**Proof** (MetaMuse, on Railway, test addresses only). Until it runs,
+report WP79e-1b-2 as built, not proven.
+1. Let the routine draft two or three reminders to test addresses, one
+   with an address like dana@acme-billing.test. Confirm the voice says
+   "at", "dot" and "dash" in it.
+2. Call in: "send my invoice reminders". Hear each by address, subject and
+   amount. Say yes over it: nothing. Let it finish, say "send all three",
+   type the PIN: each sends; Sent mail shows them; Approvals is empty; the
+   audit shows pin_verified, a yes naming the batch, and an execution on
+   each reminder.
+3. Again, with a wrong PIN three times: nothing sent. The next call refuses
+   the batch; the app still approves each one.
+4. Approve one reminder in the app between the read-back and the PIN:
+   nothing approved, and the "list changed" line.
+5. Hang up right after the PIN: each reminder is sent, or approved and
+   unsent, never sent twice; Approvals shows its true state.
+6. With PIN approvals locked: refused with no read-back. In-app call:
+   refused with the line.
+7. Unset the flag: the off line; one by one still works.
+
+**Rollback:** unset `MWP_ROUTINES_BATCH_CALL` and restart the worker.
+Reminders already approved stay approved and show in Approvals; cancel any
+there that should not go. RoseDen checks the PIN attempt store survives a
+restart (a held batch depends on it) and whether anything sends approved
+actions in the background.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| "All but Cole" on a call (today: "I can send all three, or go one by one. Which?") | WP79e-2 | the week of 2027-01-04 |
+| Sending six to ten at once on a call (today: the app's Send all; Lindy and MyCo have no batch on a call) | WP79e-2 | the week of 2027-01-04 |
+| Sending a batch from Slack | Never: Slack carries no PIN. By design | |
 
 ## Deliberately later
 

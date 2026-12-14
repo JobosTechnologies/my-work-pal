@@ -103,7 +103,7 @@ import time
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Protocol, Sequence
 
 # The foundation risk level that makes an approval critical. Kept as a
 # named constant so the mapping is one obvious line: action_risk rates
@@ -598,6 +598,70 @@ class PinGate:
     def _persist(self) -> None:
         if self._store is not None:
             self._store.save(dict(self._attempts))
+
+    # -- one PIN for one routine run's drafts (WP79e-1b-2) -----------------
+
+    def batch_held(self, action_ids: Sequence[str]) -> str | None:
+        """The first draft whose own attempts are spent, or None.
+
+        A batch is held when any of its drafts is: "held" means the same
+        on a call and in the app, item by item.
+        """
+        with _STORE_LOCK:
+            self._refresh()
+            for action_id in action_ids:
+                if self._attempts.get(action_id, 0) >= self._max_attempts:
+                    return action_id
+        return None
+
+    def check_batch(self, action_ids: Sequence[str], digits: str | None, *,
+                    spoken: bool = False) -> PinCheck:
+        """Judge one PIN entry for every draft of a batch at once.
+
+        Keypad digits only can verify; a spoken attempt is refused unjudged,
+        as for one item. A failure is charged to EACH draft's own counter
+        (and once to the account), so a batch never buys extra guesses: it
+        holds when any draft reaches the limit. A match clears each draft's
+        counter and is recorded on each draft.
+        """
+        ids = [str(i) for i in action_ids if i]
+        with _STORE_LOCK:
+            self._refresh()
+            if not ids or any(self._attempts.get(i, 0) >= self._max_attempts for i in ids):
+                return PinCheck(verified=False, held=True, heard_digits=digits is not None,
+                                attempts_left=0, spoken_refused=spoken)
+            if self.account_locked():
+                return PinCheck(verified=False, held=True, heard_digits=digits is not None,
+                                attempts_left=0, spoken_refused=spoken, account_locked=True)
+            if (not spoken and digits is not None and digits.isdigit()
+                    and verify_pin_hash(self._stored_hash, digits)):
+                for action_id in ids:
+                    self._attempts.pop(action_id, None)
+                    self._record(action_id, "pin_verified",
+                                 f"PIN matched on the call, for a batch of {len(ids)}")
+                self._persist()
+                self._clear_account_failures()
+                return PinCheck(verified=True, held=False, heard_digits=True,
+                                attempts_left=self._max_attempts)
+            used = 0
+            for action_id in ids:
+                n = self._attempts.get(action_id, 0) + 1
+                self._attempts[action_id] = n
+                used = max(used, n)
+                self._record(action_id, "pin_failed",
+                             f"batch attempt: {n} of {self._max_attempts} did not match")
+            self._persist()
+            self._register_account_failure(ids[0])
+            locked_now = self.account_locked()
+            if used >= self._max_attempts:
+                for action_id in ids:
+                    self._record(action_id, "pin_hold",
+                                 "batch held after failed PIN attempts; item left waiting")
+                return PinCheck(verified=False, held=True, heard_digits=digits is not None,
+                                attempts_left=0, spoken_refused=spoken, account_locked=locked_now)
+            return PinCheck(verified=False, held=locked_now, heard_digits=digits is not None,
+                            attempts_left=max(self._max_attempts - used, 0),
+                            spoken_refused=spoken, account_locked=locked_now)
 
     def _refresh(self) -> None:
         """Re-read the persisted counts before changing them (WP51).
