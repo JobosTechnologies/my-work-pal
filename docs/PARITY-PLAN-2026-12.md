@@ -2741,6 +2741,77 @@ be left on the volume.
 | A new pause within 24 hours of the last one clearing is not announced to the owner on Slack again (support is emailed, up to 3 per stretch; the refusal and the morning brief still tell the owner) | WP79e-1b-2d (signed PIN record, and pause-notice follow-ups) | the week of 2027-01-11 |
 | The owner DM waits for a tick: up to 5 minutes, or one more tick when a long daily run holds the driver | WP79e-1b-2d (signed PIN record, and pause-notice follow-ups) | the week of 2027-01-11 |
 
+## WP82: one account, several businesses; then the phone guard, gated on verification
+
+Owner decision 2026-12-13 (Ibrahim, RoseDen, ChatGPT): one sign-in holds
+several businesses, each a sealed workspace (its own data, connections,
+books and approvals); the account is only the identity. Build-only: no
+production switch is set, and the real pilot workspace and the owner's
+second account are not touched. Tests use two dummy businesses.
+
+Order (product, program and security reviews of the plan, 2026-12-13):
+
+| Part | What | Flag | Date |
+|---|---|---|---|
+| WP82a-1 | The account store holds several businesses. No behaviour change | none (store only) | built 2026-12-13 |
+| WP82a-2 | The worker serves each business from its own workspace; a business-scoped request without its business is refused, never answered from the pilot | `MWP_MULTI_BUSINESS` | the week of 2026-12-21 |
+| WP82a-3 | The app: switcher, add a business, every request bound to one business, the owner's A/B release test over real HTTP | `MWP_MULTI_BUSINESS` | the week of 2026-12-21 |
+| WP82d | Daily brief, Slack, meeting chat and the meeting bot per business | `MWP_MULTI_BUSINESS` | the week of 2027-01-04 |
+| WP82b | Calls pick the business: caller ID only a hint, "which business?" after the caller is verified, an ambiguous number never guessed; one app voice room per business | `MWP_MULTI_BUSINESS` | the week of 2027-01-11 |
+| WP82c | Phone verification by code (a short call first; text needs 10DLC) and the duplicate guard, both dark and released together | `MWP_PHONE_VERIFY`, `MWP_PHONE_GUARD` | the week of 2027-01-18 |
+
+`MWP_MULTI_BUSINESS` stays unset in production until WP82a, WP82d and
+WP82b have all landed; it may be set on staging only.
+
+### WP82a-1: the account store holds several businesses (built 2026-12-13)
+
+- The account's first business stays in `businesses` (one row per
+  owner), the store of record it always was. Further businesses go in a
+  new `extra_businesses` table (`business_id` primary key, `owner_id`,
+  `record`, `created_at`). Owners gain a nullable `active_business_id`.
+- New store calls: every business of an account (first, then in the
+  order added), one business by id for this account only, add a
+  business (ids of the exact `biz_` + 32 hex shape, unique across both
+  tables and every account, checked on sign-up too; at most 5
+  businesses per account), switch, and the active business (the first
+  when unset; a stale one falls back to the first and is cleared).
+- A save is written where the business lives, by business id and owner
+  together; a record for a business the account doesn't hold is refused,
+  never written over the first. The Stripe lookup searches both tables.
+- Nothing routes to these calls yet: `get_business` still returns the
+  first business, so the app, the worker and calls behave exactly as
+  today.
+
+**Deploy:** web only; no env var, no worker deploy. Order: (1) deploy
+to staging; (2) MetaMuse runs the proof below; (3) RoseDen backs up the
+production accounts SQLite file (`MWP_ACCOUNTS_DB`) on the volume; (4)
+RoseDen merges to `railway-web`. The new table and column are added on
+open; old code ignores them. RoseDen confirms staging has its own
+accounts file, separate from production.
+
+**Rollback:** revert and redeploy the web. Code from before WP82 reads
+and writes `businesses` unchanged. Further businesses (none exist until
+WP82a-3 is on) would be hidden but kept, and come back on a redeploy.
+The added table and column stay and are harmless. Restore the backup
+only if the accounts file is damaged: that loses any sign-ups and
+settings saved since the backup.
+
+**Proof** (MetaMuse on staging, then production after merge): the
+pilot signs in and sees its own business; one approval, one settings
+save and the billing page work as before. RoseDen confirms on the volume
+that the accounts file has an empty `extra_businesses` table, a new
+`active_business_id` column on owners, and the same number of
+`businesses` rows as the backup.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| A second business can't be added, switched to or used yet | WP82a-2, WP82a-3 | the week of 2026-12-21 |
+| Billing per business: each business has its own flat plan (no per-seat or usage pricing) and starts on Free (product); whether a second business gets its own 14-day trial is the owner's call, open. Until then the add flow stays off | WP82a-3 | the week of 2026-12-21 |
+| At most 5 businesses per account | WP82e (more per account, on request) | the week of 2027-02-01 |
+| Moving a business between accounts (needs a transfer plan for connected apps, pending approvals and scheduled calls) | WP83 | not scheduled; owner's instruction |
+
 ## Deliberately later
 
 - The text channel (SMS, iMessage, WhatsApp), by the owner's decision on

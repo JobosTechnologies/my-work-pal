@@ -677,6 +677,12 @@ def normalize_profile(provider_name: str, raw: dict) -> dict:
 # ---------------------------------------------------------------------------
 # The accounts store
 
+# WP82a-1: businesses one account may hold (the first plus further ones).
+MAX_BUSINESSES_PER_ACCOUNT = 5
+# The only business id shape the store accepts for a further business: the
+# id becomes a workspace directory name, so it must never carry a path.
+BUSINESS_ID_RE = re.compile(r"biz_[0-9a-f]{32}")
+
 
 def new_business_record(
     *, business_id: str, business_name: str, workspace_root: str, owner_name: str
@@ -745,8 +751,23 @@ class AccountStore:
                     owner_id TEXT PRIMARY KEY REFERENCES owners (id),
                     record TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS extra_businesses (
+                    business_id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL REFERENCES owners (id),
+                    record TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS extra_businesses_by_owner
+                    ON extra_businesses (owner_id, created_at);
                 """
             )
+            # WP82a-1: an account's FIRST business stays in ``businesses``
+            # (one row per owner, the store of record it always was), so
+            # code from before WP82 reads and writes it unchanged and a
+            # revert and redeploy can never roll its billing, PIN or
+            # provisioning back. Only further businesses live in
+            # ``extra_businesses``; old code ignores them (hidden, kept).
+            self._add_owner_column(conn, "active_business_id", "TEXT")
             # WP52: the server-side session version. A database from
             # before WP52 gains the column at 0, which is exactly the
             # version an unversioned cookie counts as, so nobody is
@@ -767,6 +788,19 @@ class AccountStore:
                     }
                     if "session_version" not in columns:
                         raise
+
+    @staticmethod
+    def _add_owner_column(conn: sqlite3.Connection, name: str, decl: str) -> None:
+        """Add one owners column if missing; tolerant of a racing deploy."""
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(owners)")}
+        if name in columns:
+            return
+        try:
+            conn.execute(f"ALTER TABLE owners ADD COLUMN {name} {decl}")
+        except sqlite3.OperationalError:
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(owners)")}
+            if name not in columns:
+                raise
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=10)
@@ -806,8 +840,123 @@ class AccountStore:
 
     def count_businesses(self) -> int:
         with self._connect() as conn:
-            row = conn.execute("SELECT COUNT(*) AS n FROM businesses").fetchone()
-        return int(row["n"])
+            first = conn.execute("SELECT COUNT(*) AS n FROM businesses").fetchone()
+            extra = conn.execute("SELECT COUNT(*) AS n FROM extra_businesses").fetchone()
+        return int(first["n"]) + int(extra["n"])
+
+    # -- several businesses per account (WP82a-1) ---------------------------
+    # The store only. Nothing here is reachable from a route until
+    # WP82a-3, behind MWP_MULTI_BUSINESS; ``get_business`` still returns
+    # the account's first business, exactly as before.
+
+    def businesses_for(self, owner_id: str) -> list[dict]:
+        """Every business this account holds: the first, then the rest in
+        the order they were added."""
+        out: list[dict] = []
+        with self._connect() as conn:
+            first = conn.execute(
+                "SELECT record FROM businesses WHERE owner_id = ?", (owner_id,)
+            ).fetchone()
+            rest = conn.execute(
+                "SELECT record FROM extra_businesses WHERE owner_id = ?"
+                " ORDER BY created_at, rowid",
+                (owner_id,),
+            ).fetchall()
+        for row in ([first] if first else []) + list(rest):
+            try:
+                out.append(json.loads(row["record"]))
+            except ValueError:
+                import logging
+
+                logging.getLogger(__name__).warning(
+                    "accounts store: a business record could not be read; skipped")
+                continue
+        return out
+
+    def business_by_id(self, owner_id: str, business_id: str) -> dict | None:
+        """This account's business with this id, or None (never another
+        account's, whatever the id)."""
+        if not owner_id or not business_id:
+            return None
+        for record in self.businesses_for(owner_id):
+            if record.get("business_id") == business_id:
+                return record
+        return None
+
+    def add_business(self, owner_id: str, business: dict, *, created_at: str) -> bool:
+        """Add a further business to an account. False when the account is
+        unknown, the id is missing or taken, or the account is at its cap."""
+        business_id = business.get("business_id") if isinstance(business, dict) else None
+        if not isinstance(business_id, str) or not BUSINESS_ID_RE.fullmatch(business_id):
+            return False
+        with self._lock, self._connect() as conn:
+            if not conn.execute("SELECT 1 FROM owners WHERE id = ?", (owner_id,)).fetchone():
+                return False
+            if self._business_id_taken(conn, business_id):
+                return False
+            first = conn.execute(
+                "SELECT COUNT(*) AS n FROM businesses WHERE owner_id = ?", (owner_id,)
+            ).fetchone()
+            rest = conn.execute(
+                "SELECT COUNT(*) AS n FROM extra_businesses WHERE owner_id = ?", (owner_id,)
+            ).fetchone()
+            if int(first["n"]) + int(rest["n"]) >= MAX_BUSINESSES_PER_ACCOUNT:
+                return False
+            conn.execute(
+                "INSERT INTO extra_businesses (business_id, owner_id, record, created_at)"
+                " VALUES (?, ?, ?, ?)",
+                (business_id, owner_id, json.dumps(business), created_at),
+            )
+        return True
+
+    @staticmethod
+    def _business_id_taken(conn: sqlite3.Connection, business_id: str) -> bool:
+        if conn.execute(
+            "SELECT 1 FROM extra_businesses WHERE business_id = ?", (business_id,)
+        ).fetchone():
+            return True
+        for row in conn.execute("SELECT record FROM businesses").fetchall():
+            try:
+                if json.loads(row["record"]).get("business_id") == business_id:
+                    return True
+            except ValueError:
+                continue
+        return False
+
+    def active_business_id(self, owner_id: str) -> str | None:
+        """The business this account last switched to; the first business
+        when none is set, or when the stored one is no longer this
+        account's (which is then cleared)."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT active_business_id FROM owners WHERE id = ?", (owner_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        held = self.businesses_for(owner_id)
+        ids = [b.get("business_id") for b in held if b.get("business_id")]
+        stored = row["active_business_id"]
+        if stored and stored in ids:
+            return stored
+        if stored:
+            with self._lock, self._connect() as conn:
+                conn.execute(
+                    "UPDATE owners SET active_business_id = NULL WHERE id = ?"
+                    " AND active_business_id = ?",
+                    (owner_id, stored),
+                )
+        return ids[0] if ids else None
+
+    def set_active_business(self, owner_id: str, business_id: str) -> bool:
+        """Switch the account to one of its own businesses; False otherwise."""
+        if self.business_by_id(owner_id, business_id) is None:
+            return False
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE owners SET active_business_id = ? WHERE id = ?",
+                (business_id, owner_id),
+            )
+        return True
 
     def get_business(self, owner_id: str) -> dict | None:
         with self._connect() as conn:
@@ -831,6 +980,7 @@ class AccountStore:
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT owner_id, record FROM businesses"
+                " UNION ALL SELECT owner_id, record FROM extra_businesses"
             ).fetchall()
         for row in rows:
             try:
@@ -846,15 +996,46 @@ class AccountStore:
         return None
 
     def save_business(self, owner_id: str, business: dict) -> None:
-        """Replace an owner's business record (the wizard's writes)."""
+        """Replace one of an owner's business records (the wizard's writes).
+
+        WP82a-1: written where it lives, by its business id and this owner
+        together. A record naming a business this account does not hold is
+        refused (ValueError) rather than written over the first business.
+        """
+        business_id = business.get("business_id") if isinstance(business, dict) else None
+        payload = json.dumps(business)
         with self._lock, self._connect() as conn:
+            if business_id:
+                cur = conn.execute(
+                    "UPDATE extra_businesses SET record = ?"
+                    " WHERE business_id = ? AND owner_id = ?",
+                    (payload, business_id, owner_id),
+                )
+                if cur.rowcount:
+                    return
+                first = conn.execute(
+                    "SELECT record FROM businesses WHERE owner_id = ?", (owner_id,)
+                ).fetchone()
+                if first is not None:
+                    try:
+                        first_id = json.loads(first["record"]).get("business_id")
+                    except ValueError:
+                        # A damaged first record is never written over by a
+                        # record naming some business.
+                        raise ValueError("this account's first business can't be read")
+                    if first_id and first_id != business_id:
+                        raise ValueError("that business is not this account's")
             conn.execute(
                 "UPDATE businesses SET record = ? WHERE owner_id = ?",
-                (json.dumps(business), owner_id),
+                (payload, owner_id),
             )
 
     def create_owner_with_business(self, owner: dict, business: dict) -> None:
         with self._lock, self._connect() as conn:
+            business_id = business.get("business_id") if isinstance(business, dict) else None
+            if business_id and self._business_id_taken(conn, business_id):
+                # WP82a-1: ids are unique across both tables and accounts.
+                raise ValueError("that business id is already taken")
             conn.execute(
                 "INSERT INTO owners (id, provider, provider_subject, email, name, created_at)"
                 " VALUES (?, ?, ?, ?, ?, ?)",
