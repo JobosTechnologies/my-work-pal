@@ -47,6 +47,8 @@ NO_GATE = ("I can't send these together on this call. Nothing has gone out. We c
            "one, or tap Send all in the app.")
 LOCKED = ("PIN approvals are locked for a while after wrong PIN tries, to keep your account "
           "safe. Nothing has gone out. It unlocks on its own.")
+# WP79e-1b-2b: the PIN record can't be read; this pause doesn't clear on its own.
+from .pin_gate import STORE_PAUSED_BATCH as STORE_PAUSED  # noqa: E402
 CHANGED = "The list changed since I read it, so nothing went out. Want me to read it again?"
 ALL_EDITED = "These reminders were changed, so we'll go through them one by one."
 FINISH_FIRST = "First, let's finish this one. Type your PIN, then press #."

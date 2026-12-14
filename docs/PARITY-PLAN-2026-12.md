@@ -2526,7 +2526,7 @@ and `MWP_ROUTINES=1`. Off: "I can go through them one by one, or you can
 send them all at once in the app." One by one is unchanged.
 
 **Deploy order:** PRs #50, #53, #59, then this PR, with the flag unset.
-Prove WP79e-1b-1. Then set `MWP_ROUTINES_BATCH_CALL=1` on the worker.
+Prove WP79e-1b-1. Then deploy and prove WP79e-1b-2b (the PIN record fails closed), then set `MWP_ROUTINES_BATCH_CALL=1` on the worker.
 RoseDen confirms which service reads the routine flags and the PIN stores.
 
 **Proof** (MetaMuse, on Railway, test addresses only). Until it runs,
@@ -2562,6 +2562,95 @@ actions in the background.
 | "All but Cole" on a call (today: "I can send all three, or go one by one. Which?") | WP79e-2 | the week of 2027-01-04 |
 | Sending six to ten at once on a call (today: the app's Send all; Lindy and MyCo have no batch on a call) | WP79e-2 | the week of 2027-01-04 |
 | Sending a batch from Slack | Never: Slack carries no PIN. By design | |
+| A missing or corrupt PIN attempt record reads as clean (fails open); must be fixed before the batch flag is switched on | WP79e-1b-2b | built, not proven; see below |
+
+### WP79e-1b-2b: the PIN attempt record fails closed (built 2026-12-13)
+
+Security fix for every PIN approval, not just the batch. No flag: it only
+refuses more. Lands before `MWP_ROUTINES_BATCH_CALL` is switched on.
+
+- **Before:** `pin_attempts.json` (per-item wrong tries) and
+  `pin_account.json` (the account-wide lock) read a missing or corrupt
+  file as clean. A torn disk, a bad deploy or a volume restore silently
+  lifted holds and the lock and gave fresh guesses.
+- **Now unreadable:** a file that can't be read or parsed, or isn't the
+  exact shape (counts must be whole numbers of 0 or more; failure times
+  and the lock end must be finite numbers or, for the lock end, null (no
+  lock); NaN and Infinity are refused; counts are per action id), and
+  any missing file once the record is sealed. The seal,
+  `pin_store.json`, is written on the first save after this change; from
+  then on both files are written together and the seal last. A new
+  workspace, or one not yet written since this change, has no seal, so
+  a missing file there still reads as clean.
+- **While unreadable:** nothing is judged and nothing is written, on a
+  call, in the app, for a batch, or for a PIN change. Every save
+  re-reads the files under the lock first, so a gate built before the
+  damage (a call already running) can't write a clean file over it. On
+  the record once per call or app request: `pin_store_unreadable`
+  (counts only, never digits). If an operator repairs the file, approvals
+  resume on the next read; a later breakage goes on the record again.
+- **What the owner hears and sees** (product manager): "PIN approvals
+  are paused to keep your account safe. It's not something you did.
+  This one stays in your queue, unsent. To turn approvals back on, open
+  Settings in the app and tap Forgot your PIN." In the app, where a
+  Reset PIN button sits beside the line (the approval card and Send
+  all): "... Nothing was sent. Tap Reset PIN to turn them back on." The
+  morning brief says "call PIN approvals are paused for safety until you
+  reset your PIN in the app", and its panel "Open Settings and tap Forgot
+  your PIN to turn them back on.", every day until the reset. Never the
+  lock's "clears on its own" or "30 minutes".
+- **The way back:** the existing reset after signing in again (WP56).
+  It replaces only the file that was unreadable, so a readable
+  attempts file keeps its per-item holds; it rewrites a bad seal; on
+  the record as `pin_store_reset`. The reset itself approves nothing.
+  A reset that can't rewrite the record (say, a read-only volume) saves
+  the new PIN, keeps approvals paused, and goes on the record as
+  `pin_store_reset_failed`; never a crash.
+
+**Deploy order:** #53, #59, #60 with `MWP_ROUTINES_BATCH_CALL` unset, then
+this PR (worker and web), then MetaMuse's proof, then RoseDen sets
+`MWP_ROUTINES_BATCH_CALL=1`. No new variables. Before deploying, RoseDen
+checks the pilot's `pin_attempts.json` and `pin_account.json` parse: one
+that is already corrupt pauses PIN approvals on upgrade (correctly, but
+the owner should hear it from us first). RoseDen also confirms whether
+web and worker share the workspace volume, and that it survives a
+redeploy. RoseDen also confirms `MWP_OWNER_PIN_HASH` is unset on the
+pilot: if it is set, the app's reset is refused, so every paused line
+would tell the owner to do something that fails. Then do not deploy
+until WP79e-1b-2d, or RoseDen is the named recovery and the owner is
+told so.
+
+**Proof** (MetaMuse, staging; RoseDen edits the staging volume; until it
+runs, report WP79e-1b-2b as built, not proven):
+1. Set a PIN, enter a wrong PIN once on a call: both files and
+   `pin_store.json` appear.
+2. Corrupt `pin_attempts.json`: the next PIN approval on a call is
+   refused with the paused line; the app refuses too, with the Reset PIN
+   line; the morning brief shows the paused line.
+3. Restore it, then delete `pin_account.json` instead: same.
+4. Reset the PIN after signing in again: PIN approvals work; an item
+   that was held stays held until rejected; `pin_store.json` is present
+   and valid after the reset.
+5. With the file corrupt, the next call still connects and the morning
+   brief still arrives.
+6. A single critical item (not a batch) is refused on the call and in
+   the app while the record is unreadable; the audit shows
+   `pin_store_unreadable` on each refusal (never digits), then
+   `pin_store_reset` after the reset.
+
+**Rollback:** unset `MWP_ROUTINES_BATCH_CALL` first (a revert brings the
+fail-open behaviour back), then revert and redeploy worker and web. Old
+code ignores the seal and reads the same file shapes.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| Deleting the seal and both files together resets the counts. Whoever can do that can also replace the PIN hash in the workspace, except when `MWP_OWNER_PIN_HASH` holds it outside: then deleting the files gives fresh guesses. Signed (tamper-evident) counts | WP79e-1b-2d (signed PIN record) | the week of 2027-01-11 |
+| With `MWP_OWNER_PIN_HASH` set, the app's reset is refused, so the owner can't lift the pause; the operator recovers by fixing or removing the bad file on the volume after checking it, then the next call re-seals | WP79e-1b-2d | the week of 2027-01-11 |
+| A reset after an unreadable attempts file starts it empty, which lifts per-item holds (the readable case keeps them) | WP79e-1b-2d | the week of 2027-01-11 |
+| A one-time Slack heads-up when PIN approvals pause, and an internal alert to RoseDen on `pin_store_unreadable` (today: the morning brief and the refusal itself carry it) | WP79e-1b-2c | the week of 2026-12-28 |
+| The app's Send all judges the PIN on the first critical draft only (charged to one item, not each, unlike the call's batch) | WP79e-1b-2c | the week of 2026-12-28 |
 
 ## Deliberately later
 

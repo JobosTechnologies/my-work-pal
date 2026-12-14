@@ -1917,7 +1917,11 @@ class AuthService:
             return self._unreachable("workspace_not_reachable")
         if status == 409 and result.get("error") in _PIN_CHANGE_WORDS:
             code = result["error"]
-            return 409, {"error": _PIN_CHANGE_WORDS[code], "code": code,
+            words = _PIN_CHANGE_WORDS[code]
+            if code == "pin_locked" and result.get("scope") == "store":
+                # WP79e-1b-2b: the PIN record can't be read, not too many tries.
+                words = _PIN_CHANGE_STORE_WORDS
+            return 409, {"error": words, "code": code,
                          "wired": True, "reachable": True}
         if status != 200:
             return self._unreachable("workspace_api_error")
@@ -3028,6 +3032,10 @@ _PIN_CHANGE_WORDS = {
         "minutes. Your PIN is unchanged. Forgot it? Tap Forgot your PIN."
     ),
 }
+_PIN_CHANGE_STORE_WORDS = (
+    "PIN approvals are paused to keep your account safe. It's not something you did. "
+    "Your PIN is unchanged. Tap Forgot your PIN to reset it and turn approvals back on."
+)
 
 # The unwired record's change limit: the worker gate's defaults
 # (pin_gate.DEFAULT_PIN_FAILURE_*), so both roads behave alike.

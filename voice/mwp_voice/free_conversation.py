@@ -64,6 +64,7 @@ from .app_voice import IN_APP_CRITICAL_LINE
 from .conversation import classify_decision
 from .foundation_bridge import ApprovalRefused, SpokenPreview, VoiceBridge
 from .pin_gate import PinGate, is_critical_risk
+from .pin_gate import STORE_PAUSED_CALL, STORE_PAUSED_TOOL  # noqa: F401  (WP79e-1b-2b)
 from .voice_config import DEFAULT_OPENING_STYLE, OPENING_STYLES
 
 _MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",
@@ -559,7 +560,11 @@ class FreeCallState:
                 # The account-wide lock (WP40): too many failed PIN
                 # attempts across items. The PIN step does not open;
                 # the lock clears on its own when the cooldown ends.
-                gate.record_account_hold(action_id)
+                # WP79e-1b-2b: or the PIN record can't be read.
+                if gate.store_unreadable:
+                    gate.record_store_hold(action_id)
+                else:
+                    gate.record_account_hold(action_id)
                 self.pending_readback_id = None
                 self._readback_delivered = False
                 return None
@@ -1258,8 +1263,10 @@ class FreeCallState:
         if not gate.configured:
             return bc.NO_PIN
         if gate.account_locked():
-            return bc.LOCKED
+            return bc.STORE_PAUSED if gate.store_unreadable else bc.LOCKED
         held = gate.batch_held(ids)
+        if gate.store_unreadable:
+            return bc.STORE_PAUSED
         if held is not None:
             return bc.held_line(who[held]) if who.get(held) else bc.HELD_SOME
         if self._batch_held:
@@ -1380,6 +1387,10 @@ class FreeCallState:
         if check.verified:
             return
         if check.held:
+            if check.store_unreadable:
+                self._close_batch()
+                self._announce.append(bc.STORE_PAUSED)
+                return
             if not check.account_locked:
                 self._batch_held = True
             self._close_batch()
@@ -1841,6 +1852,8 @@ class FreeCallState:
                     "unsent."
                 )
             if gate.account_locked():
+                if gate.store_unreadable:
+                    return STORE_PAUSED_TOOL.format(id=action_id)
                 return (
                     f"Action {action_id} cannot be approved right "
                     "now: call PIN approvals are locked after repeated "
@@ -1891,6 +1904,8 @@ class FreeCallState:
                         "waiting, unsent."
                     )
                 if gate.account_locked():
+                    if gate.store_unreadable:
+                        return STORE_PAUSED_TOOL.format(id=action_id)
                     return (
                         f"Action {action_id} is still waiting: call PIN "
                         "approvals are locked after repeated failed PIN "

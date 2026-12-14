@@ -60,6 +60,7 @@ from typing import Any
 from .app_voice import IN_APP_CRITICAL_LINE
 from .foundation_bridge import SpokenPreview, VoiceBridge
 from .pin_gate import PinGate, is_critical_risk
+from .pin_gate import STORE_PAUSED_CALL, STORE_PAUSED_TOOL  # noqa: F401  (WP79e-1b-2b)
 from .voice_config import DEFAULT_OPENING_STYLE, OPENING_STYLES
 
 # -- spoken decision vocabulary -------------------------------------------
@@ -694,17 +695,25 @@ class ConversationEngine:
                     # PIN attempts across items. The PIN step does
                     # not open; the lock clears on its own when the
                     # cooldown ends.
-                    gate.record_account_hold(item.action_id)
-                    result.say = [
-                        "PIN approvals are locked for a while after "
-                        "repeated failed PIN attempts, so I cannot "
-                        "take this one's PIN. It stays in your queue, "
-                        "unsent. The lock clears on its own."
-                    ]
+                    if gate.store_unreadable:
+                        # WP79e-1b-2b: the PIN record can't be read. Not
+                        # the lock's words: this doesn't clear on its own.
+                        gate.record_store_hold(item.action_id)
+                        result.say = [STORE_PAUSED_CALL]
+                        reason = "pin_store_unreadable"
+                    else:
+                        gate.record_account_hold(item.action_id)
+                        result.say = [
+                            "PIN approvals are locked for a while after "
+                            "repeated failed PIN attempts, so I cannot "
+                            "take this one's PIN. It stays in your queue, "
+                            "unsent. The lock clears on its own."
+                        ]
+                        reason = "pin_account_locked"
                     result.events.append(
                         Event(
                             "held_open",
-                            {"action_id": item.action_id, "reason": "pin_account_locked"},
+                            {"action_id": item.action_id, "reason": reason},
                         )
                     )
                     result.say.extend(self._advance_lines())
@@ -858,7 +867,10 @@ class ConversationEngine:
             )
         if check.held:
             self._pin_action_id = None
-            if check.account_locked:
+            if check.store_unreadable:
+                result.say = [STORE_PAUSED_CALL]
+                reason = "pin_store_unreadable"
+            elif check.account_locked:
                 # The account-wide lock tripped (WP40): this is not
                 # the item's own three attempts, and the say line
                 # must not claim it is.

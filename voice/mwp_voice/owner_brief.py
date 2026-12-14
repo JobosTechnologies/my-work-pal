@@ -909,7 +909,13 @@ def build_for_workspace(
     connection_line = core_five.connection_alert_line(problems, alerted)
     connection_spoken = spoken_connection_line(problems, alerted)
     minor: list[str] = []
-    if _contained(lambda: core_five._pin_lock_active(root, now), False):
+    pin_state = _contained(lambda: core_five._pin_store_state(root, now), "unreadable")
+    if pin_state == "unreadable":
+        # WP79e-1b-2b: not the lock's words; this doesn't clear on its own.
+        from .pin_gate import STORE_PAUSED_SPOKEN
+
+        minor.append(STORE_PAUSED_SPOKEN)
+    elif pin_state == "locked":
         minor.append(
             "Call approvals are locked for now after several wrong PIN "
             "tries. The lock clears on its own."

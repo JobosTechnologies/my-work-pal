@@ -828,6 +828,16 @@ def _pin_lock_active(root: Path, now: datetime) -> bool:
     return account_lock_active(root / "pin_account.json", now=now.timestamp())
 
 
+def _pin_store_state(root: Path, now: datetime) -> str:
+    """"ok", "locked" or "unreadable" (WP79e-1b-2b): an error is never ok."""
+    try:
+        from .pin_gate import pin_store_state
+
+        return pin_store_state(root / "pin_account.json", now=now.timestamp())
+    except Exception:  # noqa: BLE001 - fails closed
+        return "unreadable"
+
+
 # -- connection health (WP53) ---------------------------------------------------
 # A failed mail or calendar read used to come back as an empty list, so
 # an expired token read as "0 mail, nothing new". The daily briefing
@@ -1099,10 +1109,14 @@ def build_section_lines(
         if health == "System health: ok.":
             health = "System health: needs attention."
         health = f"{health} {alert}"
-    if _contained(lambda: _pin_lock_active(root, now), False):
+    pin_state = _pin_store_state(root, now)
+    if pin_state != "ok":
         # WP40: an active account-wide PIN lock is a health fact the
         # owner must hear — call approvals are locked, and why.
-        health = (
+        # WP79e-1b-2b: an unreadable PIN record is too, in its own words.
+        from .pin_gate import STORE_PAUSED_BRIEF
+
+        health = STORE_PAUSED_BRIEF if pin_state == "unreadable" else (
             "System health: needs attention (call PIN approvals are "
             "locked after repeated failed PIN attempts; the lock "
             "clears on its own)."
@@ -1311,10 +1325,14 @@ def enrich_payload(
         # the health section — a warning the text render prints and
         # the app line leads with — while the lock is live.
         health_panel = sections.get("system_health")
-        if _pin_lock_active(root, now) and isinstance(health_panel, dict):
+        pin_state = _pin_store_state(root, now)
+        if pin_state != "ok" and isinstance(health_panel, dict):
+            from .pin_gate import STORE_PAUSED_PANEL
+
             warnings = health_panel.setdefault("warnings", [])
             if isinstance(warnings, list):
                 warnings.append(
+                    STORE_PAUSED_PANEL if pin_state == "unreadable" else
                     "Call PIN approvals are locked after repeated "
                     "failed PIN attempts; the lock clears on its own."
                 )

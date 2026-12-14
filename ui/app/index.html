@@ -9115,7 +9115,16 @@ Sample Co</div>
           if (b.error === 'pin_locked') {
             line.textContent = b.scope === 'item'
               ? 'Too many wrong PINs, so these are on hold. Nothing was sent.'
+              : b.scope === 'store'
+              ? 'PIN approvals are paused to keep your account safe. It\u2019s not something you did. Nothing was sent. Tap Reset PIN to turn them back on.'
               : 'Too many wrong PINs, so approvals are paused for 30 minutes to keep your account safe. Nothing was sent. Forgot your PIN? Tap Reset PIN.';
+            if (b.scope !== 'item' && !box.querySelector('[data-rt-reset]')) {
+              // WP79e-1b-2b: the button the line names is really here.
+              var reset = make('a', 'mwp-btn mwp-btn--secondary', 'Reset PIN');
+              reset.href = '/auth/pin-reset/start';
+              reset.setAttribute('data-rt-reset', '');
+              actions.appendChild(reset);
+            }
             pinWrap.hidden = true;
             yes.setAttribute('aria-disabled', 'true');
             yes.hidden = true;
@@ -9254,6 +9263,7 @@ Sample Co</div>
       pin_not_set: 'Set your PIN in Settings first. Then you can approve this. It stays in your queue, unsent.',
       pin_locked_item: 'Too many wrong PINs, so this one is on hold. Nothing was sent. Tap Reject, then ask WorkPal again if you still want it.',
       pin_locked_account: 'Too many wrong PINs, so approvals are paused for 30 minutes. Nothing was sent. Forgot your PIN? Tap Reset PIN.',
+      pin_locked_store: 'PIN approvals are paused to keep your account safe. It\u2019s not something you did. Nothing was sent. Tap Reset PIN to turn them back on.',
       readback_required: 'WorkPal still needs to read this one back before it can go. It stays in your queue.',
       not_requested: 'That one is no longer waiting, so there was nothing to approve.',
       approval_refused: 'The approval did not go through, so nothing was sent.',
@@ -10205,7 +10215,8 @@ Sample Co</div>
         } else if (res.status === 409 && res.data.error === 'pin_locked'){
           pinInput.value = '';
           pinBox.hidden = true;
-          stopReadback(res.data.scope === 'item' ? REASONS.pin_locked_item : REASONS.pin_locked_account);
+          stopReadback(res.data.scope === 'item' ? REASONS.pin_locked_item
+            : res.data.scope === 'store' ? REASONS.pin_locked_store : REASONS.pin_locked_account);
           if (res.data.scope === 'item') chip.textContent = 'On hold';
           else resetPinLink.hidden = false;
         } else if (res.status === 409 && res.data.error === 'pin_not_set'){

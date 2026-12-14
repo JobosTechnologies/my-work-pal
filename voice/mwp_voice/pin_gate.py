@@ -96,6 +96,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import threading
@@ -119,6 +120,83 @@ MAX_PIN_ATTEMPTS = 3
 # files; without this, one gate's save of its stale in-memory copy
 # could wipe failures the other just recorded.
 _STORE_LOCK = threading.RLock()
+
+# WP79e-1b-2b: the PIN attempt record fails closed. A store file that
+# exists but can't be read, or holds anything but the exact shape, is
+# unreadable; so is a missing file once the record has been sealed.
+# While unreadable, nothing is judged and nothing is written, until the
+# owner resets their PIN after signing in again.
+SEAL_NAME = "pin_store.json"
+ATTEMPTS_NAME = "pin_attempts.json"
+ACCOUNT_NAME = "pin_account.json"
+
+# What the owner hears and sees (product manager, WP79e-1b-2b). Never the
+# account-lock words: this pause doesn't clear on its own.
+STORE_PAUSED_CALL = ("PIN approvals are paused to keep your account safe. It's not something "
+                     "you did. This one stays in your queue, unsent. To turn approvals back "
+                     "on, open Settings in the app and tap Forgot your PIN.")
+STORE_PAUSED_BATCH = ("PIN approvals are paused to keep your account safe. It's not something "
+                      "you did. Nothing has gone out. To turn them back on, open Settings in "
+                      "the app and tap Forgot your PIN.")
+STORE_PAUSED_TOOL = ("Action {id} cannot be approved right now: call PIN approvals are paused "
+                     "for safety until the owner resets their PIN in the app. It is still "
+                     "waiting, unsent.")
+STORE_PAUSED_BRIEF = ("System health: needs attention (call PIN approvals are paused for "
+                      "safety until you reset your PIN in the app).")
+STORE_PAUSED_PANEL = ("Call PIN approvals are paused for safety. Open Settings and tap Forgot "
+                      "your PIN to turn them back on.")
+STORE_PAUSED_SPOKEN = ("Call PIN approvals are paused for safety. To turn them back on, open "
+                       "Settings in the app and tap Forgot your PIN.")
+
+
+class PinStoreUnreadable(RuntimeError):
+    """The PIN attempt record can't be trusted: judge nothing, write nothing."""
+
+
+_MISSING = object()
+
+
+def _no_constant(_name: str) -> Any:
+    raise ValueError("NaN and Infinity are not valid here")
+
+
+def _read_json(path: Path) -> Any:
+    """The parsed file, or ``_MISSING`` when there is no file at all."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return _MISSING
+    except OSError as exc:
+        raise PinStoreUnreadable(f"{path.name} unreadable ({type(exc).__name__})") from None
+    try:
+        return json.loads(text, parse_constant=_no_constant)
+    except ValueError:
+        raise PinStoreUnreadable(f"{path.name} is not valid JSON") from None
+
+
+def _finite(value: Any) -> bool:
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(float(value)))
+
+
+def store_sealed(directory: Path | str) -> bool:
+    """Whether this workspace's PIN record has been written since WP79e-1b-2b.
+
+    Once sealed, a missing store file is unreadable, not clean. A seal
+    that exists but isn't a valid seal is itself unreadable."""
+    data = _read_json(Path(directory) / SEAL_NAME)
+    if data is _MISSING:
+        return False
+    if not isinstance(data, dict) or type(data.get("v")) is not int or data.get("v") != 1:
+        raise PinStoreUnreadable(f"{SEAL_NAME} is not a valid seal")
+    return True
+
+
+def _write_atomic(path: Path, payload: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, path)
 
 # WP51: the audit subject of a PIN change. A change is not a queued
 # action, so its records carry this fixed subject instead of an ID.
@@ -238,35 +316,39 @@ class JsonFilePinAttemptStore:
     """Attempt counts in a JSON file in the workspace (WP22).
 
     The file maps action id to failed-attempt count — nothing else.
-    A missing or corrupt file reads as no attempts: the gate fails
-    open on *history* (the PIN itself still has to match), and the
-    next save rewrites the file cleanly. Writes are atomic
-    (tmp + replace) so a crashed call cannot leave a torn file.
+    It fails closed (WP79e-1b-2b): a file that can't be read, isn't a
+    JSON object, or holds anything but whole counts of 0 or more raises
+    :class:`PinStoreUnreadable`, and so does a missing file once the
+    record is sealed. Only a missing file in an unsealed workspace (new,
+    or not yet written since this change) reads as no attempts. Writes
+    are atomic (tmp + replace) so a crashed call cannot leave a torn file.
     """
 
     def __init__(self, path: Path | str) -> None:
         self._path = Path(path)
 
+    @property
+    def path(self) -> Path:
+        return self._path
+
     def load(self) -> dict[str, int]:
-        try:
-            data = json.loads(self._path.read_text(encoding="utf-8"))
-        except Exception:
+        sealed = store_sealed(self._path.parent)       # a bad seal is unreadable too
+        data = _read_json(self._path)
+        if data is _MISSING:
+            if sealed:
+                raise PinStoreUnreadable(f"{self._path.name} is missing")
             return {}
         if not isinstance(data, dict):
-            return {}
+            raise PinStoreUnreadable(f"{self._path.name} is not an object")
         counts: dict[str, int] = {}
         for key, value in data.items():
-            try:
-                counts[str(key)] = int(value)
-            except (TypeError, ValueError):
-                continue
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise PinStoreUnreadable(f"{self._path.name} holds a bad count")
+            counts[str(key)] = value
         return counts
 
     def save(self, counts: dict[str, int]) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._path.with_suffix(self._path.suffix + ".tmp")
-        tmp.write_text(json.dumps(counts, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, self._path)
+        _write_atomic(self._path, counts)
 
 
 class PinAccountStore(Protocol):
@@ -288,35 +370,37 @@ class JsonFilePinAccountStore:
     The file holds failed-attempt timestamps (epoch seconds; the
     gate prunes them to the rolling window), the current lock's end
     when locked, and whether this lock episode's alert was already
-    recorded — never digits, never PIN candidates. A missing or
-    corrupt file reads as a clean state, and writes are atomic
-    (tmp + replace), exactly like the attempt-counts file beside it.
+    recorded — never digits, never PIN candidates. It fails closed
+    exactly like the attempt-counts file beside it (WP79e-1b-2b):
+    ``failures`` must be a list of finite numbers and ``locked_until``
+    None or a finite number. Writes are atomic (tmp + replace).
     """
 
     def __init__(self, path: Path | str) -> None:
         self._path = Path(path)
 
+    @property
+    def path(self) -> Path:
+        return self._path
+
     def load(self) -> dict[str, Any]:
-        try:
-            data = json.loads(self._path.read_text(encoding="utf-8"))
-        except Exception:
+        sealed = store_sealed(self._path.parent)       # a bad seal is unreadable too
+        data = _read_json(self._path)
+        if data is _MISSING:
+            if sealed:
+                raise PinStoreUnreadable(f"{self._path.name} is missing")
             return _empty_account_state()
         if not isinstance(data, dict):
-            return _empty_account_state()
-        failures: list[float] = []
+            raise PinStoreUnreadable(f"{self._path.name} is not an object")
         raw_failures = data.get("failures")
-        if isinstance(raw_failures, list):
-            for value in raw_failures:
-                try:
-                    failures.append(float(value))
-                except (TypeError, ValueError):
-                    continue
+        if not isinstance(raw_failures, list) or not all(_finite(v) for v in raw_failures):
+            raise PinStoreUnreadable(f"{self._path.name} has bad failure times")
+        failures = [float(v) for v in raw_failures]
         locked_until = data.get("locked_until")
         if locked_until is not None:
-            try:
-                locked_until = float(locked_until)
-            except (TypeError, ValueError):
-                locked_until = None
+            if not _finite(locked_until):
+                raise PinStoreUnreadable(f"{self._path.name} has a bad lock time")
+            locked_until = float(locked_until)
         return {
             "failures": failures,
             "locked_until": locked_until,
@@ -324,23 +408,36 @@ class JsonFilePinAccountStore:
         }
 
     def save(self, state: dict[str, Any]) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._path.with_suffix(self._path.suffix + ".tmp")
-        tmp.write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, self._path)
+        _write_atomic(self._path, state)
+
+
+def pin_store_state(path: Path | str, *, now: float | None = None) -> str:
+    """"ok", "locked" (a live account lock) or "unreadable" (WP79e-1b-2b).
+
+    ``path`` is the account state file; its sibling attempt file and seal
+    are checked too. Any error reading them is "unreadable": the morning
+    brief must never call a record it can't read healthy."""
+    path = Path(path)
+    try:
+        account = JsonFilePinAccountStore(path).load()
+        JsonFilePinAttemptStore(path.parent / ATTEMPTS_NAME).load()
+    except Exception:  # noqa: BLE001 - fails closed
+        return "unreadable"
+    locked_until = account.get("locked_until")
+    if isinstance(locked_until, (int, float)) and float(locked_until) > (
+            time.time() if now is None else now):
+        return "locked"
+    return "ok"
 
 
 def account_lock_active(path: Path | str, *, now: float | None = None) -> bool:
-    """Whether the account state file at ``path`` holds a live lock.
+    """Whether call PIN approvals are paused: a live account lock, or a
+    PIN record that can't be read (WP79e-1b-2b fails closed).
 
     The morning brief's health section reads the gate's state file
     through here, so the file's shape stays owned by this module.
-    No file (or no lock, or an expired one) is simply False.
     """
-    locked_until = JsonFilePinAccountStore(path).load().get("locked_until")
-    if not isinstance(locked_until, (int, float)):
-        return False
-    return float(locked_until) > (time.time() if now is None else now)
+    return pin_store_state(path, now=now) != "ok"
 
 
 class DtmfPinBuffer:
@@ -395,6 +492,10 @@ class PinCheck:
     # WP40: the hold comes from the account-wide failure lock, not
     # from this action's own attempts.
     account_locked: bool = False
+    # WP79e-1b-2b: the PIN record couldn't be read, so nothing was judged.
+    # Always comes with held and account_locked; doors pick their words
+    # from this first (the account-lock words would be untrue).
+    store_unreadable: bool = False
 
 
 class PinGate:
@@ -428,7 +529,9 @@ class PinGate:
         self._audit = audit
         self._max_attempts = max_attempts
         self._store = store
-        self._attempts: dict[str, int] = store.load() if store is not None else {}
+        self._store_bad = False
+        self._bad_recorded = False
+        self._attempts: dict[str, int] = {}
         self._held_on_arrival: dict[str, bool] = {}
         # The account-wide failure limit (WP40): state beside the
         # per-action counts, persisted when a store is supplied.
@@ -437,9 +540,21 @@ class PinGate:
         self._account_window_seconds = max(account_window.total_seconds(), 0.0)
         self._account_cooldown_seconds = max(account_cooldown.total_seconds(), 0.0)
         self._now_fn = now_fn or time.time
-        self._account: dict[str, Any] = (
-            account_store.load() if account_store is not None else _empty_account_state()
-        )
+        self._account: dict[str, Any] = _empty_account_state()
+        # Never crashes call setup or an app request: an unreadable
+        # record is a paused gate, not an error (WP79e-1b-2b).
+        with _STORE_LOCK:
+            self._refresh()
+
+    @property
+    def store_unreadable(self) -> bool:
+        """True while the PIN record can't be read: nothing is judged."""
+        return self._store_bad
+
+    def _unreadable_check(self, digits: str | None = None, spoken: bool = False) -> PinCheck:
+        return PinCheck(verified=False, held=True, heard_digits=digits is not None,
+                        attempts_left=0, spoken_refused=spoken, account_locked=True,
+                        store_unreadable=True)
 
     @property
     def configured(self) -> bool:
@@ -490,16 +605,40 @@ class PinGate:
         the alert flag reset with it, so the next episode starts
         clean and alerts again.
         """
+        if self._store_bad:
+            return True
         locked_until = self._account.get("locked_until")
         if locked_until is None:
             return False
         if self._now_fn() < float(locked_until):
             return True
-        self._account = _empty_account_state()
-        self._persist_account()
+        # Expired: cleared from the files' current state, never from this
+        # gate's memory (WP79e-1b-2b), so a stale gate can't heal a bad one.
+        with _STORE_LOCK:
+            if not self._refresh():
+                return True
+            locked_until = self._account.get("locked_until")
+            if locked_until is not None and self._now_fn() < float(locked_until):
+                return True
+            self._account = _empty_account_state()
+            self._persist_account()
         return False
 
     def _persist_account(self) -> None:
+        self._save()
+
+    def _save(self, *, force: bool = False) -> None:
+        """Write both files, then the seal last (WP79e-1b-2b).
+
+        Never while the record is unreadable (only the owner's reset
+        forces it): a save would write a clean file over the bad one.
+        Both files are always written together, so a sealed record
+        always has both; the seal goes last, so a crash between writes
+        never leaves a seal beside a missing file."""
+        if self._store_bad and not force:
+            return
+        if self._store is not None:
+            self._store.save(dict(self._attempts))
         if self._account_store is not None:
             self._account_store.save(
                 {
@@ -508,6 +647,11 @@ class PinGate:
                     "alert_recorded": bool(self._account.get("alert_recorded")),
                 }
             )
+        paths = [getattr(s, "path", None) for s in (self._store, self._account_store)]
+        if all(isinstance(p, Path) for p in paths) and paths[0].parent == paths[1].parent:
+            seal = paths[0].parent / SEAL_NAME
+            if not seal.exists():
+                _write_atomic(seal, {"v": 1, "since": int(self._now_fn())})
 
     def _register_account_failure(self, action_id: str) -> None:
         """Count one failed attempt against the account-wide limit (WP40).
@@ -578,10 +722,17 @@ class PinGate:
         )
 
     def clear(self, action_id: str) -> None:
-        """Clear an action's attempts and lock (it was handled in the queue)."""
-        if action_id in self._attempts:
-            self._attempts.pop(action_id, None)
-            self._persist()
+        """Clear an action's attempts and lock (it was handled in the queue).
+
+        From the files' current state, under the lock: never a save of this
+        gate's start-of-call memory over failures recorded since, and never
+        a write while the record is unreadable (WP79e-1b-2b)."""
+        with _STORE_LOCK:
+            if not self._refresh():
+                return
+            if action_id in self._attempts:
+                self._attempts.pop(action_id, None)
+                self._persist()
         self._held_on_arrival[action_id] = False
         self._record(
             action_id,
@@ -596,8 +747,7 @@ class PinGate:
             )
 
     def _persist(self) -> None:
-        if self._store is not None:
-            self._store.save(dict(self._attempts))
+        self._save()
 
     # -- one PIN for one routine run's drafts (WP79e-1b-2) -----------------
 
@@ -608,7 +758,9 @@ class PinGate:
         on a call and in the app, item by item.
         """
         with _STORE_LOCK:
-            self._refresh()
+            if not self._refresh():
+                ids = [str(i) for i in action_ids if i]
+                return ids[0] if ids else ""        # held: the record can't be read
             for action_id in action_ids:
                 if self._attempts.get(action_id, 0) >= self._max_attempts:
                     return action_id
@@ -626,7 +778,8 @@ class PinGate:
         """
         ids = [str(i) for i in action_ids if i]
         with _STORE_LOCK:
-            self._refresh()
+            if not self._refresh():
+                return self._unreadable_check(digits, spoken)
             if not ids or any(self._attempts.get(i, 0) >= self._max_attempts for i in ids):
                 return PinCheck(verified=False, held=True, heard_digits=digits is not None,
                                 attempts_left=0, spoken_refused=spoken)
@@ -658,10 +811,10 @@ class PinGate:
                     self._record(action_id, "pin_hold",
                                  "batch held after failed PIN attempts; item left waiting")
                 return PinCheck(verified=False, held=True, heard_digits=digits is not None,
-                                attempts_left=0, spoken_refused=spoken, account_locked=locked_now)
+                                attempts_left=0, spoken_refused=spoken, account_locked=locked_now, store_unreadable=self._store_bad)
             return PinCheck(verified=False, held=locked_now, heard_digits=digits is not None,
                             attempts_left=max(self._max_attempts - used, 0),
-                            spoken_refused=spoken, account_locked=locked_now)
+                            spoken_refused=spoken, account_locked=locked_now, store_unreadable=self._store_bad)
 
     def _refresh(self) -> None:
         """Re-read the persisted counts before changing them (WP51).
@@ -671,17 +824,41 @@ class PinGate:
         from the files' current state means a save here never undoes
         them. Gates without stores keep their in-memory state.
         """
-        if self._store is not None:
-            self._attempts = self._store.load()
-        if self._account_store is not None:
-            self._account = self._account_store.load()
+        try:
+            attempts = self._store.load() if self._store is not None else self._attempts
+            account = (self._account_store.load() if self._account_store is not None
+                       else self._account)
+        except PinStoreUnreadable as exc:
+            # WP79e-1b-2b: judge nothing, write nothing, say so once.
+            self._store_bad = True
+            if not self._bad_recorded:
+                self._bad_recorded = True
+                self._record(PIN_CHANGE_SUBJECT, "pin_store_unreadable",
+                             "PIN approvals paused: the PIN attempt record couldn't be "
+                             f"read ({exc}); nothing is judged until the owner resets the PIN")
+            return False
+        except Exception as exc:  # noqa: BLE001 - any other failure fails closed too
+            self._store_bad = True
+            if not self._bad_recorded:
+                self._bad_recorded = True
+                self._record(PIN_CHANGE_SUBJECT, "pin_store_unreadable",
+                             "PIN approvals paused: the PIN attempt record couldn't be "
+                             f"read ({type(exc).__name__}); nothing is judged until the "
+                             "owner resets the PIN")
+            return False
+        self._attempts = attempts
+        self._account = account
+        self._store_bad = False
+        self._bad_recorded = False          # a later breakage goes on the record again
+        return True
 
     def _judge(
         self, action_id: str, digits: str | None, *, spoken: bool = False
     ) -> PinCheck:
         """Judge one PIN candidate (keypad-exact, or spoken-refused)."""
         with _STORE_LOCK:
-            self._refresh()
+            if not self._refresh():
+                return self._unreadable_check(digits, spoken)
             return self._judge_locked(action_id, digits, spoken=spoken)
 
     def _judge_locked(
@@ -700,7 +877,7 @@ class PinGate:
             # it runs, and attempts made under it do not extend it.
             return PinCheck(
                 verified=False, held=True, heard_digits=digits is not None,
-                attempts_left=0, spoken_refused=spoken, account_locked=True,
+                attempts_left=0, spoken_refused=spoken, account_locked=True, store_unreadable=self._store_bad,
             )
         if not spoken and digits is not None and verify_pin_hash(self._stored_hash, digits):
             self._attempts.pop(action_id, None)
@@ -733,12 +910,12 @@ class PinGate:
             )
             return PinCheck(
                 verified=False, held=True, heard_digits=digits is not None,
-                attempts_left=0, spoken_refused=spoken, account_locked=locked_now,
+                attempts_left=0, spoken_refused=spoken, account_locked=locked_now, store_unreadable=self._store_bad,
             )
         if locked_now:
             return PinCheck(
                 verified=False, held=True, heard_digits=digits is not None,
-                attempts_left=left, spoken_refused=spoken, account_locked=True,
+                attempts_left=left, spoken_refused=spoken, account_locked=True, store_unreadable=self._store_bad,
             )
         return PinCheck(
             verified=False, held=False, heard_digits=digits is not None,
@@ -774,14 +951,15 @@ class PinGate:
         verified approval does. Counts only: digits are never written.
         """
         with _STORE_LOCK:
-            self._refresh()
+            if not self._refresh():
+                return self._unreadable_check(digits)
             return self._check_for_change_locked(digits)
 
     def _check_for_change_locked(self, digits: str | None) -> PinCheck:
         if self.account_locked():
             return PinCheck(
                 verified=False, held=True, heard_digits=digits is not None,
-                attempts_left=0, account_locked=True,
+                attempts_left=0, account_locked=True, store_unreadable=self._store_bad,
             )
         if digits and digits.isdigit() and verify_pin_hash(self._stored_hash, digits):
             self._clear_account_failures()
@@ -797,10 +975,10 @@ class PinGate:
         locked = self.account_locked()
         return PinCheck(
             verified=False, held=locked, heard_digits=digits is not None,
-            attempts_left=0, account_locked=locked,
+            attempts_left=0, account_locked=locked, store_unreadable=self._store_bad,
         )
 
-    def reset_after_reauth(self) -> None:
+    def reset_after_reauth(self) -> bool:
         """Clear the account-wide lock after a re-sign-in reset (WP56).
 
         The owner signed in again with their own account and set a new
@@ -811,14 +989,48 @@ class PinGate:
         as every judge, and on the record.
         """
         with _STORE_LOCK:
-            self._refresh()
-            self._account = _empty_account_state()
-            self._persist_account()
+            was_bad = not self._refresh()
+            try:
+                if was_bad:
+                    # Decided fresh, file by file (WP79e-1b-2b). A bad seal
+                    # goes first, so it can't make a readable attempts file
+                    # look unreadable: that file keeps its per-item holds;
+                    # only an unreadable one is replaced.
+                    seal = None
+                    for s in (self._store, self._account_store):
+                        p = getattr(s, "path", None)
+                        if isinstance(p, Path):
+                            seal = p.parent / SEAL_NAME
+                    if seal is not None:
+                        try:
+                            store_sealed(seal.parent)
+                        except PinStoreUnreadable:
+                            seal.unlink(missing_ok=True)
+                    try:
+                        self._attempts = self._store.load() if self._store is not None else {}
+                    except Exception:  # noqa: BLE001
+                        self._attempts = {}
+                self._account = _empty_account_state()
+                self._save(force=True)
+            except Exception as exc:  # noqa: BLE001 - never a crash after the PIN is written
+                self._store_bad = True
+                self._record(PIN_CHANGE_SUBJECT, "pin_store_reset_failed",
+                             "PIN reset could not rewrite the PIN record "
+                             f"({type(exc).__name__}); PIN approvals stay paused")
+                return False
+            self._store_bad = False
+            self._bad_recorded = False
+        if was_bad:
+            self._record(PIN_CHANGE_SUBJECT, "pin_store_reset",
+                         "PIN reset after the owner signed in again; the unreadable PIN "
+                         "record was replaced and approvals are back on (held items stay "
+                         "held unless their own record was unreadable)")
         self._record(
             PIN_CHANGE_SUBJECT,
             "pin_reset",
             "PIN reset after the owner signed in again; account lock cleared",
         )
+        return True
 
     def record_unconfigured_app_refusal(self, action_id: str) -> None:
         """Record the app refusing a critical approval: no PIN set (WP51).
@@ -862,6 +1074,16 @@ class PinGate:
             "critical approval refused on the call: this channel has "
             "no keypad for the PIN, so the item waits for approval "
             "in the app",
+        )
+
+    def record_store_hold(self, action_id: str) -> None:
+        """Record an approval held because the PIN record is unreadable."""
+        self._record(
+            action_id,
+            "pin_store_hold",
+            "approval held: PIN approvals are paused because the PIN "
+            "record couldn't be read; they come back when the owner "
+            "resets the PIN",
         )
 
     def record_account_hold(self, action_id: str) -> None:

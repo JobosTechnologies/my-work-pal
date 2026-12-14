@@ -1403,7 +1403,8 @@ class WorkspaceApiService:
                 return 409, {"error": "current_pin_required"}
             check = self._bridge.make_pin_gate(self._pin_hash).check_for_change(current)
             if check.held:
-                return 409, {"error": "pin_locked", "scope": "account"}
+                return 409, {"error": "pin_locked",
+                             "scope": "store" if check.store_unreadable else "account"}
             if not check.verified:
                 return 409, {"error": "current_pin_incorrect"}
         return self._write_pin_hash(pin_hash)
@@ -1434,7 +1435,12 @@ class WorkspaceApiService:
             status, payload = self._write_pin_hash(pin_hash)
             if status != 200:
                 return status, payload
-            self._bridge.make_pin_gate(self._pin_hash).reset_after_reauth()
+            if self._bridge.make_pin_gate(self._pin_hash).reset_after_reauth() is False:
+                # WP79e-1b-2b: the new PIN is saved, but the PIN record
+                # couldn't be rewritten, so approvals stay paused. Said,
+                # never a crash; RoseDen fixes the volume.
+                logger.warning("workspace api: PIN reset could not rewrite the PIN record")
+                return 200, {**payload, "approvals_paused": True}
             return status, payload
 
     def _write_pin_hash(self, pin_hash: str) -> tuple[int, dict[str, Any]]:
@@ -1562,7 +1568,8 @@ class WorkspaceApiService:
             return {"error": "pin_required"}
         gate = self._bridge.make_pin_gate(self._pin_hash)
         if gate.account_locked():
-            return {"error": "pin_locked", "scope": "account"}
+            return {"error": "pin_locked",
+                    "scope": "store" if gate.store_unreadable else "account"}
         if gate.is_locked(action_id):
             gate.record_hold(action_id)
             return {"error": "pin_locked", "scope": "item"}
@@ -1577,7 +1584,8 @@ class WorkspaceApiService:
         if check.held:
             return {
                 "error": "pin_locked",
-                "scope": "account" if check.account_locked else "item",
+                "scope": ("store" if check.store_unreadable
+                          else "account" if check.account_locked else "item"),
             }
         return {"error": "pin_incorrect", "attempts_left": check.attempts_left}
 
