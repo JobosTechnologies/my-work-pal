@@ -1448,7 +1448,12 @@ body[data-view="customize"] .customview { display: block; }
 .biz-row { width: 100%; min-height: 44px; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; padding: var(--space-2) var(--space-3); text-align: left; font: 500 15px/22px var(--font-sans); color: var(--ink); background: none; border: 0; border-radius: var(--radius-md); cursor: pointer; }
 .biz-row:hover { background: var(--surface-300); }
 .biz-row[aria-current="true"] { font-weight: 700; }
-.biz-row--add { color: var(--ink-muted); }
+.biz-row--add { color: var(--ink-muted); border-top: 1px solid var(--line, var(--surface-300)); border-radius: 0; margin-top: var(--space-2); }
+.queue-biz { margin: 0 0 var(--space-2); font: 600 13px/18px var(--font-sans); color: var(--ink-muted); overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  #biz-dialog { place-items: end stretch; padding: 0; }
+  #biz-dialog > .app-dialog { width: 100%; max-width: none; max-height: 85vh; overflow-y: auto; border-radius: var(--radius-lg) var(--radius-lg) 0 0; padding-bottom: calc(var(--space-5) + env(safe-area-inset-bottom, 0px)); }
+}
 .biz-scope-note { margin: 0 0 var(--space-4); }
 .topbar .brand-name[role="button"] { display: inline-block; line-height: 44px; margin-block: -11px; min-width: 0; max-width: 55vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .biz-scope-note[hidden] { display: none; }
@@ -2475,6 +2480,7 @@ Sample Co</div>
           <div class="settings-row"><span class="settings-row__label">Business name</span><span class="settings-row__value">Sample Co</span></div>
           <div class="settings-row"><span class="settings-row__label">Name on documents</span><span class="settings-row__value">Sample Co</span></div>
           <div class="settings-row"><span class="settings-row__label">Phone line</span><span class="settings-row__value">+1 609 555 0148</span></div>
+          <div class="account-actions" id="biz-add-settings-row" hidden><button class="mwp-btn mwp-btn--secondary" type="button" id="biz-add-settings" aria-haspopup="dialog" aria-controls="biz-dialog">+ Add another business</button></div>
         </section>
 
         <section class="settings-section" aria-label="Plan">
@@ -2564,7 +2570,8 @@ Sample Co</div>
           <h2 class="settings-h2">Call PIN</h2>
           <p class="settings-note">Your PIN is how you say yes to anything important: on the keypad during a call, or here in the app.</p>
           <div class="settings-row"><span class="settings-row__label">Call PIN</span><span class="settings-row__value" id="pin-status">Not set</span></div>
-          <div class="settings-row" id="pin-current-row" hidden><label class="settings-row__label" for="pin-current">Current PIN</label><input class="settings-control" id="pin-current" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" maxlength="12" placeholder="Current PIN" aria-describedby="pin-saved"></div>
+          <p class="settings-note" id="pin-biz-note" hidden></p>
+          <div class="settings-row" id="pin-current-row" hidden><label class="settings-row__label" for="pin-current" id="pin-current-label">Current PIN</label><input class="settings-control" id="pin-current" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" maxlength="12" placeholder="Current PIN" aria-describedby="pin-saved"></div>
           <div class="settings-row"><label class="settings-row__label" for="pin-new">New PIN</label><input class="settings-control" id="pin-new" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" minlength="6" maxlength="12" placeholder="6 to 12 digits"></div>
           <div class="settings-row"><label class="settings-row__label" for="pin-confirm">New PIN again</label><input class="settings-control" id="pin-confirm" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" minlength="6" maxlength="12" placeholder="Same PIN again"></div>
           <div class="account-actions">
@@ -6412,7 +6419,8 @@ Sample Co</div>
     var OUTCOMES = {
       connected: 'Google is connected. Your next brief will include your inbox.',
       partial: 'Google is connected, but not your mail. Choose Connect again and leave the Gmail box ticked.',
-      failed: 'Google didn’t finish connecting. Nothing changed. Try again, or email support@jobos.us.'
+      failed: 'Google didn’t finish connecting. Nothing changed. Try again, or email support@jobos.us.',
+      switched: 'You switched business while connecting, so nothing was connected. Open the business you want and connect again.'
     };
     // Tab stays inside the disclosure while it is open, and the
     // title takes focus first so the "Your data" list is read before
@@ -6454,7 +6462,7 @@ Sample Co</div>
     });
 
     // The return from Google: one plain line, then a clean address.
-    var back = /[?&]google=(connected|partial|failed)(?:&|$)/.exec(location.search);
+    var back = /[?&]google=(connected|partial|failed|switched)(?:&|$)/.exec(location.search);
     if (back && notice && noticeText){
       notice.hidden = false;
       // Unhidden first, then filled, so the status line is announced.
@@ -6782,10 +6790,11 @@ Sample Co</div>
     var params = null;
     try { params = new URLSearchParams(location.search); } catch (e) {}
     var outcome = params && params.get('connect');
-    var back = (outcome === 'connected' || outcome === 'failed') ? [null, params.get('app') || '', outcome] : null;
+    var back = (outcome === 'connected' || outcome === 'failed' || outcome === 'switched') ? [null, params.get('app') || '', outcome] : null;
     if (back && notice && noticeText){
       var app = Object.prototype.hasOwnProperty.call(APPS, back[1]) ? APPS[back[1]] : null;
-      var line = back[2] === 'connected' && app ? app.connected
+      var line = back[2] === 'switched' ? 'You switched business while connecting, so nothing was connected. Open the business you want and connect again.'
+        : back[2] === 'connected' && app ? app.connected
         : (app ? app.name : 'The app') + ' didn’t finish connecting. Nothing changed. Try again, or email support@jobos.us.';
       notice.hidden = false;
       setTimeout(function(){ noticeText.textContent = line; }, 50);
@@ -7937,13 +7946,15 @@ Sample Co</div>
       if (why === 'account') return 'That was a different account, so your PIN wasn’t changed. Tap Forgot your PIN and choose ' + (email || 'the account you signed up with') + '.';
       if (why === 'cancelled') return 'Sign-in was cancelled, so your PIN wasn’t changed.';
       if (why === 'session') return 'Sign in to WorkPal again, then tap Forgot your PIN.';
+      if (why === 'switched') return 'You switched business during sign-in, so no PIN was changed. Open the business you want, then tap Forgot your PIN.';
       return 'That took too long. Tap Forgot your PIN to try again.';
     }
     function say(text){ if (msg) msg.textContent = text; }
     function showConfigured(configured){
       if (statusEl) statusEl.textContent = configured ? 'Set' : 'Not set';
       if (resetMode){
-        if (button) button.textContent = 'Set new PIN';
+        var rbn = window.mwpBizName ? window.mwpBizName() : '';
+        if (button) button.textContent = rbn ? 'Set new PIN for ' + rbn : 'Set new PIN';
         if (currentRow) currentRow.hidden = true;
         if (forgot) forgot.hidden = true;
         return;
@@ -9201,7 +9212,8 @@ Sample Co</div>
           }
           if (res.status === 409 && b.error === 'pin_required') {
             pinWrap.hidden = false;
-            line.textContent = 'Enter your PIN to send ' + (n === 1 ? 'it' : (n === 2 ? 'both' : 'all ' + word(n))) + '.';
+            var bn = window.mwpBizName ? window.mwpBizName() : '';
+            line.textContent = 'Enter your ' + (bn ? bn + ' ' : '') + 'PIN to send ' + (n === 1 ? 'it' : (n === 2 ? 'both' : 'all ' + word(n))) + '.';
             pin.focus();
             return;
           }
@@ -9620,6 +9632,9 @@ Sample Co</div>
     function buildCard(item){
       var card = make('article', 'mwp-panel mwp-panel--attention');
       card.setAttribute('aria-label', 'Approval: ' + item.summary);
+      card.setAttribute('data-summary', item.summary || '');
+      // WP82a-3b: with two or more businesses, every card names its own.
+      if (window.mwpLabelCard) window.mwpLabelCard(card);
       var head = make('div', 'mwp-panel__head');
       var chip = make('span', 'mwp-status mwp-status--attention', 'Needs review');
       head.appendChild(chip);
@@ -9760,15 +9775,17 @@ Sample Co</div>
       // same hash. The PIN rides one request and is never kept.
       var pinBox = make('div', 'mwp-readback');
       pinBox.hidden = true;
-      pinBox.appendChild(make('p', 'mwp-readback__title', 'This one is critical, so WorkPal needs your PIN'));
+      var bizNamed = window.mwpBizName ? window.mwpBizName() : '';
+      pinBox.appendChild(make('p', 'mwp-readback__title', 'This one is critical, so WorkPal needs your ' + (bizNamed ? bizNamed + ' ' : '') + 'PIN'));
       var pinRow = make('div', 'mwp-readback__foot');
       var pinInput = make('input', 'mwp-pin-input');
       pinInput.type = 'password';
       pinInput.inputMode = 'numeric';
       pinInput.autocomplete = 'off';
-      pinInput.maxLength = 6;
-      pinInput.placeholder = '6-digit PIN';
-      pinInput.setAttribute('aria-label', 'Your 6-digit PIN');
+      // 6 to 12 digits: the same rule Settings uses to set a PIN.
+      pinInput.maxLength = 12;
+      pinInput.placeholder = 'Your PIN';
+      pinInput.setAttribute('aria-label', bizNamed ? 'Your ' + bizNamed + ' PIN' : 'Your PIN');
       var pinBtn = make('button', 'mwp-btn mwp-btn--primary', 'Approve with PIN');
       pinBtn.type = 'button';
       var pinCancel = make('button', 'mwp-btn mwp-btn--secondary', 'Not yet');
@@ -10374,8 +10391,8 @@ Sample Co</div>
       });
       pinBtn.addEventListener('click', function(){
         var pin = pinInput.value.replace(/\D/g, '');
-        if (pin.length !== 6){
-          pinNote.textContent = 'Your PIN is 6 digits.';
+        if (pin.length < 6 || pin.length > 12){
+          pinNote.textContent = 'Your PIN is 6 to 12 digits.';
           pinInput.focus();
           return;
         }
@@ -10809,6 +10826,21 @@ Sample Co</div>
     var go = document.getElementById('biz-stale-go');
     if (go) go.addEventListener('click', function(){ window.location.reload(); });
 
+    window.mwpBizName = function(){
+      var i = window.mwpBizInfo;
+      return i && i.count > 1 ? i.name : '';
+    };
+    window.mwpLabelCard = function(card){
+      var bn = window.mwpBizName();
+      if (!bn || card.querySelector(':scope > .queue-biz')) return;
+      card.insertBefore(make2('p', 'queue-biz', bn), card.firstChild);
+      card.setAttribute('aria-label', 'Approval for ' + bn + ': ' + (card.getAttribute('data-summary') || ''));
+      var t = card.querySelector('.mwp-readback__title');
+      if (t && /needs your PIN$/.test(t.textContent)) t.textContent = 'This one is critical, so WorkPal needs your ' + bn + ' PIN';
+      var pi = card.querySelector('.mwp-pin-input');
+      if (pi) pi.setAttribute('aria-label', 'Your ' + bn + ' PIN');
+    };
+    function make2(tag, cls, text){ var el = document.createElement(tag); el.className = cls; el.textContent = text; return el; }
     var dialog = document.getElementById('biz-dialog');
     var list = document.getElementById('biz-list');
     var msg = document.getElementById('biz-msg');
@@ -10841,6 +10873,7 @@ Sample Co</div>
     }
     function rowsBusy(busy){
       list.querySelectorAll('.biz-row').forEach(function(r){ r.disabled = busy; });
+      if (busy) list.setAttribute('aria-busy', 'true'); else list.removeAttribute('aria-busy');
     }
     function render(m){
       var held = (m && m.businesses) || null;
@@ -10893,7 +10926,7 @@ Sample Co</div>
       var add = document.createElement('button');
       add.type = 'button';
       add.className = 'biz-row biz-row--add';
-      add.textContent = '+ Add a business';
+      add.textContent = '+ Add another business';
       add.addEventListener('click', function(){
         say('');
         document.getElementById('biz-add-text').textContent =
@@ -10929,6 +10962,23 @@ Sample Co</div>
         el.addEventListener('click', function(){ open(el); });
         el.addEventListener('keydown', function(e){ if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(el); } });
       });
+      // WP82a-3b: the business name, for cards and PIN prompts (2+ only).
+      window.mwpBizInfo = { name: current, count: held.length };
+      document.querySelectorAll('article[data-summary]').forEach(function(c){ window.mwpLabelCard(c); });
+      if (held.length > 1) {
+        var pl = document.getElementById('pin-current-label');
+        if (pl) pl.textContent = 'Current PIN for ' + current;
+        var pn = document.getElementById('pin-biz-note');
+        if (pn) { pn.textContent = 'This PIN is for ' + current + ' only.'; pn.hidden = false; }
+        var pb = document.getElementById('pin-save');
+        if (pb && /^Set new PIN$/.test(pb.textContent)) pb.textContent = 'Set new PIN for ' + current;
+      }
+      var addSet = document.getElementById('biz-add-settings');
+      if (addSet && !addSet.__mwpBound) {
+        addSet.__mwpBound = true;
+        document.getElementById('biz-add-settings-row').hidden = false;
+        addSet.addEventListener('click', function(){ open(addSet); if (addRow) addRow.click(); });
+      }
       // A business that is not the first is told plainly what works so far.
       if (held.length > 1 && held[0].id !== active) {
         var note = document.getElementById('biz-scope-note');

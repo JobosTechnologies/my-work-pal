@@ -1418,6 +1418,33 @@ class WorkspaceApiService:
                 return 409, {"error": "current_pin_incorrect"}
         return self._write_pin_hash(pin_hash)
 
+    def verify_pin(self, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """Check this workspace's PIN for another business's setup (WP82a-3b).
+
+        POST /internal/pin/verify {"pin": "..."}: the owner chose "use the
+        same PIN as <this business>" while setting up another business.
+        The PIN rides this one request, is judged by this workspace's
+        PinGate (failures count against its account-wide lock, exactly as
+        a PIN change does) and is never stored or logged. Nothing is
+        written: no hash, no company.yaml. Refused when this workspace has
+        no PIN (there is nothing to copy) or its PIN is support-managed.
+        """
+        pin = body.get("pin")
+        if (not isinstance(pin, str) or not pin.isascii() or not pin.isdigit()
+                or not 6 <= len(pin) <= 12):
+            return 400, {"error": "invalid_pin"}
+        if not self._pin_configured or self._pin_hash is None:
+            return 409, {"error": "no_pin"}
+        if resolve_effective_pin_hash(self._env, {}) is not None:
+            return 409, {"error": "support_managed"}
+        check = self._bridge.make_pin_gate(self._pin_hash).check_for_copy(pin)
+        if check.held:
+            return 409, {"error": "pin_locked",
+                         "scope": "store" if check.store_unreadable else "account"}
+        if not check.verified:
+            return 409, {"error": "pin_incorrect"}
+        return 200, {"verified": True}
+
     def reset_pin(self, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
         """Set a new PIN hash after a re-sign-in reset (WP56).
 
@@ -2019,6 +2046,11 @@ def make_handler(
                         status, payload = 400, {"error": "bad_json"}
                     else:
                         status, payload = service.update_settings(body)
+                elif method == "POST" and path == "/internal/pin/verify":
+                    if body is None:
+                        status, payload = 400, {"error": "bad_json"}
+                    else:
+                        status, payload = service.verify_pin(body)
                 elif method == "POST" and path == "/internal/pin/reset":
                     if body is None:
                         status, payload = 400, {"error": "bad_json"}

@@ -297,6 +297,13 @@ body.wiz-mode header,body.wiz-mode .site-foot{display:none}
 .wiz-back{font-weight:650;color:var(--muted)}
 .wiz-back:hover{color:var(--ink)}
 .wiz-biz-back{margin:0 0 16px}
+.wiz-prefill-note{margin:0 0 12px}
+#wz-pin-mode{border:0;padding:0;margin:0 0 12px}
+#wz-pin-mode legend{font-weight:650;margin-bottom:8px}
+#wz-pin-mode .radio-card{min-height:44px}
+#wz-pin-mode .radio-card small{display:block;color:var(--muted)}
+[data-pin-same][hidden]{display:none}
+.field[hidden]{display:none}
 .wiz-biz-back .wiz-back{display:inline-flex;align-items:center;min-height:44px}
 .biz-stale-backdrop{position:fixed;inset:0;z-index:100;display:grid;place-items:center;padding:16px;background:rgba(0,0,0,.5)}
 .biz-stale-backdrop[hidden]{display:none}
@@ -1069,6 +1076,72 @@ function wzShowError(msg, el) {
   if (el) el.focus();
 }
 function wzHideError() { if (wzCallError) { wzCallError.textContent = ''; wzCallError.hidden = true; } }
+// WP82a-3b: an added business may use the same PIN as the owner's first
+// business. Its PIN is checked by that business's own PIN lock (6 to 12
+// digits, as Settings allows); a wrong try counts there.
+let wzSame = null;
+let wzLastError = null;
+function wzSameInput() { return get('wz-pin-same'); }
+function wzSameMode() {
+  const r = document.querySelector('input[name="wz-pin-mode"]:checked');
+  return !!(wzSame && r && r.value === 'same');
+}
+function wzSetPinMode(mode) {
+  const same = mode === 'same';
+  const sameField = document.querySelector('[data-pin-same]');
+  if (sameField) sameField.hidden = !same;
+  [wzPin, wzPin2].forEach(el => { const f = el && el.closest('label'); if (f) f.hidden = same; });
+}
+function wzBuildSamePin(from) {
+  if (!from || !from.id || get('wz-pin-mode') || !wzPin) return;
+  wzSame = from;
+  const name = from.name || 'your first business';
+  const set = document.createElement('fieldset');
+  set.className = 'radio-cards';
+  set.id = 'wz-pin-mode';
+  const legend = document.createElement('legend');
+  legend.textContent = 'Your PIN';
+  set.appendChild(legend);
+  function card(value, title, help, helpId, checked) {
+    const label = document.createElement('label');
+    label.className = 'radio-card';
+    const input = document.createElement('input');
+    input.type = 'radio'; input.name = 'wz-pin-mode'; input.value = value; input.checked = checked;
+    input.setAttribute('aria-describedby', helpId);
+    input.addEventListener('change', () => { wzHideError(); wzSetPinMode(value); });
+    const span = document.createElement('span');
+    const b = document.createElement('b'); b.textContent = title;
+    const small = document.createElement('small'); small.id = helpId; small.textContent = help;
+    span.appendChild(b); span.appendChild(small);
+    label.appendChild(input); label.appendChild(span);
+    return label;
+  }
+  set.appendChild(card('same', 'Use the same PIN as ' + name, 'Changing one PIN later won\u2019t change the other.', 'wz-pin-same-help', true));
+  const field = document.createElement('label');
+  field.className = 'field';
+  field.setAttribute('data-pin-same', '');
+  field.appendChild(document.createTextNode('Your ' + name + ' PIN'));
+  const input = document.createElement('input');
+  input.type = 'password'; input.id = 'wz-pin-same'; input.inputMode = 'numeric';
+  input.autocomplete = 'off'; input.maxLength = 12;
+  input.setAttribute('aria-describedby', 'wz-call-error');
+  input.addEventListener('input', () => { input.value = input.value.replace(/\D/g, '').slice(0, 12); input.removeAttribute('aria-invalid'); wzHideError(); });
+  field.appendChild(input);
+  set.appendChild(field);
+  set.appendChild(card('new', 'Set a new PIN', '6 digits, just for this business.', 'wz-pin-new-help', false));
+  const pinField = wzPin.closest('label');
+  pinField.parentNode.insertBefore(set, pinField);
+  wzSetPinMode('same');
+}
+function wzPrefillNote(el, from) {
+  const wrap = el && el.closest ? el.closest('section[id^="page-welcome-"] .wrap') : null;
+  if (!wrap || wrap.querySelector('.wiz-prefill-note')) return;
+  const p = document.createElement('p');
+  p.className = 'wiz-note wiz-prefill-note';
+  p.textContent = 'Filled in from ' + from + '. Change anything.';
+  const back = wrap.querySelector('.wiz-biz-back');
+  wrap.insertBefore(p, back ? back.nextSibling : wrap.firstChild);
+}
 [wzPin, wzPin2].forEach(el => { if (el) el.addEventListener('input', () => { el.value = el.value.replace(/\D/g, '').slice(0, 6); }); });
 [wzMobile, wzPin, wzPin2].forEach(el => { if (el) el.addEventListener('input', wzHideError); });
 if (wzCallOk) wzCallOk.addEventListener('change', wzHideError);
@@ -1087,6 +1160,10 @@ if (wzFinish) wzFinish.addEventListener('click', event => {
   let msg = '', el = null;
   if (wzDigitCount(wzMobile) < 7) { msg = 'Add your mobile number before you finish. WorkPal will use it when calls to your phone open.'; el = wzMobile; }
   else if (!wzCallOk || !wzCallOk.checked) { msg = 'Tick the permission box before you finish, so WorkPal may call that number.'; el = wzCallOk; }
+  else if (wzSameMode()) {
+    const n = wzDigitCount(wzSameInput());
+    if (n < 6 || n > 12) { msg = 'Enter your ' + (wzSame.name || 'first business') + ' PIN: 6 to 12 digits.'; el = wzSameInput(); }
+  }
   else if (wzDigitCount(wzPin) !== 6) { msg = 'Your PIN needs exactly 6 digits.'; el = wzPin; }
   else if (wzPin2 && wzPin.value !== wzPin2.value) { msg = 'The two PINs do not match.'; el = wzPin2; }
   if (msg) { event.preventDefault(); wzShowError(msg, el); }
@@ -1145,6 +1222,7 @@ function wzSave(fields) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(fields)
   }).then(resp => resp.json().catch(() => null).then(body => {
+    wzLastError = resp.ok ? null : body;
     if (resp.ok) return body;
     wzShowError(body && body.error ? body.error : 'WorkPal could not save that just now.', null);
     return false;
@@ -1191,16 +1269,42 @@ document.querySelectorAll('[data-wz-save]').forEach(a => a.addEventListener('cli
   wzSave(fields).then(state => { if (state) { wzHideError(); window.location.hash = a.hash; } });
 }));
 if (wzFinish) wzFinish.addEventListener('click', event => {
+  if (wzFinish.getAttribute('aria-disabled') === 'true') { event.preventDefault(); return; }
   if (!wzSignedIn) return; // preview: the handler above runs the show
   // The handler above has already judged these same checks and shown
   // its error; only a clean pass is worth saving.
-  if (wzDigitCount(wzMobile) < 7 || !wzCallOk || !wzCallOk.checked ||
-      wzDigitCount(wzPin) !== 6 || (wzPin2 && wzPin.value !== wzPin2.value)) return;
+  const same = wzSameMode();
+  if (wzDigitCount(wzMobile) < 7 || !wzCallOk || !wzCallOk.checked) return;
+  if (same) {
+    const n = wzDigitCount(wzSameInput());
+    if (n < 6 || n > 12) return;
+  } else if (wzDigitCount(wzPin) !== 6 || (wzPin2 && wzPin.value !== wzPin2.value)) return;
   event.preventDefault();
+  const pinFields = same
+    ? { pin: wzSameInput().value, pin_same_as: wzSame.id }
+    : { pin: wzPin.value };
   const fields = Object.assign({},
     wzGatherStep('1'), wzGatherStep('2'), wzGatherStep('3'), wzGatherStep('5'),
-    { owner_mobile: wzMobile.value, call_permission: wzCallOk.checked, pin: wzPin.value });
+    { owner_mobile: wzMobile.value, call_permission: wzCallOk.checked }, pinFields);
+  const label = wzFinish.textContent;
+  if (same) { wzFinish.textContent = 'Checking\u2026'; wzFinish.setAttribute('aria-disabled', 'true'); wzFinish.style.pointerEvents = 'none'; }
   wzSave(fields).then(state => {
+    if (same) {
+      wzFinish.textContent = label; wzFinish.removeAttribute('aria-disabled'); wzFinish.style.pointerEvents = '';
+      const input = wzSameInput();
+      if (!state && input) {
+        input.value = '';  // never left on screen after a refusal
+        const code = wzLastError && wzLastError.code;
+        if (code === 'pin_locked' || code === 'pin_paused') {
+          const r = document.querySelector('input[name="wz-pin-mode"][value="new"]');
+          if (r) { r.checked = true; wzSetPinMode('new'); }
+          if (wzPin) wzPin.focus();
+        } else {
+          input.setAttribute('aria-invalid', 'true');
+          input.focus();
+        }
+      }
+    }
     if (!state) return;
     if (!state.wizard_complete) {
       wzShowError('Almost there — your setup is not finished yet. WorkPal still needs: ' + wzMissingText(state) + '.', null);
@@ -1245,6 +1349,26 @@ function wzPrefill(state) {
   }
   if (w.owner_mobile && wzMobile) wzMobile.value = w.owner_mobile;
   if (typeof w.call_permission === 'boolean' && wzCallOk) wzCallOk.checked = w.call_permission;
+  // WP82a-3b: an added business starts from the owner's first business.
+  const pre = (state && state.prefill) || {};
+  const from = (state && state.prefill_from) || 'your first business';
+  if (pre.owner_mobile && wzMobile && !wzMobile.value) { wzMobile.value = pre.owner_mobile; wzPrefillNote(wzMobile, from); }
+  if (pre.voice && !w.voice) {
+    const v = document.querySelector('input[name="wz-voice"][value="' + pre.voice + '"]');
+    if (v) { v.checked = true; wzPrefillNote(v, from); }
+  }
+  if (pre.email_provider) {
+    const pathEl = document.querySelector('input[name="wz-path"]');
+    const wrap = pathEl && pathEl.closest('section[id^="page-welcome-"] .wrap');
+    if (wrap && !wrap.querySelector('.wiz-email-help')) {
+      const help = document.createElement('p');
+      help.className = 'wiz-note wiz-email-help';
+      help.textContent = 'Sign in with this business\u2019s email.';
+      const fs = pathEl.closest('fieldset') || pathEl.closest('label');
+      if (fs && fs.parentNode) fs.parentNode.insertBefore(help, fs);
+    }
+  }
+  if (state && state.same_pin_from) wzBuildSamePin(state.same_pin_from);
 }
 function wzShowSaveNote() {
   const note = get('wz-save-note');

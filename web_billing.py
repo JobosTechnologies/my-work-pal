@@ -51,6 +51,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -64,6 +65,17 @@ TRIAL_PERIOD_DAYS = 14
 # otherwise (one constant). A second business of an account whose trial
 # was used subscribes with no trial; it is never refused a plan.
 TRIAL_ONCE_PER_ACCOUNT = True
+# WP82a-3b: a Checkout that offers a trial marks its business for this
+# long (a Checkout Session's own life), so two checkouts started at once
+# for two businesses of one account can't both include a trial.
+TRIAL_OFFER_HOLD_SECONDS = 24 * 3600
+_TRIAL_LOCKS: dict[str, threading.Lock] = {}
+_TRIAL_LOCKS_GUARD = threading.Lock()
+
+
+def _trial_lock(owner_id: str) -> threading.Lock:
+    with _TRIAL_LOCKS_GUARD:
+        return _TRIAL_LOCKS.setdefault(owner_id, threading.Lock())
 WEBHOOK_TOLERANCE_SECONDS = 300
 
 PAID_PLANS = ("workpal", "team")
@@ -308,7 +320,11 @@ class BillingService:
                 continue
             held = billing_of(other)
             raw = other.get("billing") if isinstance(other.get("billing"), dict) else {}
-            if raw.get("trial_used") or held.get("trial_end") or held.get("stripe_subscription_id"):
+            offered = raw.get("trial_offered_at")
+            offered_live = isinstance(offered, (int, float)) and (
+                time.time() - offered < TRIAL_OFFER_HOLD_SECONDS)
+            if (raw.get("trial_used") or offered_live or held.get("trial_end")
+                    or held.get("stripe_subscription_id")):
                 return other.get("business_name") or "your other business"
         return None
 
@@ -361,6 +377,28 @@ class BillingService:
             billing["stripe_customer_id"] = customer_id
             business["billing"] = billing
             self._store.save_business(owner_id, business)
+        # WP82a-3b: check and mark the trial offer under one lock per
+        # account, so two checkouts for two businesses at once can't both
+        # include a trial. Marked even with one business, so a business
+        # added while this Checkout is open can't get a second trial.
+        # The lock is per process: the web service runs as one process
+        # (as its session store and round-trip records already assume).
+        marked = False
+        with _trial_lock(owner_id):
+            offer = self.trial_used_on(owner_id, business) is None
+            if offer:
+                raw = business.get("billing") if isinstance(business.get("billing"), dict) else billing
+                raw["trial_offered_at"] = time.time()
+                # Which Checkout holds it is recorded once Stripe names it.
+                raw.pop("trial_offer_session", None)
+                business["billing"] = raw
+                self._store.save_business(owner_id, business)
+                marked = True
+        extra: dict = {}
+        if offer:
+            extra["subscription_data[trial_period_days]"] = str(TRIAL_PERIOD_DAYS)
+            # The session ends inside the hold, so a hold never outlives it.
+            extra["expires_at"] = str(int(time.time()) + TRIAL_OFFER_HOLD_SECONDS - 1800)
         try:
             status, session = self._call(
                 "POST",
@@ -383,15 +421,30 @@ class BillingService:
                     "success_url": f"{self._base_url}/app/?billing=success",
                     "cancel_url": f"{self._base_url}/app/?billing=cancelled",
                     # WP82a-3: the trial once per account (see above).
-                    **({} if self.trial_used_on(owner_id, business) is not None
-                       else {"subscription_data[trial_period_days]": str(TRIAL_PERIOD_DAYS)}),
+                    **extra,
                 },
             )
         except StripeUnreachable:
+            self._clear_offer(owner_id, business, marked)
             return 502, {"error": "stripe_unreachable"}
         if status != 200 or not session.get("url"):
+            self._clear_offer(owner_id, business, marked)
             return 502, {"error": "stripe_error"}
+        if marked and session.get("id"):
+            raw = business.get("billing")
+            if isinstance(raw, dict):
+                raw["trial_offer_session"] = str(session["id"])
+                self._store.save_business(owner_id, business)
         return 200, {"url": session["url"]}
+
+    def _clear_offer(self, owner_id: str, business: dict, marked: bool) -> None:
+        """A Checkout that was never made places no trial hold."""
+        if not marked:
+            return
+        raw = business.get("billing")
+        if isinstance(raw, dict) and raw.pop("trial_offered_at", None) is not None:
+            raw.pop("trial_offer_session", None)
+            self._store.save_business(owner_id, business)
 
     # -- the billing portal -------------------------------------------------
 
@@ -457,6 +510,8 @@ class BillingService:
             handled = self._apply_subscription(obj, deleted=True)
         elif event_type == "checkout.session.completed":
             handled = self._apply_checkout_completed(obj)
+        elif event_type == "checkout.session.expired":
+            handled = self._apply_checkout_expired(obj)
         elif event_type == "invoice.payment_failed":
             handled = self._apply_payment_failed(obj)
         else:
@@ -515,6 +570,23 @@ class BillingService:
             billing["current_period_end"] = None
         business["billing"] = billing
         self._store.save_business(owner_id, business)
+
+    def _apply_checkout_expired(self, session: dict) -> bool:
+        """An abandoned Checkout frees the trial hold it placed (WP82a-3b)."""
+        found = self._find(session.get("customer"))
+        if found is None:
+            return False
+        owner_id, business = found
+        raw = business.get("billing")
+        # Only the Checkout that holds the offer frees it: an older,
+        # abandoned one expiring never frees a newer one still open. A
+        # hold not yet tied to a session is left to lapse on its own.
+        if (isinstance(raw, dict) and raw.get("trial_offered_at") is not None
+                and session.get("id") and raw.get("trial_offer_session") == session.get("id")):
+            raw.pop("trial_offered_at", None)
+            raw.pop("trial_offer_session", None)
+            self._store.save_business(owner_id, business)
+        return True
 
     def _apply_checkout_completed(self, session: dict) -> bool:
         found = self._find(session.get("customer"))

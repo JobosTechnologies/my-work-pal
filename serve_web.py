@@ -86,6 +86,7 @@ from web_auth import (
     AuthService,
     BillingError,
     NotConfigured,
+    SamePinRefused,
     SettingsError,
     WebAuthConfig,
     WizardError,
@@ -117,6 +118,12 @@ BUSINESS_HEADER = "X-MWP-Business"
 # Plain links that start a round trip for one business: they carry the
 # business as ?b= (the page adds it) and are refused for any other.
 _BUSINESS_LINKS = {"/connect/google-data/start", "/connect/app/start", "/auth/pin-reset/start"}
+# WP82a-3b: each round trip is bound at its start to the business it
+# began in; its return is refused if the owner switched in between.
+_ROUND_TRIP_KIND = {"/connect/google-data/start": "google", "/connect/app/start": "app",
+                    "/auth/pin-reset/start": "pin_reset"}
+_ROUND_TRIP_RETURN = {"/connect/google-data/callback": ("google", "/app/?google=switched"),
+                      "/connect/app/callback": ("app", "/app/?connect=switched")}
 # Account-level routes: not about one business, so no business check.
 _ACCOUNT_ROUTES = {"/api/me", "/api/businesses", "/api/businesses/active"}
 # Reached by Stripe or the operator, never by the app's pages: no
@@ -207,6 +214,12 @@ class Handler(SimpleHTTPRequestHandler):
                 name = record.get("business_name") or "another business"
                 self._send_text(409, f"You switched to {name} in another tab, so nothing "
                                      "happened here. Open the app again to carry on.")
+                return
+            self._auth.note_round_trip(owner_id, _ROUND_TRIP_KIND[path], active)
+        if path in _ROUND_TRIP_RETURN:
+            kind, refused = _ROUND_TRIP_RETURN[path]
+            if not self._auth.round_trip_ok(owner_id, kind, active):
+                self._redirect(refused)
                 return
         store.pin_business(owner_id, active)
         try:
@@ -299,6 +312,11 @@ class Handler(SimpleHTTPRequestHandler):
         # as the owner who started it: the grant is for that session.
         if self._session_owner_id() != owner["id"]:
             self._pin_reset_failed("session")
+            return
+        # WP82a-3b: the reset finishes in the business it started in.
+        active = self._auth.store.pinned_business_id(owner["id"])
+        if active and not self._auth.round_trip_ok(owner["id"], "pin_reset", active):
+            self._pin_reset_failed("switched")
             return
         # WP82a-3: the grant is for the business this round trip ended in.
         grant = self._auth.pin_reset_grants.issue(
@@ -492,6 +510,11 @@ class Handler(SimpleHTTPRequestHandler):
         # in web_auth — it is hashed on arrival and only the hash kept.
         try:
             state = self._auth.update_wizard(owner_id, payload)
+        except SamePinRefused as exc:
+            # WP82a-3b: the other business's PIN gate said no (its own
+            # failure count and lockout); nothing here was saved.
+            self._send_json(409, {"error": str(exc), "code": exc.code})
+            return
         except WizardError as exc:
             self._send_json(400, {"error": str(exc)})
             return

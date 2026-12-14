@@ -3002,14 +3002,97 @@ the 409 notice after switching in another tab.
 
 | Gap | WP | Date |
 |---|---|---|
-| The switcher is plain; approval cards don't name their business; the wizard isn't prefilled from the account; the PIN step for a new business offers "Set a new PIN" only. "Use the same PIN as Bella Salon" waits until it checks against Bella Salon's own PIN gate and lockout (security) | WP82a-3b | the week of 2026-12-21 |
+| The switcher is plain; approval cards don't name their business; the wizard isn't prefilled from the account; the PIN step for a new business offers "Set a new PIN" only. "Use the same PIN as Bella Salon" waits until it checks against Bella Salon's own PIN gate and lockout (security) | WP82a-3b (built 2026-12-14, not proven) | the week of 2026-12-21 |
 | A business started but never finished can't be removed | WP82e | the week of 2027-02-01 |
-| Each added business gets its own trial, if the owner chooses it (one constant) | WP82a-3b | the week of 2026-12-21 |
+| Each added business gets its own trial, if the owner chooses it (one constant, built and tested both ways; ships the day the owner answers) | WP82a-3b | owner's answer asked by 2026-12-21 |
 | A second business's calls and in-app voice aren't served yet ("not ready") | WP82b | the week of 2027-01-11 |
 | The daily brief, Slack, meeting chat and the meeting bot cover the first business only | WP82d | the week of 2027-01-04 |
 | The three-adds-an-hour limit is kept in memory and resets on a deploy (the cap of five is stored) | WP82e | the week of 2027-02-01 |
-| A switch in another tab during a PIN reset or app connection round trip (after the start link): the reset lands on the business active when it finished; an app connection fails closed at the worker | WP82a-3b | the week of 2026-12-21 |
-| Two trial checkouts started for two businesses before Stripe's first webhook lands can both include a trial | WP82a-3b | the week of 2026-12-21 |
+| A switch in another tab during a PIN reset or app connection round trip (after the start link): the reset lands on the business active when it finished; an app connection fails closed at the worker | WP82a-3b (built 2026-12-14, not proven) | the week of 2026-12-21 |
+| Two trial checkouts started for two businesses before Stripe's first webhook lands can both include a trial | WP82a-3b (built 2026-12-14, not proven) | the week of 2026-12-21 |
+
+### WP82a-3b: the polished switcher, card labels, a prefilled setup and "same PIN" (built 2026-12-14)
+
+**Owner outcome:** with two or more businesses, every approval card and
+PIN prompt names its business ("Enter your PIN for Bella Salon"). Adding a
+business starts its setup from the first one: name, assistant name,
+voice, mobile and time zone are filled in ("Filled in from Bella Salon.
+Change anything."). Business details, email, connections and PIN are
+never copied. At the PIN step the owner can choose "Use the same PIN as
+Bella Salon": WorkPal checks it with Bella Salon's own PIN lock, so every
+wrong try counts against Bella Salon's lockout, and only then gives Tony's
+Plumbing its own copy. Changing one PIN later never changes the other. On
+a phone the switcher opens from the bottom, and Settings has "+ Add another
+business".
+
+**Flag:** `MWP_MULTI_BUSINESS` (web), off by default. Off, nothing changes
+except one always-on fix: the PIN box on an approval card now takes 6 to
+12 digits, the same rule Settings already used to set a PIN. Before this,
+an owner with an 8-digit PIN couldn't approve a critical item in the app.
+
+**What it closes from WP82a-3a:**
+- A connection to Google or an app, or a PIN reset, started in one
+  business and finished after a switch to another is refused with a plain
+  line ("You switched business while connecting, so nothing was connected.").
+- Two trial checkouts started at once for two businesses give one trial:
+  the offer is held for 24 hours under a lock, and the Checkout expires
+  before the hold does. An abandoned or failed Checkout frees it.
+
+**The PIN check (security):**
+- A new worker route, `POST /internal/pin/verify`, business-scoped like
+  every other. It judges the PIN with that workspace's PinGate and writes
+  nothing: no hash, no `company.yaml`. Its audit says `pin_copy_verified`
+  or `pin_copy_failed`, never the digits.
+- Refused when the first business has no PIN, or its PIN is set by
+  support (`MWP_OWNER_PIN_HASH`).
+- When the first business is served by a worker that can't be reached,
+  the answer is "Couldn't check your Bella Salon PIN just now". It never
+  falls back to a weaker check.
+- A finished business changes its PIN in Settings, never in setup.
+- Accepted risk: a shared PIN can be guessed against each business's own
+  lockout: 5 wrong tries per business before each 30-minute pause, so up
+  to 25 for an account with five businesses that share it.
+
+**Tests:** 27 new (the suite goes from 5534 to 5561). They cover the same PIN
+over the real worker and without one, the lockout counting against the
+first business, the refusals, prefill exclusions, round trips switched
+midway, the trial race, and the page words.
+
+**Deploy:** the worker first (it adds `/internal/pin/verify`), then the web,
+and only after #67. Back up the accounts database file before the web
+deploy. No new variables. The switch stays off in production. RoseDen: add
+`checkout.session.expired` to the Stripe webhook events (staging and
+production); without it an abandoned Checkout's hold simply lapses after 24
+hours.
+
+**Rollback:** revert the web, then the worker. A held trial offer
+(`trial_offered_at`) left on a record is harmless and lapses after 24 hours.
+
+**Proof:** production, flag off, on a dummy account with an 8-digit PIN (never
+the owner's pilot or second account): an approval card accepts the 8-digit
+PIN; nothing else changes. Staging, flag on, two dummy businesses: add a business
+and see the prefilled setup; "Use the same PIN as Bella Salon" with a wrong
+PIN, then the right one; five wrong tries lock Bella Salon's Settings PIN
+change too; start a Google connect in A, switch to B in another tab, finish,
+and see the "switched" line; Tony's Plumbing's own PIN approves a Tony card,
+and changing it in Settings leaves Bella's PIN working; Bella's audit shows
+`pin_copy_failed`/`pin_copy_verified` with no digits; two Stripe test-mode
+checkouts for A and B started back to back: only one offers a trial, and
+abandoning it frees the hold (`checkout.session.expired`). It stays "built, not proven" until MetaMuse
+runs these.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| A connection or PIN reset in flight during a deploy or one left open more than 15 minutes is refused for an account with two or more businesses (the record of where it started is kept in memory); the owner starts it again | WP82e | the week of 2027-02-01 |
+| A business started but never finished can't be removed | WP82e | the week of 2027-02-01 |
+| The three-adds-an-hour limit is kept in memory and resets on a deploy | WP82e | the week of 2027-02-01 |
+| Each added business gets its own trial, if the owner chooses it (one constant, built and tested both ways; ships the day the owner answers) | WP82a-3b | owner's answer asked by 2026-12-21 |
+| Businesses that share a PIN each keep their own lockout (up to 5 × 5 wrong tries); one shared count is next | WP82e | the week of 2027-02-01 |
+| A second business's calls and in-app voice aren't served yet | WP82b | the week of 2027-01-11 |
+| The daily brief, Slack, meeting chat and the meeting bot cover the first business only | WP82d | the week of 2027-01-04 |
+
 
 ## Deliberately later
 

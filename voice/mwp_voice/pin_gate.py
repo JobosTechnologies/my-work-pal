@@ -959,7 +959,27 @@ class PinGate:
                 return self._unreadable_check(digits)
             return self._check_for_change_locked(digits)
 
-    def _check_for_change_locked(self, digits: str | None) -> PinCheck:
+    def check_for_copy(self, digits: str | None) -> PinCheck:
+        """Judge this account's PIN for use by another business (WP82a-3b).
+
+        The owner set up a second business with "use the same PIN". The
+        PIN is judged exactly as a PIN change is (same account-wide
+        failure count and lock; a match clears the history), but nothing
+        is written and the audit says what it was for.
+        """
+        with _STORE_LOCK:
+            if not self._refresh():
+                return self._unreadable_check(digits)
+            return self._check_for_change_locked(
+                digits, ok=("pin_copy_verified", "PIN matched; used for another business"),
+                bad=("pin_copy_failed", "PIN did not match; not used for another business"))
+
+    def _check_for_change_locked(self, digits: str | None, *,
+                                 ok: tuple[str, str] = ("pin_change_verified",
+                                                        "current PIN matched; PIN change allowed"),
+                                 bad: tuple[str, str] = ("pin_change_failed",
+                                                         "current PIN did not match; PIN not changed"),
+                                 ) -> PinCheck:
         if self.account_locked():
             return PinCheck(
                 verified=False, held=True, heard_digits=digits is not None,
@@ -967,14 +987,12 @@ class PinGate:
             )
         if digits and digits.isdigit() and verify_pin_hash(self._stored_hash, digits):
             self._clear_account_failures()
-            self._record(PIN_CHANGE_SUBJECT, "pin_change_verified",
-                         "current PIN matched; PIN change allowed")
+            self._record(PIN_CHANGE_SUBJECT, ok[0], ok[1])
             return PinCheck(
                 verified=True, held=False, heard_digits=True,
                 attempts_left=self._max_attempts,
             )
-        self._record(PIN_CHANGE_SUBJECT, "pin_change_failed",
-                     "current PIN did not match; PIN not changed")
+        self._record(PIN_CHANGE_SUBJECT, bad[0], bad[1])
         self._register_account_failure(PIN_CHANGE_SUBJECT)
         locked = self.account_locked()
         return PinCheck(

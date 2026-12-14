@@ -151,6 +151,18 @@ class SettingsError(AuthError):
     """A settings update failed validation; nothing was stored."""
 
 
+class SamePinRefused(AuthError):
+    """WP82a-3b: "use the same PIN" was refused; nothing was stored.
+
+    ``code`` is the machine reason (pin_incorrect, pin_locked,
+    pin_paused, unavailable); the message is the owner's words.
+    """
+
+    def __init__(self, code: str, words: str) -> None:
+        super().__init__(words)
+        self.code = code
+
+
 @dataclass(frozen=True)
 class Provider:
     name: str
@@ -594,6 +606,15 @@ class WorkerApiClient:
         if current_pin:
             body["current_pin"] = current_pin
         return self._call("POST", "/internal/pin", body)
+
+    def verify_pin(self, pin: str) -> tuple[int, dict]:
+        """WP82a-3b: check this business's PIN for another business's setup.
+
+        Judged by this workspace's own PinGate (its failure count and
+        lock); nothing is written. The PIN rides this one request and is
+        never stored or logged here.
+        """
+        return self._call("POST", "/internal/pin/verify", {"pin": pin})
 
     def reset_pin_hash(self, pin_hash: str) -> tuple[int, dict]:
         """WP56: set a new PIN hash after a re-sign-in reset.
@@ -1404,6 +1425,7 @@ class AuthService:
         # of 5 is the store's and survives restarts).
         self._adds: dict[str, list[float]] = {}
         self._add_lock = threading.Lock()
+        self._round_trips: dict[tuple[str, str], tuple[str, float]] = {}
         # WP32: Stripe billing over the same store (web_billing.py).
         self.billing = BillingService(
             secret_key=config.stripe_secret_key,
@@ -1542,6 +1564,38 @@ class AuthService:
                     pass
         finally:
             self.store._pin.value = previous
+
+    # -- WP82a-3b: round trips finish in the business they started in -----
+
+    ROUND_TRIP_SECONDS = 15 * 60
+
+    def note_round_trip(self, owner_id: str, kind: str, business_id: str) -> None:
+        """Record where a round trip started. Two of the same kind started
+        in two businesses at once can't be told apart on return, so the
+        record becomes a conflict: the next return is refused (and clears
+        it), and the owner starts again."""
+        now = time.time()
+        with self._add_lock:
+            held = self._round_trips.get((owner_id, kind))
+            if held is not None and held[1] >= now and held[0] != business_id:
+                business_id = None  # conflict
+            self._round_trips[(owner_id, kind)] = (business_id, now + self.ROUND_TRIP_SECONDS)
+
+    def round_trip_ok(self, owner_id: str, kind: str, active: str) -> bool:
+        """True when this return may finish for ``active``.
+
+        Off: always. On: the round trip must have started in the active
+        business. One that started before this process (a deploy or
+        restart) carries no record: fine with one business, refused with
+        two or more, since nobody can say where it began.
+        """
+        if not self.config.multi_business:
+            return True
+        with self._add_lock:
+            held = self._round_trips.pop((owner_id, kind), None)
+        if held is None or held[1] < time.time():
+            return len(self.store.businesses_for(owner_id)) <= 1
+        return held[0] is not None and held[0] == active
 
     # -- WP82a-3: several businesses on one account -------------------------
 
@@ -1731,7 +1785,94 @@ class AuthService:
         business = self.store.get_business(owner_id)
         if business is None:
             raise AuthError("this account has no business record")
-        return _public_wizard_state(business)
+        state = _public_wizard_state(business)
+        source = self._setup_source(owner_id, business)
+        if source is not None:
+            # WP82a-3b: an added business starts from the owner's first
+            # set-up business: the owner's own details only, never the
+            # business's details, email address, number, jobs, PIN or
+            # connections. Nothing is saved until the owner saves a step.
+            wizard = business.get("wizard") or {}
+            done = source.get("wizard") or {}
+            prefill = {k: done[k] for k in _PREFILL_WIZARD_KEYS
+                       if done.get(k) and not wizard.get(k)}
+            if source.get("timezone"):
+                prefill["timezone"] = source["timezone"]
+            state["prefill"] = prefill
+            state["prefill_from"] = source.get("business_name") or ""
+            if source.get("pin_hash"):
+                state["same_pin_from"] = {"id": source["business_id"],
+                                          "name": source.get("business_name") or ""}
+        return state
+
+    def _setup_source(self, owner_id: str, business: dict) -> dict | None:
+        """The account's first set-up business, when ``business`` is an
+        unfinished other one and the multi-business switch is on."""
+        if not self.config.multi_business:
+            return None
+        if (business.get("wizard") or {}).get("wizard_complete"):
+            return None
+        for other in self.store.businesses_for(owner_id):
+            if (other.get("business_id") and other.get("business_id") != business.get("business_id")
+                    and (other.get("wizard") or {}).get("wizard_complete")):
+                return other
+        return None
+
+    def _judge_same_pin(self, owner_id: str, business: dict, source_id: object,
+                        pin: object) -> None:
+        """Raise SamePinRefused unless ``pin`` is the source business's PIN.
+
+        WP82a-3b: judged by the source business's OWN PIN gate, so every
+        wrong try counts against its failure record and lockout, exactly
+        as a PIN change in its Settings would. Nothing on the source is
+        written. Never falls back to a weaker check.
+        """
+        here = business.get("business_name") or "this business"
+        source = self._setup_source(owner_id, business)
+        if (source is None or not isinstance(source_id, str)
+                or source.get("business_id") != source_id or not source.get("pin_hash")):
+            raise WizardError("The same PIN can't be used here. Set a new PIN.")
+        name = source.get("business_name") or "your other business"
+        if (not isinstance(pin, str) or not pin.isascii() or not pin.isdigit()
+                or not 6 <= len(pin) <= 12):
+            raise WizardError(f"Enter your {name} PIN: 6 to 12 digits.")
+        wrong = f"That isn't your {name} PIN. Try again, or set a new PIN."
+        locked = (f"Too many wrong tries, so {name} approvals are paused for 30 minutes. "
+                  f"Set a new PIN for {here} instead.")
+        paused = (f"PIN approvals for {name} are paused to keep your account safe. "
+                  f"Set a new PIN for {here} instead.")
+        unavailable = (f"Couldn't check your {name} PIN just now. Try again in a moment, "
+                       "or set a new PIN.")
+        client = self._worker_for(source)
+        if client is None:
+            if (source.get("provisioning") or {}).get("status") == "done":
+                # The worker holds this PIN; its gate is the only judge.
+                raise SamePinRefused("unavailable", unavailable)
+            with _PIN_CHANGE_LOCK:
+                fresh = self.store.business_by_id(owner_id, source_id)
+                if fresh is None or not fresh.get("pin_hash"):
+                    raise WizardError("The same PIN can't be used here. Set a new PIN.")
+                refusal = _record_pin_change_refusal(fresh, pin)
+                self.store.save_business(owner_id, fresh)
+            if refusal is None:
+                return
+            if refusal.get("code") == "pin_locked":
+                raise SamePinRefused("pin_locked", locked)
+            raise SamePinRefused("pin_incorrect", wrong)
+        try:
+            status, result = client.verify_pin(pin)
+        except WorkerApiUnreachable:
+            raise SamePinRefused("unavailable", unavailable) from None
+        if status == 200 and result.get("verified") is True:
+            return
+        error = result.get("error") if isinstance(result, dict) else None
+        if status == 409 and error == "pin_incorrect":
+            raise SamePinRefused("pin_incorrect", wrong)
+        if status == 409 and error == "pin_locked":
+            if result.get("scope") == "store":
+                raise SamePinRefused("pin_paused", paused)
+            raise SamePinRefused("pin_locked", locked)
+        raise SamePinRefused("unavailable", unavailable)
 
     def update_wizard(self, owner_id: str, payload: object) -> dict:
         """Validate and merge one wizard update; returns the new state.
@@ -1744,7 +1885,25 @@ class AuthService:
         business = self.store.get_business(owner_id)
         if business is None:
             raise AuthError("this account has no business record")
+        same_as = None
+        if isinstance(payload, dict) and "pin_same_as" in payload:
+            # WP82a-3b: "use the same PIN as <first business>". Its PIN is
+            # 6 to 12 digits (Settings allows 12), judged below.
+            payload = dict(payload)
+            same_as = (payload.pop("pin_same_as"), payload.pop("pin", None))
+            if not self.config.multi_business:
+                raise WizardError("The same PIN can't be used here. Set a new PIN.")
         cleaned, pin = _validate_wizard_payload(payload)
+        if (pin is not None or same_as is not None) and business.get("pin_hash") and (
+                (business.get("wizard") or {}).get("wizard_complete")):
+            # A finished business changes its PIN in Settings, where the
+            # current PIN is asked; the wizard never replaces it.
+            raise WizardError("change your PIN in Settings")
+        if same_as is not None:
+            # The source business says yes before anything here is merged
+            # or saved: a refusal leaves this business exactly as it was.
+            self._judge_same_pin(owner_id, business, same_as[0], same_as[1])
+            pin = same_as[1]
         wizard = dict(business.get("wizard") or {})
         wizard.update(cleaned)
         if pin is not None:
@@ -3114,6 +3273,10 @@ class AuthService:
 # The wizard's field rules (WP29)
 
 WIZARD_PLANS = ("free", "workpal", "team")
+
+# WP82a-3b: the owner's own details an added business's wizard starts
+# from (never the business's details, email address, number or jobs).
+_PREFILL_WIZARD_KEYS = ("owner_mobile", "assistant_name", "voice", "email_provider")
 
 # String fields the wizard may send, with their length caps. "pin" is
 # deliberately not one of them: it is handled apart and never stored.
