@@ -1203,13 +1203,7 @@ class WorkspaceApiService:
                 return 409, {"error": "readback_required", "waiting": current}
             critical = [i for i in ids if is_critical_risk(self._bridge.risk_level(i))]
             if critical:
-                if self._pin_configured and self._pin_hash is not None:
-                    gate = self._bridge.make_pin_gate(self._pin_hash)
-                    for other in critical[1:]:
-                        if gate.is_locked(other):
-                            gate.record_hold(other)
-                            return 409, {"error": "pin_locked", "scope": "item"}
-                refusal = self._critical_pin_refusal(critical[0], body)
+                refusal = self._batch_pin_refusal(critical, body)
                 if refusal is not None:
                     return 409, refusal
             results = []
@@ -1588,6 +1582,56 @@ class WorkspaceApiService:
                           else "account" if check.account_locked else "item"),
             }
         return {"error": "pin_incorrect", "attempts_left": check.attempts_left}
+
+    def _batch_pin_refusal(
+        self, action_ids: list[str], body: Mapping[str, Any]
+    ) -> dict[str, Any] | None:
+        """The PIN step for Send all's critical drafts; None lets them go.
+
+        WP79e-1b-2c: judged exactly as the call's batch is. One entry is
+        checked once for every draft and a failure is charged to EACH
+        draft's own counter (and once to the account), so Send all never
+        buys extra guesses and three wrong tries hold every draft. The
+        refusals keep the one-item shapes (``_critical_pin_refusal``):
+        no PIN set, no hash here, account or store lock, any draft held,
+        no PIN yet.
+        """
+        if not self._pin_configured:
+            unset = self._bridge.make_pin_gate(None)
+            for action_id in action_ids:
+                unset.record_unconfigured_app_refusal(action_id)
+            return {"error": "pin_not_set"}
+        if self._pin_hash is None:
+            return {"error": "pin_required"}
+        gate = self._bridge.make_pin_gate(self._pin_hash)
+        if gate.account_locked():
+            return {"error": "pin_locked",
+                    "scope": "store" if gate.store_unreadable else "account"}
+        held = [a for a in action_ids if gate.is_locked(a)]
+        if held:
+            for action_id in held:
+                gate.record_hold(action_id)
+            return {"error": "pin_locked", "scope": "item", "count": len(action_ids)}
+        pin = body.get("pin")
+        if pin is None:
+            for action_id in action_ids:
+                gate.begin(action_id)
+            return {"error": "pin_required"}
+        pin = str(pin)
+        check = gate.check_batch(action_ids, pin if pin.isdigit() else None, door="app")
+        if check.verified:
+            return None
+        if check.held:
+            return {
+                "error": "pin_locked",
+                "scope": ("store" if check.store_unreadable
+                          else "account" if check.account_locked else "item"),
+                "count": len(action_ids),
+            }
+        # ``count``: the drafts the PIN guards, so the box never says "all
+        # five" when only two of the five need the PIN.
+        return {"error": "pin_incorrect", "attempts_left": check.attempts_left,
+                "count": len(action_ids)}
 
     def revise(
         self, action_id: str, body: Mapping[str, Any] | None

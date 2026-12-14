@@ -445,6 +445,13 @@ class FakeGate:
         ok = digits == self.good
         return PinCheck(verified=ok, held=False, heard_digits=True, attempts_left=2)
 
+    def check_batch(self, action_ids, digits, *, spoken=False, door="call"):
+        self.checked.append((tuple(action_ids), door))
+        from mwp_voice.pin_gate import PinCheck
+
+        ok = digits == self.good
+        return PinCheck(verified=ok, held=False, heard_digits=True, attempts_left=2)
+
 
 @dataclass
 class Outcome:
@@ -579,7 +586,8 @@ def test_batch_yes_asks_the_pin_once_and_reports_what_was_sent(tmp_path):
     bridge.fail = {"a2"}
     status, body = svc.approve_run({**ask, "pin": "2468"})
     assert status == 200
-    assert bridge.gate.checked == ["a3", "a3"]          # one PIN check per attempt, not per item
+    # One PIN check per attempt, judged for every draft at once (WP79e-1b-2c).
+    assert bridge.gate.checked == [(("a3", "a1", "a2"), "app")] * 2
     assert sorted(bridge.confirmed) == ["a1", "a2", "a3"]
     assert (body["sent"], body["total"]) == (2, 3)
     assert [r["id"] for r in body["results"] if not r["ok"]] == ["a2"]

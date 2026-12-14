@@ -767,15 +767,17 @@ class PinGate:
         return None
 
     def check_batch(self, action_ids: Sequence[str], digits: str | None, *,
-                    spoken: bool = False) -> PinCheck:
+                    spoken: bool = False, door: str = "call") -> PinCheck:
         """Judge one PIN entry for every draft of a batch at once.
 
         Keypad digits only can verify; a spoken attempt is refused unjudged,
         as for one item. A failure is charged to EACH draft's own counter
         (and once to the account), so a batch never buys extra guesses: it
         holds when any draft reaches the limit. A match clears each draft's
-        counter and is recorded on each draft.
+        counter and is recorded on each draft. ``door`` ("call" or "app",
+        WP79e-1b-2c) only words the audit; the judging is the same.
         """
+        where = "in the app" if door == "app" else "on the call"
         ids = [str(i) for i in action_ids if i]
         with _STORE_LOCK:
             if not self._refresh():
@@ -790,9 +792,11 @@ class PinGate:
                     and verify_pin_hash(self._stored_hash, digits)):
                 for action_id in ids:
                     self._attempts.pop(action_id, None)
-                    self._record(action_id, "pin_verified",
-                                 f"PIN matched on the call, for a batch of {len(ids)}")
+                # Saved before the audit says verified (as one item does).
                 self._persist()
+                for action_id in ids:
+                    self._record(action_id, "pin_verified",
+                                 f"PIN matched {where}, for a batch of {len(ids)}")
                 self._clear_account_failures()
                 return PinCheck(verified=True, held=False, heard_digits=True,
                                 attempts_left=self._max_attempts)
@@ -802,7 +806,7 @@ class PinGate:
                 self._attempts[action_id] = n
                 used = max(used, n)
                 self._record(action_id, "pin_failed",
-                             f"batch attempt: {n} of {self._max_attempts} did not match")
+                             f"batch attempt {where}: {n} of {self._max_attempts} did not match")
             self._persist()
             self._register_account_failure(ids[0])
             locked_now = self.account_locked()
@@ -816,7 +820,7 @@ class PinGate:
                             attempts_left=max(self._max_attempts - used, 0),
                             spoken_refused=spoken, account_locked=locked_now, store_unreadable=self._store_bad)
 
-    def _refresh(self) -> None:
+    def _refresh(self) -> bool:
         """Re-read the persisted counts before changing them (WP51).
 
         Another gate in this process (the app door, or another call)

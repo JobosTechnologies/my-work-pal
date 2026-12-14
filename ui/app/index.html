@@ -9112,9 +9112,11 @@ Sample Co</div>
             pin.focus();
             return;
           }
+          // WP79e-1b-2c: the drafts the PIN guards, not every draft in the run.
+          var held = typeof b.count === 'number' && b.count > 0 ? b.count : n;
           if (b.error === 'pin_locked') {
             line.textContent = b.scope === 'item'
-              ? 'Too many wrong PINs, so these are on hold. Nothing was sent.'
+              ? 'Too many wrong PINs, so ' + (held === 1 ? 'it is' : held === 2 ? 'both are' : 'all ' + word(held) + ' are') + ' on hold. Nothing was sent. Reject ' + (held === 1 ? 'it' : 'them') + ' in Approvals, then ask WorkPal again if you still want ' + (held === 1 ? 'it' : 'them') + '.'
               : b.scope === 'store'
               ? 'PIN approvals are paused to keep your account safe. It\u2019s not something you did. Nothing was sent. Tap Reset PIN to turn them back on.'
               : 'Too many wrong PINs, so approvals are paused for 30 minutes to keep your account safe. Nothing was sent. Forgot your PIN? Tap Reset PIN.';
@@ -9132,7 +9134,11 @@ Sample Co</div>
             return;
           }
           if (b.error === 'pin_incorrect') {
-            line.textContent = 'That PIN did not match, so nothing was sent.';
+            // WP79e-1b-2c: a wrong PIN counts against every reminder here.
+            var left = typeof b.attempts_left === 'number' ? b.attempts_left : -1;
+            line.textContent = 'That PIN did not match, so nothing was sent.'
+              + (left === 1 ? ' One more wrong try puts ' + (held === 1 ? 'it' : held === 2 ? 'both' : 'all ' + word(held)) + ' on hold.'
+                 : left > 1 ? ' ' + left + ' tries left.' : '');
             pin.setAttribute('aria-invalid', 'true');
             pin.setAttribute('aria-describedby', line.id);
             pin.focus();
