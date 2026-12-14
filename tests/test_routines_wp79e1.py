@@ -699,7 +699,9 @@ def test_page_drops_the_sample_switch_and_ships_the_real_card_hidden():
 
 def test_page_only_creates_after_the_read_back_and_shows_worker_words():
     js = _script()
-    assert js.count("readback_confirmed: true") == 2          # create, and the batch yes
+    # create, the in-place move (WP79e-1b-3a), and the batch yes
+    assert js.count("readback_confirmed: true") == 3
+    assert "action: 'reschedule', id: id, readback_confirmed: true" in js
     create_at = js.index("action: 'create', readback_confirmed: true")
     assert js.rindex("rbYes.addEventListener('click'", 0, create_at) > js.index("rbText.textContent = res.body.readback")
     assert "res.body.message" in js

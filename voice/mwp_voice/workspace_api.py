@@ -1143,6 +1143,8 @@ class WorkspaceApiService:
                     made = store.create(kind, schedule, now=now)
                 return 200, {"routine": rt.card_row(made, now, tz),
                              "message": rt.created_line(made, now, tz)}
+            if action in ("preview_change", "reschedule"):
+                return self._change_in_place(store, action, body, now, tz)
             if action in ("pause", "resume", "remove"):
                 routine_id = str(body.get("id") or "")[:40]
                 with self._mutation_lock:
@@ -1159,6 +1161,36 @@ class WorkspaceApiService:
             status = 404 if exc.code == "not_found" else 409
             return status, {"error": exc.code, "message": exc.message}
         return 400, {"error": "bad_action"}
+
+    def _change_in_place(self, store: Any, action: str, body: Mapping[str, Any], now: Any,
+                         tz: Any) -> tuple[int, dict[str, Any]]:
+        """WP79e-1b-3a: move a routine to a new schedule from the card, in
+        place (same id, pause state and last run). ``preview_change`` gives
+        the read-back in the call's own words; ``reschedule`` needs
+        ``readback_confirmed: true``. A ScheduleError or RoutineError is
+        answered by the caller."""
+        from . import routine_voice as rv
+        from . import routines as rt
+
+        routine_id = str(body.get("id") or "")[:40]
+        routine = store.get(routine_id)
+        if routine is None:
+            return 404, {"error": "not_found", "message": "That routine's gone."}
+        schedule = rt.clean_schedule(body)
+        try:
+            question = rv.change_question(store, routine, schedule)
+        except rv.Ask as exc:
+            code = ("unchanged" if rt._shape(str(routine.get("kind")), routine)
+                    == rt._shape(str(routine.get("kind")), schedule) else "same_schedule")
+            return 409, {"error": code, "message": str(exc)}
+        if action == "preview_change":
+            return 200, {"readback": question["text"], "schedule": schedule}
+        if body.get("readback_confirmed") is not True:
+            return 409, {"error": "readback_required"}
+        with self._mutation_lock:
+            moved = store.reschedule(routine_id, schedule, now=now)
+        return 200, {"routine": rt.card_row(moved, now, tz),
+                     "message": rv.moved_line(moved, now, tz)}
 
     def approve_run(self, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
         """The batch yes: one yes for the named drafts of one routine run.

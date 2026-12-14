@@ -2579,7 +2579,8 @@ class AuthService:
     # Thin forwards to the worker, which keeps the routines, writes every
     # read-back and does every check. Off (404) here unless MWP_ROUTINES=1.
 
-    _ROUTINE_ACTIONS = ("preview", "create", "pause", "resume", "remove")
+    _ROUTINE_ACTIONS = ("preview", "create", "pause", "resume", "remove",
+                        "preview_change", "reschedule")
 
     def routines_for(self, owner_id: str) -> tuple[int, dict]:
         """(status, payload) for GET /api/routines."""
@@ -2605,7 +2606,7 @@ class AuthService:
         if not isinstance(payload, dict) or payload.get("action") not in self._ROUTINE_ACTIONS:
             return 400, {"error": "bad_action"}
         body: dict = {"action": payload["action"]}
-        if payload["action"] in ("preview", "create"):
+        if payload["action"] in ("preview", "create", "preview_change", "reschedule"):
             kind, cadence, when = payload.get("kind", "chase_invoices"), payload.get("cadence"), payload.get("time")
             if not all(isinstance(v, str) for v in (kind, cadence, when)):
                 return 400, {"error": "bad_schedule"}
@@ -2621,8 +2622,11 @@ class AuthService:
                 if not isinstance(dom, int) or isinstance(dom, bool):
                     return 400, {"error": "bad_schedule"}
                 body["day_of_month"] = dom
-            if payload["action"] == "create":
+            if payload["action"] in ("create", "reschedule"):
                 body["readback_confirmed"] = payload.get("readback_confirmed") is True
+            if payload["action"] in ("preview_change", "reschedule"):   # WP79e-1b-3a
+                body["id"] = str(payload.get("id") or "")[:40]
+                body.pop("kind", None)
         else:
             body["id"] = str(payload.get("id") or "")[:40]
         client = self._worker_for(self._business_or_raise(owner_id))

@@ -352,6 +352,14 @@ def remove_question(routine: Mapping[str, Any]) -> dict[str, Any]:
                     "stay in your approvals."}
 
 
+def moved_line(moved: Mapping[str, Any], now: Any, tz: Any) -> str:
+    """After a move, on a call, in Slack or on the card (WP79e-1b-3a)."""
+    if moved.get("paused"):
+        return "Done. It's still paused, so it won't run until you resume it."
+    first = rt.next_run(moved, now, tz)
+    return f"Done. Next run {rt.day_words(first)}." if first else "Done."
+
+
 def apply(store: rt.RoutinesStore, question: Mapping[str, Any], now: Any, tz: Any) -> str:
     """Do the held question after the owner's yes. Returns the line to say."""
     action = question["action"]
@@ -365,10 +373,7 @@ def apply(store: rt.RoutinesStore, question: Mapping[str, Any], now: Any, tz: An
         return rt.created_line(made, now, tz)
     if action == "change":
         moved = store.reschedule(str(question["routine_id"]), schedule, now=now)
-        if moved.get("paused"):
-            return "Done. It's still paused, so it won't run until you resume it."
-        first = rt.next_run(moved, now, tz)
-        return f"Done. Next run {rt.day_words(first)}." if first else "Done."
+        return moved_line(moved, now, tz)
     gone = store.remove(str(question["routine_id"]))
     return rt.removed_line(gone)
 

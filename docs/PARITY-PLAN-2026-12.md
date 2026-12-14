@@ -2357,13 +2357,13 @@ Until the proof runs, report WP79e-1 as built, not proven.
 | Setting up, pausing and removing a routine on a call (the voice read-back) | WP79e-1b-1 | built, not proven; see below. Live after PRs #50 and #53 merge |
 | The batch yes on a call: each reminder read by name, amount and the recipient's first name, then "Type your PIN on your keypad, then press # to send all three." (today: one by one on a call) | WP79e-1b-2, with its own security review and its own flag | the week of 2026-12-28 |
 | Setting up a routine in Slack with a typed yes (needs the typed-yes hold from WP79g-3a, PR #50) | WP79e-1b-1 | built, not proven; see below. Live after PRs #50 and #53 merge |
-| A Slack notice for a business other than the one this worker serves, in registry mode (the Slack token is the worker's own; today: the card and the next call carry it) | WP79e-1b-3 | the week of 2026-12-28 |
-| Changing a routine's schedule in place (today: remove it and set up a new one) | WP79e-1b-1 | built on a call and in Slack; see below. The app card's own edit stays remove-and-add until WP79e-1b-3, the week of 2026-12-28 |
-| Drafts waiting from a run shown on Home (today: they are in Approvals with every other item, on the Everyday jobs card, and on the next call) | WP79e-1b-3 | the week of 2026-12-28 |
+| A Slack notice for a business other than the one this worker serves, in registry mode (the Slack token is the worker's own; today: the card and the next call carry it). Lindy has the owner connect Slack in setup; we are behind until then | WP79a-3: "Connect Slack" through Composio, our own Slack app, so each owner connects their own | the week of 2026-12-28 (program manager to confirm) |
+| Changing a routine's schedule in place (today: remove it and set up a new one) | WP79e-1b-1 | built on a call and in Slack; see below. On the app card: WP79e-1b-3a, built, not proven; see below |
+| Drafts waiting from a run shown on Home (today: they are in Approvals with every other item, on the Everyday jobs card, and on the next call) | WP79e-1b-3a | built, not proven; see below |
 | Question routines on the same engine | WP79e-2 | the week of 2027-01-04 |
 | Routines that start on an event ("when an invoice goes overdue"). Lindy has these; we are behind until then | WP79e-3 | the week of 2027-01-11 |
-| After the owner turns down the same invoice's reminder twice, stop drafting it and say "You've turned down Bloom's reminder twice, so I'll leave it unless you ask." (today: redrafted a week later) | WP79e-1b-3 | the week of 2026-12-28 |
-| A Slack DM for a run when Slack is connected but the DM fails (today: logged; the card and the next call still carry it) | WP79e-1b-3 | the week of 2026-12-28 |
+| After the owner turns down the same invoice's reminder twice, stop drafting it and say "You've turned down Bloom's reminder twice, so I'll leave it unless you ask." (today: redrafted a week later) | WP79e-1b-3b | the week of 2026-12-28 |
+| A Slack DM for a run when Slack is connected but the DM fails (today: logged; the card and the next call still carry it) | WP79e-1b-3b | the week of 2026-12-28 |
 
 ### WP79e-1b-1: set up, change, pause and remove a routine on a call and in Slack (built 2026-12-12)
 
@@ -2443,10 +2443,79 @@ the flag first, and the question lapses after 10 minutes.
 | Gap | WP | Date |
 |---|---|---|
 | The batch yes on a call, PIN typed on the keypad (never spoken; refused on an in-app call) | WP79e-1b-2 | the week of 2026-12-28 |
-| A Slack notice for another business in registry mode, Home waiting drafts, stop after two turn-downs, Slack DM retry | WP79e-1b-3 | the week of 2026-12-28 |
+| Home waiting drafts, and changing a routine on the app card | WP79e-1b-3a | built, not proven; see below |
+| Stop after two turn-downs, Slack DM retry | WP79e-1b-3b | the week of 2026-12-28 |
+| A Slack notice for another business in registry mode | WP79a-3 (Connect Slack through Composio) | the week of 2026-12-28 |
 | Every other week ("I can't do every other week yet. Every Monday at 9 instead?") | WP79e-1c | the week of 2027-01-04 |
 | Days 29 to 31 of the month (today: "The 28th instead?") | WP79e-1c | the week of 2027-01-04 |
 | More than 10 routines per business (today: "You have ten routines, the most I can keep. Remove one first, then ask me again.") | WP79e-2 | the week of 2027-01-04 |
+
+### WP79e-1b-3a: change a routine on the app card, and waiting drafts on Home (built 2026-12-13)
+
+WP79e-1b-3 split in three (program manager, 2026-12-13): 3a is the app
+(this), 3b is the scheduler (stop after two turn-downs, Slack DM retry), and
+the Slack notice for other businesses moved to WP79a-3 (Connect Slack
+through Composio; product manager: a Railway variable per business doesn't
+fit "sign up and get value in minutes").
+
+- **Change on the card.** Each routine gets Change, beside Pause and Remove
+  (Remove is now the quiet button; Send all stays the card's only primary).
+  The same picker opens inside the routine's row, prefilled, titled "Change
+  when it runs". The worker writes the read-back, in the call's own words:
+  "Move your invoice chase from Mondays at 9 to Tuesdays at 10 in the
+  morning?" with "Yes, move it" and Cancel ("Nothing changed."). The yes
+  moves it in place: same row, same pause state, same last run ("Done.
+  Next run Tuesday the 22nd." or "Done. It's still paused, so it won't run
+  until you resume it."). "It already runs Mondays at 9." / "Another
+  routine already chases your invoices on Tuesdays at 10." / "That
+  routine's gone."
+- **Home.** One line while a run's drafts wait: "3 invoice reminders
+  waiting for your yes" and Review, which opens the Everyday jobs card at
+  that run's list (where Send all and one by one already are). It counts
+  what is still waiting now, and refreshes after any approval in the
+  app or when the owner comes back to the page. Nothing approves from
+  Home. Hidden when
+  nothing waits or routines are off.
+
+**Flag:** none new: both ride `MWP_ROUTINES`. Off: no card, no Home line.
+
+**Deploy order:** PRs #50, #53, #59, then this PR. Deploy the worker
+(`railway-worker`) before the web (`railway-web`): the web's Change
+button needs the worker's new actions, or it gets "bad_action". RoseDen
+confirms `MWP_ROUTINES` on both.
+
+**Proof** (MetaMuse, on Railway). Until it runs, report WP79e-1b-3a as
+built, not proven.
+1. Use a routine that has run at least once. On the card, Change it from
+   Mondays 9:00 to Tuesdays 10:00: the read-back, Yes, move it: the same
+   row, next run Tuesday, the last run line unchanged. Do it again with
+   the routine paused: it stays paused.
+2. Change, then Cancel: the card says "Nothing changed." and the routine
+   is not moved. Change it to another routine's slot: "Another routine
+   already chases your invoices on …", and nothing moves.
+3. After a run drafts reminders, Home shows "N invoice reminders waiting
+   for your yes"; Review opens the card's list. Approve one draft in
+   Approvals, go back to Home and reload: the count is one lower, and Sent
+   mail shows that one draft and nothing else. Send all on the card: after
+   a reload the Home line is gone. Nothing on Home approves anything.
+4. With nothing waiting, there is no Home line.
+5. With a second business, its Home shows no line from the pilot's runs.
+   With no second business, report this step not proven.
+
+**Rollback:** revert the PR. Deploy the web (`railway-web`) before the
+worker (`railway-worker`), so the Change button is gone before the worker
+drops its actions. Instant stop: unset `MWP_ROUTINES` on both services,
+which hides the card and the Home line. Drafts that are waiting stay in
+Approvals. No data changes.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| Stop after two turn-downs ("You've turned down Bloom's reminder twice, so I'll leave it unless you ask. Just say: chase Bloom."), Slack DM retry | WP79e-1b-3b | the week of 2026-12-28 |
+| A Slack notice for another business in registry mode | WP79a-3 (Connect Slack through Composio) | the week of 2026-12-28 |
+| Two routines with drafts waiting: the Home count adds them up, but Review opens the first run's list only | WP79e-1b-3b | the week of 2026-12-28 |
+| (Cross-reference, not a 3a gap.) A missing or corrupt PIN attempt file reads as empty and resets the counts (the PIN must still match); it should fail closed. Must land before WP79e-1b-2's keypad batch yes is switched on | WP79e-1b-2b (PIN attempt store fails closed) | the week of 2026-12-21 |
 
 ## Deliberately later
 

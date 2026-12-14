@@ -1290,7 +1290,9 @@ body[data-view="customize"] .customview { display: block; }
 .routine-note { margin-top: var(--space-6); }
 /* WP79e-1: the real routines card. */
 .rt .routine-row { align-items: flex-start; flex-wrap: wrap; }
-.rt-actions { display: flex; gap: var(--space-2); flex: none; }
+.rt-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); flex: none; }
+@media (max-width:430px){ .rt .routine-row > .rt-form { padding: var(--space-4); } }
+.rt .routine-row > .rt-form { flex: 1 1 100%; margin-top: var(--space-3); }
 .rt-say { font: var(--text-body-sm); color: var(--ink); min-height: 1em; }
 .rt-form { margin-top: var(--space-5); padding: var(--space-5); border: 1px solid var(--border); border-radius: var(--radius-lg); }
 .rt-form__title { font: 600 15px/21px var(--font-sans); color: var(--ink); margin: 0 0 var(--space-2); }
@@ -1870,6 +1872,14 @@ body[data-view="customize"] .customview { display: block; }
           </h2>
           <p class="needs-you-line" id="needs-you-empty" hidden>Nothing needs you right now.</p>
           <div class="mwp ds" id="needs-you-list"></div>
+        </section>
+
+        <!-- WP79e-1b-3a: drafts a routine run left waiting, from the same
+             /api/routines data as the Everyday jobs card. The button only
+             opens that card's waiting list; nothing approves from Home. -->
+        <section class="home-section rt-offer rt-home" id="rt-home" aria-label="Routine drafts waiting" hidden>
+          <p id="rt-home-text"></p>
+          <button class="mwp-btn mwp-btn--secondary" type="button" id="rt-home-go" aria-label="Review invoice reminders waiting for your yes">Review</button>
         </section>
 
         <!-- WP57b: today's brief. Ships hidden; the WP57b script fills
@@ -3812,9 +3822,9 @@ Sample Co</div>
           <div class="routine-list" id="rt-list"></div>
           <p class="mwp-meta" id="rt-count"></p>
           <button class="mwp-btn mwp-btn--secondary" type="button" id="rt-add" aria-expanded="false" aria-controls="rt-form" hidden>Set up another routine</button>
-          <form class="rt-form" id="rt-form" novalidate>
-            <h3 class="rt-form__title">Chase unpaid invoices</h3>
-            <p class="settings-note">WorkPal finds unpaid invoices and drafts a reminder for each. It waits a week before drafting the same invoice again, and stops after three reminders.</p>
+          <form class="rt-form" id="rt-form" aria-labelledby="rt-form-title" novalidate>
+            <h3 class="rt-form__title" id="rt-form-title" tabindex="-1">Chase unpaid invoices</h3>
+            <p class="settings-note" id="rt-form-note">WorkPal finds unpaid invoices and drafts a reminder for each. It waits a week before drafting the same invoice again, and stops after three reminders.</p>
             <div class="rt-fields">
               <label class="rt-field"><span>How often</span>
                 <select class="settings-control" id="rt-cadence">
@@ -3844,6 +3854,7 @@ Sample Co</div>
             <p class="mwp-meta">Times are in your business&rsquo;s time zone.</p>
             <p class="rt-say" id="rt-form-say" role="alert"></p>
             <button class="mwp-btn mwp-btn--primary" type="submit" id="rt-review">Review</button>
+            <button class="mwp-btn mwp-btn--secondary" type="button" id="rt-change-cancel" hidden>Cancel</button>
             <div class="rt-confirm" id="rt-readback" role="group" aria-labelledby="rt-readback-text" hidden>
               <p id="rt-readback-text"></p>
               <div class="rt-confirm__actions">
@@ -8841,6 +8852,17 @@ Sample Co</div>
     var heading = document.getElementById('rt-h');
     var refocus = null;
     var shown = false;
+    // WP79e-1b-3a: Change moves a routine in place. The same picker opens
+    // inside the routine's row, prefilled; the worker writes the read-back.
+    var formTitle = document.getElementById('rt-form-title');
+    var formNote = document.getElementById('rt-form-note');
+    var home = document.getElementById('rt-home');
+    var homeText = document.getElementById('rt-home-text');
+    var homeGo = document.getElementById('rt-home-go');
+    var changeCancel = document.getElementById('rt-change-cancel');
+    var extraOpt = null;
+    var mode = null;
+    var homeRun = null;
     var ICON = '<svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 7h8"/><path d="M8 11h8"/><path d="M8 15h5"/></svg>';
     var pending = null;
     var busy = false;
@@ -8865,6 +8887,8 @@ Sample Co</div>
       else { b.textContent = b.getAttribute('data-label') || b.textContent; b.removeAttribute('aria-disabled'); }
     }
     function openForm(){
+      if (busy) return;
+      closeReadback();
       form.hidden = false;
       addBtn.setAttribute('aria-expanded', 'true');
       cadence.focus();
@@ -8872,6 +8896,62 @@ Sample Co</div>
     addBtn.addEventListener('click', function(){
       if (form.hidden) { openForm(); } else { form.hidden = true; addBtn.setAttribute('aria-expanded', 'false'); }
     });
+    function closeChange(){
+      if (!mode) return;
+      var btn = mode.btn;
+      mode = null;
+      changeCancel.hidden = true;
+      if (extraOpt) {
+        if (timeSel.value === extraOpt.value) timeSel.value = '09:00';
+        extraOpt.parentNode.removeChild(extraOpt);
+        extraOpt = null;
+      }
+      addBtn.parentNode.insertBefore(form, addBtn.nextSibling);
+      form.hidden = true;
+      formTitle.textContent = 'Chase unpaid invoices';
+      formNote.hidden = false;
+      rbYes.textContent = 'Set it up';
+      reviewBtn.removeAttribute('aria-describedby');
+      closeReadback();
+      formError('');
+      if (btn) btn.setAttribute('aria-expanded', 'false');
+      addBtn.hidden = addBtn.getAttribute('data-full') === 'true';
+      addBtn.setAttribute('aria-expanded', 'false');
+    }
+    function openChange(r, rowEl, btn){
+      if (busy) return;                        // a read-back still loading never lands on another action
+      if (mode && mode.id === r.id) { closeChange(); btn.focus(); return; }
+      closeChange();
+      var rm = rowEl.querySelector('.rt-confirm');
+      if (rm) {
+        rm.parentNode.removeChild(rm);
+        var rmBtn = rowEl.querySelector('[data-rt-act="remove"]');
+        if (rmBtn) rmBtn.setAttribute('aria-expanded', 'false');
+      }
+      cadence.value = r.cadence || 'weekly';
+      Array.prototype.forEach.call(daysBox.querySelectorAll('input[type=checkbox]'), function(c){
+        c.checked = (r.days || []).indexOf(parseInt(c.value, 10)) !== -1;
+      });
+      if (r.time && !timeSel.querySelector('option[value="' + r.time + '"]')) {
+        extraOpt = make('option', null, r.time);
+        extraOpt.value = r.time;
+        timeSel.appendChild(extraOpt);
+      }
+      if (r.time) timeSel.value = r.time;
+      if (r.day_of_month) dom.value = String(r.day_of_month);
+      syncFields();
+      mode = { id: r.id, btn: btn };
+      rowEl.appendChild(form);
+      formTitle.textContent = 'Change when it runs';
+      formNote.hidden = true;
+      addBtn.hidden = true;
+      rbYes.textContent = 'Yes, move it';
+      changeCancel.hidden = false;
+      formError('');
+      form.hidden = false;
+      btn.setAttribute('aria-expanded', 'true');
+      formTitle.focus();
+    }
     function post(url, body){
       return fetch(url, {
         method: 'POST', credentials: 'same-origin',
@@ -8933,28 +9013,59 @@ Sample Co</div>
         return;
       }
       formError('');
+      reviewBtn.removeAttribute('aria-describedby');
       busy = true;
       busyLabel(reviewBtn, 'Checking\u2026');
-      post('/api/routines', Object.assign({ action: 'preview' }, s)).then(function(res){
+      var ask = mode ? Object.assign({ action: 'preview_change', id: mode.id }, s)
+                     : Object.assign({ action: 'preview' }, s);
+      if (mode) delete ask.kind;
+      var asked = mode ? mode.id : null;
+      post('/api/routines', ask).then(function(res){
         busy = false;
         busyLabel(reviewBtn, null);
+        if ((mode ? mode.id : null) !== asked) return;   // the form moved on: this read-back is for something else
         if (res.status === 200 && res.body.readback) {
           pending = s;
           rbText.textContent = res.body.readback;
           rb.hidden = false;
           rbYes.focus();
+        } else if (mode && res.status === 404) {
+          closeChange();
+          say(res.body.message || 'That routine\u2019s gone.');
+          refocus = 'heading';
+          load();
         } else {
           formError(res.body.message || TRY);
+          reviewBtn.setAttribute('aria-describedby', 'rt-form-say');
         }
       });
     });
+    function cancelChange(){
+      if (!mode || busy) return;
+      var back = mode.btn;
+      closeChange();
+      say('Nothing changed.');
+      if (back) back.focus();
+    }
+    changeCancel.addEventListener('click', cancelChange);
+    form.addEventListener('keydown', function(e){
+      if (e.key === 'Escape' && mode) { e.preventDefault(); cancelChange(); }
+    });
     rbNo.addEventListener('click', function(){
+      if (mode) {
+        var back = mode.btn;
+        closeChange();
+        say('Nothing changed.');
+        if (back) back.focus();
+        return;
+      }
       closeReadback();
       formError('Nothing was set up.');
       reviewBtn.focus();
     });
     rbYes.addEventListener('click', function(){
       if (!pending || busy) return;
+      if (mode) { moveIt(); return; }
       busy = true;
       busyLabel(rbYes, 'Setting up\u2026');
       post('/api/routines', Object.assign({ action: 'create', readback_confirmed: true }, pending)).then(function(res){
@@ -8972,6 +9083,34 @@ Sample Co</div>
       });
     });
 
+    function moveIt(){
+      var id = mode.id;
+      var body = Object.assign({ action: 'reschedule', id: id, readback_confirmed: true }, pending);
+      delete body.kind;
+      busy = true;
+      busyLabel(rbYes, 'Moving\u2026');
+      post('/api/routines', body).then(function(res){
+        busy = false;
+        busyLabel(rbYes, null);
+        if (res.status === 200) {
+          closeChange();
+          say(res.body.message || 'Done.');
+          refocus = { id: id, act: 'change' };
+          load();
+        } else if (res.status === 404) {
+          closeChange();
+          say(res.body.message || 'That routine\u2019s gone.');
+          refocus = 'heading';
+          load();
+        } else {
+          closeReadback();
+          formError(res.body.message || TRY);
+          reviewBtn.setAttribute('aria-describedby', 'rt-form-say');
+          reviewBtn.focus();
+        }
+      });
+    }
+
     function change(body){
       if (busy) return;
       busy = true;
@@ -8985,6 +9124,7 @@ Sample Co</div>
     }
 
     function confirmRemove(r, rowEl, removeBtn){
+      if (mode) closeChange();                 // one panel per row
       var old = rowEl.querySelector('.rt-confirm');
       if (old) { old.parentNode.removeChild(old); removeBtn.setAttribute('aria-expanded', 'false'); return; }
       var box = make('div', 'rt-confirm');
@@ -9012,7 +9152,13 @@ Sample Co</div>
 
     function batch(r){
       var box = make('div', 'rt-batch');
-      box.appendChild(make('p', 'routine-row__name', r.notice));
+      box.id = 'rt-wait-' + r.run_id;
+      box.setAttribute('tabindex', '-1');
+      var head = make('p', 'routine-row__name', r.notice);
+      head.id = 'rt-wait-h-' + r.run_id;
+      box.setAttribute('role', 'group');
+      box.setAttribute('aria-labelledby', head.id);
+      box.appendChild(head);
       box.appendChild(make('p', 'routine-row__desc', r.ask));
       var actions = make('div', 'rt-confirm__actions');
       var n = r.waiting.length;
@@ -9154,12 +9300,20 @@ Sample Co</div>
       if (r.waiting && r.waiting.length && r.run_id) main.appendChild(batch(r));
       el.appendChild(main);
       var actions = make('div', 'rt-actions');
+      var c = button('Change');
+      c.setAttribute('aria-label', 'Change ' + r.name + ', ' + r.when);
+      c.setAttribute('aria-expanded', 'false');
+      c.setAttribute('aria-controls', 'rt-form');
+      c.setAttribute('data-rt-id', r.id);
+      c.setAttribute('data-rt-act', 'change');
+      c.addEventListener('click', function(){ openChange(r, el, c); });
+      actions.appendChild(c);
       var p = button(r.paused ? 'Resume' : 'Pause');
       p.setAttribute('aria-label', (r.paused ? 'Resume ' : 'Pause ') + r.name + ', ' + r.when);
       p.setAttribute('data-rt-id', r.id);
       p.setAttribute('data-rt-act', r.paused ? 'resume' : 'pause');
       p.addEventListener('click', function(){ change({ action: r.paused ? 'resume' : 'pause', id: r.id }); });
-      var x = button('Remove');
+      var x = button('Remove', 'mwp-btn mwp-btn--ghost');
       x.setAttribute('aria-label', 'Remove ' + r.name + ', ' + r.when);
       x.setAttribute('aria-expanded', 'false');
       x.addEventListener('click', function(){ confirmRemove(r, el, x); });
@@ -9172,12 +9326,15 @@ Sample Co</div>
     function render(payload){
       var rows = payload.routines || [];
       var max = payload.max || 10;
+      if (list.contains(form)) closeChange();      // never cleared away with a row
       list.textContent = '';
+      renderHome(rows);
       if (!rows.length) list.appendChild(make('p', 'settings-note', 'No routines yet. Set one up below.'));
       rows.forEach(function(r){ list.appendChild(row(r)); });
       countEl.textContent = rows.length ? word(rows.length).replace(/^./, function(c){ return c.toUpperCase(); }) +
         ' of ' + max + ' routines.' + (rows.length >= max ? ' Remove one to add another.' : '') : '';
       var full = rows.length >= max;
+      addBtn.setAttribute('data-full', full || !rows.length ? 'true' : 'false');
       addBtn.hidden = full || !rows.length;
       if (full) { form.hidden = true; }
       else if (!rows.length) { form.hidden = false; }
@@ -9193,6 +9350,34 @@ Sample Co</div>
       refocus = null;
     }
 
+    // Home: one line while a run's drafts wait for the owner's yes. It
+    // counts what is still waiting now, and refreshes after any approval
+    // in the app or when the owner comes back to the page.
+    function renderHome(rows){
+      if (!home) return;
+      var n = 0;
+      homeRun = null;
+      rows.forEach(function(r){
+        if (r.waiting && r.waiting.length && r.run_id) {
+          n += r.waiting.length;
+          if (!homeRun) homeRun = r.run_id;
+        }
+      });
+      homeText.textContent = n === 1 ? '1 invoice reminder waiting for your yes'
+                                     : n + ' invoice reminders waiting for your yes';
+      home.hidden = n === 0;
+    }
+    if (homeGo) homeGo.addEventListener('click', function(){
+      var open = document.querySelector('[data-open-routines]');
+      if (open) open.click();
+      var run = homeRun;
+      setTimeout(function(){
+        var box = run && document.getElementById('rt-wait-' + run);
+        if (box) { box.scrollIntoView({ block: 'center' }); box.focus(); }
+        else if (heading) heading.focus();
+      }, 0);
+    });
+
     function load(){
       return fetch('/api/routines', { credentials: 'same-origin' }).then(function(r){
         return r.status === 200 ? r.json() : null;
@@ -9204,6 +9389,7 @@ Sample Co</div>
         }
         if (!payload || !payload.enabled) {
           section.hidden = true;
+          if (home) home.hidden = true;
           window.mwpRoutinesOn = false;
           return;
         }
@@ -9213,8 +9399,28 @@ Sample Co</div>
       });
     }
 
+    // After an approval anywhere in the app, or coming back to the page:
+    // recount. While the owner is mid-form, only the Home line refreshes,
+    // so an open read-back is never cleared away under them.
+    function recount(){
+      if (section.hidden && !window.mwpRoutinesOn) return;
+      if (busy || mode || pending) {
+        fetch('/api/routines', { credentials: 'same-origin' }).then(function(r){
+          return r.status === 200 ? r.json() : null;
+        }).then(function(p){ if (p && p.enabled) renderHome(p.routines || []); }).catch(function(){});
+        return;
+      }
+      load();
+    }
+    document.addEventListener('mwp:queue-changed', recount);
+    document.addEventListener('visibilitychange', function(){
+      if (document.visibilityState === 'visible') recount();
+    });
+
     // After a one-off chase: "Want me to do this every Monday at 9?"
     window.mwpRoutineOffer = function(){
+      if (busy) return;
+      closeChange();
       cadence.value = 'weekly';
       Array.prototype.forEach.call(daysBox.querySelectorAll('input[type=checkbox]'), function(c){
         c.checked = c.value === '0';
@@ -10138,6 +10344,7 @@ Sample Co</div>
         noBtn.disabled = false;
         pinBtn.disabled = false;
         if (res.status === 200){
+          document.dispatchEvent(new Event('mwp:queue-changed'));
           rb.hidden = true;
           pinBox.hidden = true;
           if (res.data.state === 'executed'){
@@ -10280,6 +10487,7 @@ Sample Co</div>
         post('/api/queue/' + encodeURIComponent(item.id) + '/reject', {}).then(function(res){
           rejectBtn.disabled = false;
           if (res.status === 200){
+            document.dispatchEvent(new Event('mwp:queue-changed'));
             chip.className = 'mwp-status';
             chip.textContent = 'Rejected';
             actions.style.display = 'none';
