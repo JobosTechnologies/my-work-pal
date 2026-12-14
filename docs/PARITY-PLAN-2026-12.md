@@ -587,7 +587,8 @@ with QuickBooks first, and the changes are folded in below.
 | Calendly cancel and one-time booking links, behind the owner's yes | WP79d-2b | the week of 2026-12-28 |
 | Calendly no-shows, two-time links, paid and group cancels | WP79d-2b-2 | the week of 2027-01-04 |
 | Calendly bookings heard as they happen (webhooks), and Calendly names on Google calendar titles | WP79d-2c | the week of 2027-01-11 |
-| Square reads (payments, invoices, customers) | WP79d-3 | the week of 2026-12-21 |
+| Square reads (what you took, who owes you, what's overdue) | WP79d-3 (built) | the week of 2026-12-21 |
+| Square customer lookup by name, refunds, and reads past the location and page caps | WP79d-3b | the week of 2027-01-04 |
 | Square writes (Composio has no Square invoice or payment tool; a Composio proxy call if confirmed) | WP79f | the week of 2026-12-28 |
 | HubSpot under our own name | HubSpot app review | when the review lands |
 
@@ -2424,3 +2425,204 @@ Until the proof runs, report WP79d-2a as built, not proven.
 | Hearing of a new booking or cancellation as it happens (Calendly webhooks), not only in the brief | WP79d-2c | the week of 2027-01-11 |
 | The Google calendar's generic Calendly titles replaced by the invitee's name in the brief | WP79d-2c | the week of 2027-01-11 |
 | Calendly's sign-in under our own name | operator: our own Calendly OAuth app (item 1) | the week of 2026-12-21 |
+
+### WP79d-3: Square reads (the week of 2026-12-21)
+
+For a salon or a café, the number that matters each morning is what came in
+yesterday. Square is where that number lives. This package lets WorkPal say
+it, along with who still owes money on Square invoices. It is reads only.
+The product manager cut customer lookup to its own package, WP79d-3b,
+because Square can't search customers by name: reading only the first 100
+would give a bigger business a false "not found". Invoices already carry
+the customer's name.
+
+Lindy and MyCo: neither teardown shows Square. Lindy's directory has no
+Square card, and MyCo's brief covers the inbox and calendar only. We have
+not checked this ourselves, so we say "not seen", not "absent".
+
+**Do (built):**
+
+- **Connect.** Square is the fifth app owners connect themselves, on the
+  WP79a road. Its card sits under Finance, right after QuickBooks. The
+  notice says "Next, Square asks you to sign in", Composio's sign-in
+  follows, and the toolkit is checked on return. Its own auth config is
+  `MWP_COMPOSIO_AUTH_SQUARE`.
+- **Two listed reads, at the pinned toolkit version `20261203_00`:**
+  - `square.owed`: who owes you on Square, and what's overdue.
+  - `square.sales`: what you took, from completed payments.
+
+  Square reads one location at a time. So each read lists the locations
+  first (`SQUARE_LIST_LOCATIONS`), then reads up to 5: payments at active
+  locations, invoices at every location (a closed shop's customers can
+  still owe). The brief lists the locations once for both reads. It
+  follows Square's page cursor up to a cap: 3 pages of 100 payments, or 2
+  pages of 200 invoices, per location. Past any cap, the figures are said
+  as "at least".
+- **Rules, all in code:**
+  - "Took" means completed payments only. The total includes tips (Square's
+    `total_money`), less any refund Square records on that payment
+    (`refunded_money`). A later refund lowers the day the payment was taken.
+    A fully refunded payment isn't counted as a payment.
+  - Money is never added across currencies.
+  - Days are the owner's own, in the owner's time zone.
+  - "Owed" means unpaid or partly paid invoices, counting only what is still
+    due (the request's amount minus what was paid). Drafts, scheduled
+    invoices and invoices waiting on a payment are left out.
+  - An invoice in two currencies, or an amount that isn't a whole number of
+    cents, is refused, never guessed.
+  - Customer names are cut to one short line.
+  - "Nobody owes you" and "No payments" come only from Square's own empty
+    reply, never from part of the list.
+- **On a call and in Slack:**
+  - "Who owes me on Square?": "3 unpaid invoices on Square, $1,450 in all. 2
+    are overdue, $850. The oldest is Juniper Cafe's, $500, 22 days late.
+    Dana Ruiz also owes $350." At most 3 customers are named.
+  - "How much did I take yesterday?": "Yesterday on Square: $1,240 from 23
+    payments." It also answers for "today", "this week" and "last week".
+    Other currencies
+    follow the main one: "$645, plus £10, from 5 payments."
+  - When QuickBooks is also connected, the model is told never to add the
+    two apps' totals together, and to answer from the app the owner named.
+- **The brief** gets a Square line, built in code, right after QuickBooks:
+
+  > From Square: yesterday you took $1,240 from 23 payments. 2 invoices
+  > are overdue, $850 in all. The oldest is Juniper Cafe's, $500, 22 days
+  > late.
+
+  - On Mondays it covers Friday to Sunday ("from Friday to Sunday you
+    took"), so Friday's takings are not lost; the product manager approved.
+  - With nothing overdue, only the takings are spoken.
+  - A day with no payments and nothing overdue shows in the app only. So
+    does a failed read.
+  - If one of the two reads fails, the other is still said, and the app
+    line says which one failed.
+  - The payments and invoices reads run side by side within the brief's
+    8 seconds. If Square misses that, the brief has no Square line (a gap
+    row below; the probe prints each call's time).
+  - Mondays (Friday to Sunday) are proven by tests only, not on Railway.
+- **Each debt is said once.** When QuickBooks' line answered, a Square
+  overdue invoice with the same customer, amount and due day is left out.
+  The rest is said as "Also on Square: 1 overdue invoice, $350, from Dana
+  Ruiz." The brief still speaks at most 3 app lines. Square's takings and
+  overdue invoices are one line, so takings are never dropped in favour of
+  its own overdue part.
+- **Spoken by default** (Ibrahim decided, 2026-12-12). The connect notice
+  tells the owner that the morning brief says yesterday's takings out loud,
+  in case the call is on speaker.
+- **Refunds, in part.** Composio's Square page lists no refunds-list tool,
+  only create and get-one. A refund Square records on a payment is taken
+  off that payment; refunds are not said on their own. The probe reports
+  whether payments carry `refunded_money` and whether a refunds-list tool
+  exists. The gap row is below.
+- **The probe** (`shared/scripts/probe_square_wp79d3.py`) is read only.
+  - It lists the toolkit's tools, saying whether a refunds-list or
+    token-status tool exists, and reads the schemas.
+  - It runs locations, yesterday's payments and the invoices for one
+    location, and says whether WorkPal's parsers read them.
+  - If a token-status tool exists, it prints the permission names Square
+    granted, so RoseDen can check they are read only.
+  - It never prints an amount, a name, an email or an id.
+
+**Needed from the operator (names only; nothing is guessed):**
+
+0. Already prerequisites, to confirm: `COMPOSIO_API_KEY` on the worker and
+   `MWP_COMPOSIO_APPS=1` on both services.
+1. A Square developer app with Composio's callback URL as its redirect, so
+   the sign-in can later show WorkPal's name.
+2. A Square auth config in Composio with read-only permissions only:
+   `MERCHANT_PROFILE_READ`, `PAYMENTS_READ`, `INVOICES_READ` (and
+   `ORDERS_READ` if Square requires it for invoices). Put its id in
+   `MWP_COMPOSIO_AUTH_SQUARE` on the worker and the web.
+3. Set `MWP_COMPOSIO_OWN_APP_SQUARE=1` only after checking that the auth
+   config is built on our own app.
+4. A test Square seller account with:
+   - an overdue invoice;
+   - a partly paid invoice;
+   - a draft invoice;
+   - yesterday's payments at two locations.
+
+   Connect it in Composio's dashboard under a test user id, in the same
+   Composio project as the worker's key. Send that user id with the
+   connected account id, for the probe. Square's sandbox may not work
+   through Composio, so a free real seller account is preferred. Set its
+   locations' time zone to the test owner's. Also seed one tip, one
+   same-day partial refund and one canceled payment.
+4a. The test QuickBooks (sandbox) connected to the same WorkPal test
+   account, holding one overdue invoice that matches a Square one (same
+   customer, amount and due day), for proof step 7. The WorkPal test
+   account is not the pilot owner's.
+5. A question for RoseDen: does the pilot sync Square into QuickBooks? If
+   so, the dedupe above matters on day one. Its limits are a gap row below.
+
+**Deploy (RoseDen):**
+
+0. No logic depends on PRs #50 to #55, but files overlap (web_auth.py, the
+   app page, the plan, the scan list, the hub brief). If any merges first,
+   this branch is rebased on unified-main and the full suite is rerun. The
+   plan row naming the per-app off is fixed in #55, not here.
+1. Merge and deploy the worker, then the web. While
+   `MWP_COMPOSIO_AUTH_SQUARE` is unset, the Square card stays "Ask for" and
+   nothing reads Square.
+2. Create operator item 2's auth config in Composio, but don't set it on
+   Railway yet. Connect the test account in Composio's dashboard (item 4).
+   Then run this on the worker:
+   `python shared/scripts/probe_square_wp79d3.py --account <connected account id> --user <test user id>`.
+   Send the JSON to the engineering thread. It must show
+   `workpal_reads_locations: true`, `workpal_reads_payments: true` and
+   `workpal_reads_invoices: true`, and only read permissions (if
+   `token_status` lists them). If there is no token-status tool, RoseDen
+   checks in Composio's dashboard that the auth config holds only read
+   permissions. If any is false, stop: the reply shapes differ and the
+   package needs a fix before step 3. Also send each call's `seconds`.
+3. Set `MWP_COMPOSIO_AUTH_SQUARE` on the worker and the web, and redeploy
+   both.
+
+**Rollback:**
+
+- Removing `MWP_COMPOSIO_AUTH_SQUARE` from both services stops new
+  connections only, and the card goes back to "Ask for". Owners already
+  connected keep hearing Square until they disconnect in Settings, or the
+  code is reverted and redeployed.
+- Turning off `MWP_COMPOSIO_APPS` stops all Square reads, along with every
+  other connected app.
+- For the test account alone, disconnecting it in Composio's dashboard stops
+  its Square reads without touching other apps.
+- Nothing is stored beyond the connection record.
+
+**Proof** (on Railway, with the test account; MetaMuse records it):
+
+1. With the code deployed and before deploy step 3: the Square card shows
+   "Ask for", and the pilot's brief has no Square line.
+2. The probe in deploy step 2 passes.
+3. In the app, connect Square from Connected apps. The card shows
+   connected.
+4. On a call, ask "how much did I take yesterday?". The answer matches
+   Square's "Total collected" for yesterday across both locations: the tip
+   included, the partial refund taken off, the canceled payment left out.
+5. Ask "who owes me on Square?". The overdue and partly paid invoices are
+   counted, the partly paid one for what is still due, and the draft is
+   not counted.
+6. On the morning call itself, the Square line comes right after
+   QuickBooks', with yesterday's takings across both locations and the
+   overdue invoices, and the app's line matches.
+7. With QuickBooks also connected and holding the same overdue invoice
+   (same customer, amount and due day), that debt is said only once.
+8. Disconnect Square in Settings. The next call says Square isn't
+   connected, and the next brief has no Square line.
+
+Until the proof runs, report WP79d-3 as built, not proven.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| Find a Square customer by name (Square has no name search; needs a full customer scan or a search tool) | WP79d-3b | the week of 2027-01-04 |
+| Refunds said on their own, by the day they happened (no refunds-list tool on Composio's Square page; the probe checks the newest toolkit) | WP79d-3b | the week of 2027-01-04 |
+| A seller with more than 400 invoices at one location (paid ones included) gets "at least" or "couldn't read all" every day: needs a status-filtered invoice search (the probe looks for one) | WP79d-3b | the week of 2027-01-04 |
+| The Square line dropped when its reads take longer than the brief's 8 seconds (many locations or pages) | WP79d-3b | the week of 2027-01-04 |
+| Takings for a named day or other range ("Friday", "last month"); today: yesterday, today, this week, last week | WP79d-3b | the week of 2027-01-04 |
+| An owner who also takes a Saturday brief hears "since your last brief", not "from Friday to Sunday" | WP79d-3b | the week of 2027-01-04 |
+| More than 5 locations, or more than 300 payments a day at one location, read in full (today: said as "at least") | WP79d-3b | the week of 2027-01-04 |
+| A Square invoice synced into QuickBooks under a different name or amount is said by both | WP79d-3b | the week of 2027-01-04 |
+| Square writes; owners reconnect when write permissions are added | WP79f | the week of 2026-12-28 |
+| Square's sign-in under our own name | operator: our own Square app (item 1) | the week of 2026-12-21 |

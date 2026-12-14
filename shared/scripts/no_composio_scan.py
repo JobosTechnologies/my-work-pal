@@ -80,6 +80,10 @@ BRIDGE_FILES = frozenset({
     # and their tests.
     "shared/scripts/probe_calendly_wp79d2.py",
     "tests/test_calendly_reads_wp79d2a.py",
+    # WP79d-3: Square reads, the read-only probe RoseDen runs once, and
+    # their tests.
+    "shared/scripts/probe_square_wp79d3.py",
+    "tests/test_square_reads_wp79d3.py",
     # WP79c: the owner's brief questions, tested on the real app reads.
     "tests/test_brief_questions_wp79c.py",
     "tests/test_brief_questions_voice_wp79c2.py",

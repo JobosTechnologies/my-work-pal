@@ -138,7 +138,7 @@ def test_whose_name_the_screen_shows_comes_only_from_the_operators_switch(fake, 
     apps = ca.status(tmp_path)["apps"]
     assert {k: v["own_app"] for k, v in apps.items()} == {
         "quickbooks": False, "hubspot": False, "outlook": False,
-        "calendly": False}
+        "calendly": False, "square": False}
     monkeypatch.setenv("MWP_COMPOSIO_OWN_APP_OUTLOOK", "1")
     assert ca.status(tmp_path)["apps"]["outlook"]["own_app"] is True
     assert ca.status(tmp_path)["apps"]["hubspot"]["own_app"] is False

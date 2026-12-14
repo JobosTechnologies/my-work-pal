@@ -462,7 +462,7 @@ def test_the_status_says_which_apps_can_change(call, monkeypatch):
     apps = ca.status(bridge.root)["apps"]
     assert {k: v["writes"] for k, v in apps.items()} == {
         "quickbooks": False, "hubspot": True, "outlook": False,
-        "calendly": False}
+        "calendly": False, "square": False}
 
 
 def test_the_prompt_names_only_the_writes_switched_on(monkeypatch):
