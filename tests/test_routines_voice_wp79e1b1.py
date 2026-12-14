@@ -558,7 +558,14 @@ def test_only_one_of_two_takers_gets_the_question(voice):
         t.start()
     for t in threads:
         t.join()
-    assert sorted(x is None for x in got) == [False, True]
+    # Never two winners. (On Windows a rename can lose to the other
+    # thread's open handle, so both may come back empty: the safe side.)
+    assert sum(x is not None for x in got) <= 1
+    rv.hold(bridge.root, "slack", {"action": "remove", "routine_id": "r-1", "text": "x"}, now,
+            heard=True)
+    at = rv.held(bridge.root, "slack", now)["at"]
+    assert rv.take(bridge.root, "slack", now, at) is not None      # one taker alone wins
+    assert rv.take(bridge.root, "slack", now, at) is None          # and only once
 
 
 def test_are_you_still_there_makes_the_question_unheard_again(voice):
