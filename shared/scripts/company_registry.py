@@ -468,6 +468,15 @@ _ACCOUNT_FAMILY = {
     "mail": "mail", "gmail": "mail", "contacts": "mail",
     "calendar": "calendar", "drive": "drive", "files": "drive", "notion": "notion",
 }
+# Whole action types whose family is not their prefix. WP79d-2b-2: the
+# booking-link email goes from the owner's Gmail, so the mail account is
+# bound and checked; other Calendly writes stay unbound.
+_TYPE_FAMILY = {"calendly.link_email": "mail"}
+
+
+def _family(action_type: Any) -> str | None:
+    kind = str(action_type)
+    return _TYPE_FAMILY.get(kind) or _ACCOUNT_FAMILY.get(kind.split(".", 1)[0])
 
 
 def expected_account(config: Any, action_type: str) -> str | None:
@@ -477,7 +486,7 @@ def expected_account(config: Any, action_type: str) -> str | None:
     to an account. Calendar and drive fall back to the mail account.
     """
 
-    family = _ACCOUNT_FAMILY.get(str(action_type).split(".", 1)[0])
+    family = _family(action_type)
     if family is None:
         return None
     try:
@@ -542,7 +551,7 @@ def action_binding(config: Any, action_type: str) -> dict[str, Any] | None:
     None for local actions (pipeline, bookkeeping...), which touch no account."""
     if str(action_type) in LOCAL_ONLY_TYPES:
         return None
-    family = _ACCOUNT_FAMILY.get(str(action_type).split(".", 1)[0])
+    family = _family(action_type)
     if family is None:
         return None
     provider = None if family == "notion" else configured_provider(config)
@@ -592,7 +601,7 @@ def preflight(action: Mapping[str, Any], client: Any, config: Any = None) -> tup
     approved. ``account_check`` (match | unverified | not_declared) goes into
     the executed result so doctor sees unverifiable executions too."""
     expected = _expected_identity(action, config)
-    family = _ACCOUNT_FAMILY.get(str(action.get("type") or "").split(".", 1)[0]) or "mail"
+    family = _family(action.get("type") or "") or "mail"
     identity = getattr(client, "acting_identity", None)
     actual = identity(family) if callable(identity) else None
     if not isinstance(actual, str) or not actual.strip():

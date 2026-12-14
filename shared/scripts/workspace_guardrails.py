@@ -90,6 +90,8 @@ WRITE_ACTIONS: frozenset[str] = frozenset({
     "quickbooks.customer_create",   # WP79d-1b
     "quickbooks.customer_email",    # WP79d-1d: its own approval, with the PIN
     "quickbooks.invoice_message",   # WP79d-1c-3a: its own approval, with the PIN
+    "calendly.cancel",              # WP79d-2b-1: its own approval, with the PIN
+    "calendly.link_email",          # WP79d-2b-2: make the link, then one Gmail send
 })
 
 # Explicit allowlist of read-only action IDs. confirm_action() permits these
@@ -154,6 +156,10 @@ DESTRUCTIVE_ACTIONS: frozenset[str] = frozenset({
     "quickbooks.customer_email",
     # WP79d-1c-3a: replaces the message the customer sees on an invoice.
     "quickbooks.invoice_message",
+    # WP79d-2b-1: a cancelled booking can't be restored; the guest is emailed.
+    "calendly.cancel",
+    # WP79d-2b-2: the email it sends can't be unsent.
+    "calendly.link_email",
 })
 
 # Actions that create new objects but don't destroy existing ones, OR whose
@@ -353,6 +359,36 @@ def _grant_aliases(action_type: str) -> frozenset[str]:
     return frozenset(names)
 
 
+# WP79d-2b-2: a composite action is still ONE approval with ONE signature,
+# but more than one write. Its writes run in exactly this order, each at
+# most once, and nothing else runs under it. A step with a payload key must
+# name that payload value and nothing else (the link is for the approved
+# event type; the email goes to the approved "to" and nobody else). A
+# refused step is final: no env flag or prompt lets it through. Every other
+# type keeps the one-write grant.
+_GRANT_STEPS: dict[str, tuple[tuple[str, str | None], ...]] = {
+    "calendly.link_email": (("calendly.link_email", "event_type"), ("gmail.send", "to")),
+}
+
+
+def _grant_steps(action: Mapping[str, Any]) -> list[dict[str, Any]] | None:
+    steps = _GRANT_STEPS.get(str(action.get("type") or ""))
+    if steps is None:
+        return None
+    payload = action.get("payload") or {}
+    out = []
+    for name, key in steps:
+        if key is None:
+            out.append({"allowed": _grant_aliases(name), "targets": _grant_targets(action),
+                        "exact": False})
+        else:
+            value = payload.get(key) if isinstance(payload, Mapping) else None
+            out.append({"allowed": _grant_aliases(name),
+                        "targets": _norm_targets(value) if isinstance(value, str) else set(),
+                        "exact": True})
+    return out
+
+
 @contextlib.contextmanager
 def execution_grant(config: Any, action_id: str):
     """Allow the guarded writes of one approved, executing action."""
@@ -370,7 +406,8 @@ def execution_grant(config: Any, action_id: str):
             raise PermissionError(f"action {action_id}: {reason}")
     targets = _grant_targets(action)
     token = _GRANT.set({"action_id": action_id, "allowed": _grant_aliases(str(action.get("type") or "")),
-                        "enforced": is_enforced, "config": config, "targets": targets, "used": False})
+                        "enforced": is_enforced, "config": config, "targets": targets, "used": False,
+                        "steps": _grant_steps(action), "step": 0, "refused": None})
     try:
         yield
     finally:
@@ -395,19 +432,50 @@ def _grant_targets(action: Mapping[str, Any]) -> set[str]:
 
 
 def _grant_allows(grant: dict, action: str, details: Mapping[str, Any]) -> bool:
-    if grant["used"] or action not in grant["allowed"]:
-        return False
+    allowed = _grant_check(grant, action, details)
+    # Read by grant_refused(). Kept only for a composite grant, whose
+    # refusals are final in confirm_action, so "refused" means not attempted.
+    grant["refused"] = None if allowed or grant.get("steps") is None else action
+    return allowed
+
+
+def _grant_check(grant: dict, action: str, details: Mapping[str, Any]) -> bool:
+    steps = grant.get("steps")
     requested = set().union(*(_norm_targets(v) for v in details.values() if v)) if details else set()
-    if requested and not requested <= grant["targets"]:
-        return False   # a different recipient / file / event than the one approved
+    if steps is not None:
+        # Composite: the next step only, in order, once each. A step past
+        # the last, out of order, or to anyone but its own target is refused,
+        # and confirm_action makes that final, signed store or not.
+        if grant["step"] >= len(steps):
+            return False
+        step = steps[grant["step"]]
+        if action not in step["allowed"]:
+            return False
+        if step["exact"] and not requested:
+            return False   # the send must name its recipient
+        if requested and not requested <= step["targets"]:
+            return False
+    else:
+        if grant["used"] or action not in grant["allowed"]:
+            return False
+        if requested and not requested <= grant["targets"]:
+            return False   # a different recipient / file / event than the one approved
     from state_db import get_pending_action
 
     live = get_pending_action(grant["config"], grant["action_id"]) or {}
     if live.get("state") != "executing":
         return False   # the grant ends when the action leaves executing
-    if grant["enforced"]:
+    if steps is not None:
+        grant["step"] += 1
+    elif grant["enforced"]:
         grant["used"] = True   # one approved write per signed action
     return True
+
+
+def grant_refused(action: str) -> bool:
+    """Did the current grant refuse this write (so it was never attempted)?"""
+    grant = _GRANT.get()
+    return grant is not None and grant.get("refused") == action
 
 
 def _payload_path_refusal(config: Any, action_id: str, arguments: Mapping[str, Any]) -> str | None:
@@ -463,6 +531,11 @@ def confirm_action(action: str, *, config: Any = None, **details: Any) -> bool:
     grant = _GRANT.get()
     if grant is not None and _grant_allows(grant, action, details):
         return True
+    if grant is not None and grant.get("steps") is not None:
+        print(f"⚠️  '{action}' is not the next approved step of this action. Blocked.",
+              file=sys.stderr)
+        _log_guardrail_blocked(action, "grant_step_refused")
+        return False
     if (grant is not None and grant["enforced"]) or (grant is None and _store_enforced(config)):
         print(
             f"⚠️  '{action}' needs a signed approval: propose it, then the user approves with "

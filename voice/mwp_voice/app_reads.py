@@ -130,6 +130,16 @@ _WRITE_TOOLS = {
     "quickbooks.invoice_message": ("propose_invoice_message puts the owner's own message on "
                                    "one unpaid QuickBooks invoice, the one the customer sees on "
                                    "it (it replaces any message there; nothing is emailed)"),
+    "calendly.link_email": ("propose_booking_link emails one person a one-time link to book "
+                            "one of the owner's Calendly events, from the owner's Gmail: the "
+                            "event's name (empty if they have one), the exact email address "
+                            "(looked up, never guessed), the person's name and the owner's "
+                            "short note if they gave them (critical: it can't be unsent)"),
+    "calendly.cancel": ("propose_booking_cancel cancels one upcoming one-to-one Calendly "
+                        "booking, found by the guest's name or email and/or the day "
+                        "(YYYY-MM-DD) and time (HH:MM), with the owner's reason if they gave "
+                        "one (Calendly emails the guest; it can't be undone, so it is "
+                        "critical)"),
     "quickbooks.record_payment": ("propose_payment records a payment a customer already made on "
                                   "one unpaid QuickBooks invoice: amount, the invoice number if "
                                   "they have more than one, the day and how they paid (it never "

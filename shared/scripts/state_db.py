@@ -72,6 +72,8 @@ NON_IDEMPOTENT_ACTIONS = frozenset({
     "quickbooks.customer_create",   # WP79d-1b
     "quickbooks.customer_email",    # WP79d-1d: a change that failed may have landed
     "quickbooks.invoice_message",   # WP79d-1c-3a: a change that failed may have landed
+    "calendly.cancel",              # WP79d-2b-1: a cancel that failed may have landed
+    "calendly.link_email",          # WP79d-2b-2: the email may have gone
 })
 _EXTERNAL_PREFIXES = ("gmail.", "mail.", "calendar.", "drive.", "files.", "contacts.", "notion.")
 _CREATING_VERBS = ("send", "create", "draft", "upload", "add_property")

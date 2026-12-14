@@ -319,14 +319,14 @@ def test_the_call_and_slack_take_only_the_sent_items_id():
 
 def test_the_app_has_the_offer_button_and_the_cards_words():
     html = (ROOT / "ui" / "app" / "index.html").read_text(encoding="utf-8")
-    for words in ("'Save as billing email'", "'/save_email'",
+    for words in ("'Save as billing email'", "path: 'save_email'",  # WP79d-2b-2: one OFFERS table
                   "o.offer && !o.refused ? 'Not now' : 'Dismiss'",
                   "o.offer ? 'mwp-panel' : 'mwp-panel mwp-panel--attention'",
                   "save.setAttribute('aria-describedby', metaId);",
                   "busy(!!o.pending);", "if (res.status === 401){",
                   "WorkPal couldn\\u2019t confirm that just now. Check your queue before trying again.",
                   ".ds [data-outcome] .mwp-btn { min-height: 44px; }",
-                  "if (res.data.offer === 'billing_email'){",
+                  "if (res.data.offer === 'billing_email' || res.data.offer === 'booking_link'){",
                   "'quickbooks.customer_email': { approve: 'Approve and save email'"):
         assert words in html
 

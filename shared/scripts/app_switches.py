@@ -62,6 +62,8 @@ KINDS: dict[str, str] = {
     "hubspot": "hubspot",                  # deal changes
     "hubspot_records": "hubspot",          # new notes, tasks, contacts, deals
     "outlook": "outlook",                  # email drafts
+    "calendly": "calendly",                # cancel a booking (WP79d-2b-1)
+    "calendly_links": "calendly",          # email a one-time booking link (WP79d-2b-2)
 }
 
 # What the owner hears and reads for each kind (the product manager's labels,
@@ -94,6 +96,8 @@ SPOKEN: dict[str, str] = {
 NOT_READY_UNTIL: dict[str, str] = {
     "quickbooks_messages": "2027-01-04",   # WP79d-1c-3a proof
     "quickbooks_customers": "2027-01-04",  # WP79d-1d-2
+    "calendly": "2026-12-28",              # WP79d-2b-1 proof
+    "calendly_links": "2027-01-04",        # WP79d-2b-2 proof
 }
 
 _OWNER = re.compile(r"^[A-Za-z0-9._:|-]{1,128}$")   # an id, never an email

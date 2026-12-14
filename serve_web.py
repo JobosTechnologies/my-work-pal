@@ -98,7 +98,7 @@ _AUTH_CALLBACKS = {
     "/auth/google/callback": "google",
     "/auth/microsoft/callback": "microsoft",
 }
-_QUEUE_ACTION = re.compile(r"^/api/queue/([^/]+)/(approve|reject|revise|options|save_email)$")
+_QUEUE_ACTION = re.compile(r"^/api/queue/([^/]+)/(approve|reject|revise|options|save_email|new_link)$")
 
 # WP41: the setup wizard lives in the landing page's hash routes;
 # step 1 is its door. The app document is the one page the
@@ -527,6 +527,9 @@ class Handler(SimpleHTTPRequestHandler):
             elif action == "save_email":
                 # WP79d-1d: queue the billing-email save (no body needed).
                 status, result = self._auth.save_email_for(owner_id, action_id)
+            elif action == "new_link":
+                # WP79d-2b-2: queue a new booking link after a cancel (no body needed).
+                status, result = self._auth.new_link_for(owner_id, action_id)
             else:
                 status, result = self._auth.reject_for(owner_id, action_id)
         except AuthError as exc:

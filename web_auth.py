@@ -547,6 +547,12 @@ class WorkerApiClient:
         return self._call("POST", f"/internal/queue/{quoted}/save_email", {},
                           timeout=max(self._timeout, WORKER_APPROVE_TIMEOUT_SECONDS))
 
+    def new_link(self, action_id: str) -> tuple[int, dict]:
+        """WP79d-2b-2: queue a new booking link after a cancel (the worker reads Calendly)."""
+        quoted = urllib.parse.quote(action_id, safe="")
+        return self._call("POST", f"/internal/queue/{quoted}/new_link", {},
+                          timeout=max(self._timeout, WORKER_APPROVE_TIMEOUT_SECONDS))
+
     def get_settings(self) -> tuple[int, dict]:
         return self._call("GET", "/internal/settings")
 
@@ -1766,6 +1772,10 @@ class AuthService:
         """(status, payload) for POST /api/queue/<id>/save_email (WP79d-1d)."""
         return self._queue_action(owner_id, lambda client: client.save_email(action_id))
 
+    def new_link_for(self, owner_id: str, action_id: str) -> tuple[int, dict]:
+        """(status, payload) for POST /api/queue/<id>/new_link (WP79d-2b-2)."""
+        return self._queue_action(owner_id, lambda client: client.new_link(action_id))
+
     def _queue_action(self, owner_id: str, call) -> tuple[int, dict]:
         client = self._worker_for(self._business_or_raise(owner_id))
         if client is None:
@@ -2265,7 +2275,8 @@ class AuthService:
     CONNECTABLE_APPS = ("quickbooks", "hubspot", "outlook", "calendly")
     # WP79g: the kinds of change the owner switches, and their states.
     SWITCH_KINDS = ("quickbooks", "quickbooks_records", "quickbooks_messages",
-                    "quickbooks_customers", "hubspot", "hubspot_records", "outlook")
+                    "quickbooks_customers", "hubspot", "hubspot_records", "outlook",
+                    "calendly", "calendly_links")
     SWITCH_STATES = ("on", "off", "not_ready", "paused")
 
     @classmethod
