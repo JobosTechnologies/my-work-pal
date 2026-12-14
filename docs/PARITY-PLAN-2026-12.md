@@ -2443,7 +2443,7 @@ the flag first, and the question lapses after 10 minutes.
 | Gap | WP | Date |
 |---|---|---|
 | The batch yes on a call, PIN typed on the keypad (never spoken; refused on an in-app call) | WP79e-1b-2 | built, not proven; see below |
-| A Slack notice for another business in registry mode, Home waiting drafts, stop after two turn-downs, Slack DM retry | WP79e-1b-3 | the week of 2026-12-28 |
+| A Slack notice for another business in registry mode (including the PIN-pause heads-up), Home waiting drafts, stop after two turn-downs, Slack DM retry | WP79e-1b-3 | the week of 2026-12-28 |
 | Every other week ("I can't do every other week yet. Every Monday at 9 instead?") | WP79e-1c | the week of 2027-01-04 |
 | Days 29 to 31 of the month (today: "The 28th instead?") | WP79e-1c | the week of 2027-01-04 |
 | More than 10 routines per business (today: "You have ten routines, the most I can keep. Remove one first, then ask me again.") | WP79e-2 | the week of 2027-01-04 |
@@ -2649,8 +2649,97 @@ code ignores the seal and reads the same file shapes.
 | Deleting the seal and both files together resets the counts. Whoever can do that can also replace the PIN hash in the workspace, except when `MWP_OWNER_PIN_HASH` holds it outside: then deleting the files gives fresh guesses. Signed (tamper-evident) counts | WP79e-1b-2d (signed PIN record) | the week of 2027-01-11 |
 | With `MWP_OWNER_PIN_HASH` set, the app's reset is refused, so the owner can't lift the pause; the operator recovers by fixing or removing the bad file on the volume after checking it, then the next call re-seals | WP79e-1b-2d | the week of 2027-01-11 |
 | A reset after an unreadable attempts file starts it empty, which lifts per-item holds (the readable case keeps them) | WP79e-1b-2d | the week of 2027-01-11 |
-| A one-time Slack heads-up when PIN approvals pause, and an internal alert to RoseDen on `pin_store_unreadable` (today: the morning brief and the refusal itself carry it) | WP79e-1b-2c | the week of 2026-12-28 |
-| The app's Send all judges the PIN on the first critical draft only (charged to one item, not each, unlike the call's batch) | WP79e-1b-2c | the week of 2026-12-28 |
+| A one-time Slack heads-up when PIN approvals pause, and an internal alert to RoseDen on `pin_store_unreadable` (today: the morning brief and the refusal itself carry it) | WP79e-1b-2c | built 2026-12-13, not proven; see WP79e-1b-2c below |
+| The app's Send all judges the PIN on the first critical draft only (charged to one item, not each, unlike the call's batch) | WP79e-1b-2c | built 2026-12-13, not proven; see WP79e-1b-2c below |
+
+### WP79e-1b-2c: a heads-up when PIN approvals pause; Send all charges every draft (built 2026-12-13)
+
+Two commits, so either can be reverted alone. No new flag and no new
+variables. Worker for the judging and the daily loop (the web service
+forwards Send all to the worker's `/internal/routines/approve-run`);
+web for the Send all box text (`ui/app/index.html` is served by the web
+service). Deploy the worker first, then web; either order is safe
+because old pages ignore `attempts_left` and `count`.
+
+- **Commit 1, Send all (security):** the app's Send all now judges the
+  PIN with the call's batch judge. One entry is checked once for every
+  critical draft; a wrong one is charged to each draft's own counter and
+  once to the account, so three wrong tries hold them all and Send all
+  never buys extra guesses. Refusals keep their shapes (`pin_not_set`,
+  `pin_required`, `pin_locked` with `store`, `account` or `item`,
+  `pin_incorrect` with `attempts_left`), plus `count`, the drafts the PIN
+  guards, so the box never says "all five" when two need it. The batch box now says so (product
+  manager): "That PIN did not match, so nothing was sent. 2 tries left." /
+  "... One more wrong try puts both on hold." and "Too many wrong PINs, so
+  both are on hold. Nothing was sent. Reject them in Approvals, then ask
+  WorkPal again if you still want them." The audit is saved before it
+  says verified, and says "in the app".
+- **Commit 2, the heads-up:** every daily-loop tick (default every 5
+  minutes, whether or not the daily run is due or switched on) reads the
+  PIN record's state, read-only and under its lock. After two unreadable
+  reads in a row:
+  - the owner gets one Slack DM (product manager): "Heads up: PIN
+    approvals are paused to keep your account safe. It's not something
+    you did, and nothing went out that needs your PIN. To turn them back
+    on, open Settings in the app and tap Forgot your PIN." No link. Held
+    until 7 AM in the business's zone (`delivery.timezone`) during 9 PM
+    to 7 AM; waiting never uses a try. Not sent when no PIN is set, or
+    when `MWP_OWNER_PIN_HASH` is set (the app's reset is refused there);
+  - support gets one email through the WP58 sender (`RESEND_API_KEY`,
+    `MWP_ALERT_FROM`, `MWP_SUPPORT_EMAIL`): business, workspace, when,
+    whether the owner was told, what to check, and "operator recovery
+    needed" when `MWP_OWNER_PIN_HASH` is set. Never the PIN, its hash,
+    counts, a phone number, file contents or error text;
+  - a stretch lasts until the record has read cleanly for 24 hours. In
+    one stretch the owner gets at most one DM (3 tries, each counted
+    before the send), and support gets one email each time the pause
+    starts or comes back, at most 3. So a flickering volume isn't
+    re-announced to the owner, and support learns it keeps coming back;
+  - once read, the worker's memory is the truth: a volume that can't
+    write or remove `pin_pause_notice.json` can't cause a message every
+    5 minutes. A worker restart reads the file again, so a crash loop on
+    a broken volume could repeat a message once per restart. The store
+    lock is per process; two reads in a row plus atomic writes are what
+    keep a read during a save from paging anyone.
+
+**Deploy:** #53, #59, #60, #63 (worker and web), MetaMuse proves #63,
+then this on the worker, then web. It does not depend on
+`MWP_ROUTINES_BATCH_CALL`.
+RoseDen confirms on the pilot: `MWP_DAILY_LOOP` on; `MWP_WORKSPACE_DIR`
+set (not registry mode); whether `MWP_ROUTINES` is on (Send all only
+changes behaviour if it is); `MWP_OWNER_PIN_HASH` unset; whether
+`RESEND_API_KEY` is set.
+
+**Proof** (MetaMuse, staging, test addresses and numbers only):
+
+1. Healthy pilot after deploy: no Slack DM and no support email for 24
+   hours.
+2. Corrupt `pin_attempts.json` on a test workspace in the daytime: one
+   Slack DM within 10 minutes, one email to the test inbox with no PIN,
+   counts or phone number that says `Owner told on Slack: yes`, and
+   nothing more over the next 3 ticks. Afterwards restore the test
+   workspace's PIN files, or reset the PIN in the app.
+2b. The same with the test workspace's `delivery.timezone` set so it is
+   night there: the email goes out at once, the DM waits until 7 AM
+   local time, and no try is used.
+3. The owner resets their PIN in the app: approvals work again and no
+   new message is sent.
+4. Needs `MWP_ROUTINES` on in staging. Send all on a 2-reminder run with one wrong PIN: the box says 2 tries
+   left. Approving the second reminder alone then also says 2 tries left
+   (both were charged). Two more wrong tries on Send all: both reminders
+   are held in Approvals. The audit says "in the app".
+
+**Rollback:** revert the commit that misbehaves and redeploy the worker.
+#63 stays, so the fail-closed record stays. `pin_pause_notice.json` can
+be left on the volume.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| PIN-pause heads-up and support email for businesses other than the worker's own in registry mode (the daily loop serves one workspace; today: the refusal and the brief carry it, and nothing is sent) | WP79e-1b-3 | the week of 2026-12-28 |
+| A new pause within 24 hours of the last one clearing is not announced to the owner on Slack again (support is emailed, up to 3 per stretch; the refusal and the morning brief still tell the owner) | WP79e-1b-2d (signed PIN record, and pause-notice follow-ups) | the week of 2027-01-11 |
+| The owner DM waits for a tick: up to 5 minutes, or one more tick when a long daily run holds the driver | WP79e-1b-2d (signed PIN record, and pause-notice follow-ups) | the week of 2027-01-11 |
 
 ## Deliberately later
 

@@ -849,9 +849,13 @@ class DailyLoopDriver:
         job_step: JobStep | None = None,
         jobs_resolver: JobsResolver | None = None,
         now_fn: Callable[[], datetime] | None = None,
+        pin_watch: Any = None,
     ) -> None:
         self.workspace_root = Path(workspace_root)
         self.tick_seconds = tick_seconds
+        # WP79e-1b-2c: one heads-up when PIN approvals pause. Built
+        # lazily so a broken import can never stop the driver.
+        self._pin_watch = pin_watch
         self._runner = runner if runner is not None else _production_runner
         self._job_step = job_step if job_step is not None else _production_job_step
         self._jobs_resolver = (
@@ -891,6 +895,24 @@ class DailyLoopDriver:
             except Exception as exc:
                 logger.warning(
                     "daily loop: starter job step failed (%s); "
+                    "the worker is unaffected",
+                    type(exc).__name__,
+                )
+            # WP79e-1b-2c: watch for paused PIN approvals on every
+            # tick, before the daily_run switch and due-ness, so a
+            # switched-off or already-run day still watches. It reads
+            # the PIN files only, under their lock; Slack and email
+            # sends are bounded by their own timeouts. Contained: a
+            # failure is logged by class and the tick carries on.
+            try:
+                if self._pin_watch is None:
+                    from .pin_pause_notice import PauseWatcher
+
+                    self._pin_watch = PauseWatcher(self.workspace_root)
+                self._pin_watch.watch(now)
+            except Exception as exc:
+                logger.warning(
+                    "daily loop: PIN pause watch failed (%s); "
                     "the worker is unaffected",
                     type(exc).__name__,
                 )

@@ -125,6 +125,85 @@ def send_reconnect_alert(
         sender=(env.get("MWP_ALERT_FROM") or "").strip() or DEFAULT_FROM,
         support=(env.get("MWP_SUPPORT_EMAIL") or "").strip() or DEFAULT_SUPPORT,
     )
+    return _post(message, key, opener, what=", ".join(broken))
+
+
+def build_pin_paused_message(
+    *,
+    business: str,
+    workspace: str,
+    found_at: str,
+    owner_told: str,
+    operator_override: bool,
+    sender: str,
+    support: str,
+) -> dict[str, Any]:
+    """WP79e-1b-2c: the Resend payload when PIN approvals pause.
+
+    Facts support needs and nothing more: never the PIN, its hash, the
+    attempt counts, a phone number, the file contents or the error text.
+    """
+    business = clean_text(business) or "unnamed business"
+    workspace = clean_text(workspace) or "unknown"
+    lines = [
+        f"WorkPal paused PIN approvals for {business}: the PIN attempt record "
+        "could not be read.",
+        "",
+        f"Business: {business}",
+        f"Workspace: {workspace}",
+        f"Found by the worker at: {clean_text(found_at)}",
+        f"Owner told on Slack: {clean_text(owner_told)}",
+        "",
+        "Nothing that needs the PIN can be approved until this clears. "
+        "Approvals without a PIN are unaffected.",
+        "Check that the workspace volume is mounted and healthy. Do not edit "
+        "or delete the PIN files by hand: that would reset the wrong-try counts.",
+    ]
+    if operator_override:
+        lines.append(
+            "Operator recovery needed: this deployment sets MWP_OWNER_PIN_HASH, "
+            "so the owner's in-app PIN reset is refused and cannot clear it."
+        )
+    else:
+        lines.append("It clears when the owner resets their PIN in the app "
+                     "(Settings, Forgot your PIN).")
+    return {
+        "from": sender,
+        "to": [support],
+        "subject": f"PIN approvals paused: {business}",
+        "text": "\n".join(lines),
+    }
+
+
+def send_pin_paused_alert(
+    *,
+    business: str,
+    workspace: str,
+    found_at: str,
+    owner_told: str,
+    operator_override: bool,
+    env: Mapping[str, str] | None = None,
+    opener: Opener | None = None,
+) -> bool:
+    """Email support that PIN approvals paused. True only on a 2xx."""
+    env = os.environ if env is None else env
+    key = (env.get("RESEND_API_KEY") or "").strip()
+    if not key:
+        return False
+    message = build_pin_paused_message(
+        business=business,
+        workspace=workspace,
+        found_at=found_at,
+        owner_told=owner_told,
+        operator_override=operator_override,
+        sender=(env.get("MWP_ALERT_FROM") or "").strip() or DEFAULT_FROM,
+        support=(env.get("MWP_SUPPORT_EMAIL") or "").strip() or DEFAULT_SUPPORT,
+    )
+    return _post(message, key, opener, what="PIN approvals paused")
+
+
+def _post(message: Mapping[str, Any], key: str, opener: Opener | None, *, what: str) -> bool:
+    """Send one Resend message. True only on a 2xx; never raises."""
     request = urllib.request.Request(
         RESEND_URL,
         data=json.dumps(message).encode("utf-8"),
@@ -146,7 +225,7 @@ def send_reconnect_alert(
         logger.warning("support alert: send failed (%s)", type(exc).__name__)
         return False
     if 200 <= status < 300:
-        logger.info("support alert: sent for %s", ", ".join(broken))
+        logger.info("support alert: sent for %s", what)
         return True
     logger.warning("support alert: unexpected status %s", status)
     return False
