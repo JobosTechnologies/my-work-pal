@@ -28,6 +28,8 @@ for _p in (ROOT, ROOT / "tests", ROOT / "shared" / "scripts", ROOT / "voice"):
 import action_risk  # noqa: E402
 import composio_apps as ca  # noqa: E402
 import composio_writes as cw  # noqa: E402
+# WP79a-3: every app's auth config set, so an app's writes are on.
+AUTHS = {a.auth_env: f"ac_{a.key}01" for a in ca.APPS.values()}
 import state_db  # noqa: E402
 import workspace_guardrails as wg  # noqa: E402
 from test_composio_writes_wp79b import (  # noqa: E402,F401 - shared fixtures
@@ -128,11 +130,11 @@ def test_the_new_records_are_registered_with_their_own_switch():
     assert {t: cw.TOOLS[t] for t in (cw.NEW_INVOICE, cw.PAYMENT)} == {
         "quickbooks.create_invoice": ("QUICKBOOKS_CREATE_INVOICE", "20261207_00"),
         "quickbooks.record_payment": ("QUICKBOOKS_CREATE_PAYMENT", "20261207_00")}
-    env = {ca.FLAG: "1", cw.FLAG: "quickbooks"}
+    env = {**AUTHS, ca.FLAG: "1", cw.FLAG: "quickbooks"}
     assert cw.type_on(cw.SEND_INVOICE, env) and not cw.type_on(cw.NEW_INVOICE, env)
-    assert not cw.type_on(cw.PAYMENT, {ca.FLAG: "1", cw.FLAG: "quickbooks_records"})
-    assert cw.records_on("quickbooks", {ca.FLAG: "1", cw.FLAG: "quickbooks,quickbooks_records"})
-    assert not cw.records_on("hubspot", {ca.FLAG: "1", cw.FLAG: "quickbooks,quickbooks_records"})
+    assert not cw.type_on(cw.PAYMENT, {**AUTHS, ca.FLAG: "1", cw.FLAG: "quickbooks_records"})
+    assert cw.records_on("quickbooks", {**AUTHS, ca.FLAG: "1", cw.FLAG: "quickbooks,quickbooks_records"})
+    assert not cw.records_on("hubspot", {**AUTHS, ca.FLAG: "1", cw.FLAG: "quickbooks,quickbooks_records"})
 
 
 def test_switched_off_nothing_is_queued(call, monkeypatch):
@@ -523,10 +525,10 @@ def test_the_app_cards_show_no_ids_and_say_no_card_is_charged(call):
 def test_the_prompt_names_the_new_tools_only_when_on():
     from mwp_voice.app_reads import writes_line
 
-    off = writes_line({ca.FLAG: "1", cw.FLAG: "quickbooks"})
+    off = writes_line({**AUTHS, ca.FLAG: "1", cw.FLAG: "quickbooks"})
     assert "propose_invoice_send" in off and "propose_invoice " not in off
     assert "propose_payment" not in off
-    on = writes_line({ca.FLAG: "1", cw.FLAG: RECORDS})
+    on = writes_line({**AUTHS, ca.FLAG: "1", cw.FLAG: RECORDS})
     assert "propose_invoice creates" in on and "propose_payment records" in on
     assert "never charges a card" in on
 

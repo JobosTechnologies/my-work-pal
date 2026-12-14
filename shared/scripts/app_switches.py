@@ -429,6 +429,31 @@ def run_migration(roots: Iterable[tuple[str, Path]], env: Mapping[str, str] | No
     return rows
 
 
+def check_apps_on(roots: Iterable[tuple[str, Path]],
+                  env: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """WP79a-3, before a deploy: for each business, the apps it has connected
+    that are off on this service (their auth config variable unset or not an
+    id). Names only, never ids or values. Run it on the worker: the worker
+    reads the apps and works out what Settings shows."""
+    import composio_apps
+
+    env = os.environ if env is None else env
+    rows, off_apps, seen = [], set(), set()
+    for business_id, root in roots:
+        key = str(Path(root))
+        if key in seen:
+            continue
+        seen.add(key)
+        off = composio_apps.off_but_connected(Path(root), env)
+        off_apps.update(off)
+        rows.append({"business_id": business_id, "off_but_connected": off})
+    flag_on = composio_apps.enabled(env)
+    # With the apps flag off every app is off: that one variable is the cause.
+    to_set = (sorted(composio_apps.APPS[k].auth_env for k in off_apps) if flag_on
+              else ([composio_apps.FLAG] if off_apps else []))
+    return {"apps_flag_on": flag_on, "variables_to_set": to_set, "businesses": rows}
+
+
 def main(argv: list[str] | None = None) -> int:
     import argparse
 
@@ -440,12 +465,22 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--root", action="append", default=[],
                    help="a workspace root (MWP_WORKSPACE_DIR); repeatable")
     m.add_argument("--dry-run", action="store_true")
+    c = sub.add_parser("check-apps-on",
+                       help="WP79a-3: connected apps that are off on this service (names only)")
+    for p in (c,):
+        p.add_argument("--registry", help="the business registry JSON (MWP_BUSINESS_REGISTRY)")
+        p.add_argument("--root", action="append", default=[],
+                       help="a workspace root (MWP_WORKSPACE_DIR); repeatable")
     args = parser.parse_args(argv)
     roots: list[tuple[str, Path]] = [("default", Path(r)) for r in args.root]
     if args.registry:
         roots += _registry_roots(Path(args.registry))
     if not roots:
         parser.error("give --registry and/or --root")
+    if args.cmd == "check-apps-on":
+        report = check_apps_on(roots)
+        print(json.dumps(report, indent=2))
+        return 1 if report["variables_to_set"] else 0
     print(json.dumps({"migrated": run_migration(roots, dry_run=args.dry_run)}, indent=2))
     return 0
 

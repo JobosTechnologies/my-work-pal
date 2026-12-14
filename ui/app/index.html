@@ -6317,7 +6317,7 @@ Sample Co</div>
         if (disconnectBtn) disconnectBtn.hidden = state.via !== 'composio';
         if (sectionNote){
           sectionNote.textContent = state.paused
-            ? 'Your Gmail, Calendar and Drive connect through Composio, our connection partner. The connection is paused right now, so WorkPal reads nothing from Google.'
+            ? 'Your Gmail, Calendar and Drive connect through Composio, our connection partner. Google is paused by WorkPal while we fix a problem, so your brief skips it for now. Your connection is kept and comes back on by itself.'
             : 'Your Gmail, Calendar and Drive connect through Composio, our connection partner.';
         }
       }
@@ -6716,7 +6716,14 @@ Sample Co</div>
         if (s.paused){
           var note = document.createElement('p');
           note.className = 'settings-note';
-          note.textContent = 'The connection is paused right now, so WorkPal reads nothing from ' + APPS[key].name + '.';
+          var appName = APPS[key].name;
+          note.id = 'app-paused-' + key;
+          btn.setAttribute('aria-describedby', note.id);
+          note.appendChild(document.createTextNode(appName + ' is paused by WorkPal while we fix a problem, so your brief skips it for now. Your connection is kept and comes back on by itself. Questions? Email '));
+          var mail = document.createElement('a');
+          mail.href = 'mailto:support@jobos.us?subject=' + encodeURIComponent(appName + ' paused - WorkPal');
+          mail.textContent = 'support@jobos.us';
+          note.appendChild(mail);
           rows.appendChild(note);
         }
         var kinds = kindsBlock(key, s);

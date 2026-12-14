@@ -25,6 +25,8 @@ for _p in (ROOT, ROOT / "tests", ROOT / "shared" / "scripts", ROOT / "voice"):
 import composio_apps as ca  # noqa: E402
 import composio_reads as cr  # noqa: E402
 import composio_writes as cw  # noqa: E402
+# WP79a-3: every app's auth config set, so an app's writes are on.
+AUTHS = {a.auth_env: f"ac_{a.key}01" for a in ca.APPS.values()}
 from test_composio_writes_wp79b import (  # noqa: E402,F401 - shared fixtures
     ALL, DEALS, _connect, _deal, _item, _ok, _one_invoice, _yes, call, fake)
 
@@ -183,12 +185,12 @@ def test_the_quiet_deals_answer_falls_back_to_built_in_names(fake, tmp_path):
 def test_the_call_says_draft_only_for_outlook():
     from mwp_voice.app_reads import writes_line
 
-    gmail_only = writes_line({ca.FLAG: "1", cw.FLAG: "hubspot"})
+    gmail_only = writes_line({**AUTHS, ca.FLAG: "1", cw.FLAG: "hubspot"})
     assert ("Want me to write them a follow-up? I'll read it to you, and it only goes out "
             "after your yes.") in gmail_only
     assert "never call that one a draft" in gmail_only
     assert "Outlook drafts" not in gmail_only
-    both = writes_line({ca.FLAG: "1", cw.FLAG: "hubspot,outlook"})
+    both = writes_line({**AUTHS, ca.FLAG: "1", cw.FLAG: "hubspot,outlook"})
     assert "I'll save it in your Outlook drafts for you to send." in both
     assert '"Acme refit #2"' in both and '"Acme refit $900"' in both
 

@@ -26,6 +26,7 @@ for _p in (ROOT, ROOT / "tests", ROOT / "shared" / "scripts", ROOT / "voice"):
 
 import action_risk  # noqa: E402
 import composio_writes as cw  # noqa: E402
+from test_composio_writes_wp79b import AUTHS  # noqa: E402 - WP79a-3: every app on
 import state_db  # noqa: E402
 import workspace_guardrails as wg  # noqa: E402
 from test_composio_writes_wp79b import (  # noqa: E402,F401 - shared fixtures
@@ -284,8 +285,8 @@ def test_the_prompt_and_slack_name_the_new_customer_tool():
     import composio_apps as ca
 
     assert "propose_customer adds a new customer" in writes_line(
-        {ca.FLAG: "1", cw.FLAG: "quickbooks,quickbooks_records"})
-    assert "propose_customer" not in writes_line({ca.FLAG: "1", cw.FLAG: "quickbooks"})
+        {**AUTHS, ca.FLAG: "1", cw.FLAG: "quickbooks,quickbooks_records"})
+    assert "propose_customer" not in writes_line({**AUTHS, ca.FLAG: "1", cw.FLAG: "quickbooks"})
     assert "propose_customer" in SLACK_TOOLS and "propose_customer" in _PROPOSALS
 
 

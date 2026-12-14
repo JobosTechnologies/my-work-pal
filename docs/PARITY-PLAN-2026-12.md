@@ -2420,7 +2420,147 @@ Until the proof runs, report WP79d-2a as built, not proven.
 | A one-time link that offers two chosen times | WP79d-2b-2 | the week of 2027-01-04 |
 | Cancelling paid and group bookings | WP79d-2b-2 | the week of 2027-01-04 |
 | New bookings more than 30 days out, in the brief | WP79d-2c | the week of 2027-01-11 |
-| A per-app off for reads (today: disconnect each owner, or `MWP_COMPOSIO_APPS` for all apps) | WP79d-2b | the week of 2026-12-28 |
+| A per-app off for reads and writes (one app's auth config variable) | WP79a-3 (built) | the week of 2026-12-28 |
 | Hearing of a new booking or cancellation as it happens (Calendly webhooks), not only in the brief | WP79d-2c | the week of 2027-01-11 |
 | The Google calendar's generic Calendly titles replaced by the invitee's name in the brief | WP79d-2c | the week of 2027-01-11 |
 | Calendly's sign-in under our own name | operator: our own Calendly OAuth app (item 1) | the week of 2026-12-21 |
+
+### WP79a-3: switch one connected app off for everyone on a service (the week of 2026-12-28)
+
+Until now, the only way to stop WorkPal reading an app was to turn off every
+connected app at once (`MWP_COMPOSIO_APPS`), or to disconnect each owner.
+Writes could already be stopped per app, with `MWP_COMPOSIO_WRITES`. This
+package adds one off switch per app for reads and changes together. It is
+meant for a vendor incident or a bad toolkit release, without touching the
+other apps or the owners' connections.
+
+**Do (built):**
+
+- **The switch is the app's own auth config variable**
+  (`MWP_COMPOSIO_AUTH_<APP>`).
+  - An app is on only while `MWP_COMPOSIO_APPS=1` is set and its variable
+    holds a valid id.
+  - Unset the variable, and that app is off for every business on that
+    service.
+  - A variable that is set but isn't an id also turns the app off. The log
+    names the variable, never its value.
+  - The switch doesn't need the API key, which the web doesn't hold.
+- **While an app is off, WorkPal makes no Composio call for it.** Every call
+  for a business goes through one lookup (`live_record`) that returns
+  nothing while the app is off. That covers:
+  - the call and Slack reads, and the brief;
+  - HubSpot's stage names and Calendly's guest names;
+  - planning a change, and running an approved one.
+
+  The owner's connection record is never touched. Settings still shows the
+  app as connected, and Disconnect still works.
+- **Changes share the switch.** WorkPal's write ceiling now also needs the
+  app on. While it is off:
+  - no change for that app is offered;
+  - an approved change is refused before the claim, so nothing runs and
+    nothing changes in the app. It stays approved, and runs once the app is
+    back on (if the approval hasn't lapsed).
+  - `MWP_COMPOSIO_WRITES` stays as the narrower switch beneath it.
+- **What the owner hears and sees** (the product manager reused the switch
+  card's existing wording, so the owner hears one explanation everywhere):
+  - On a call or in Slack, the model is told: "HubSpot is paused by WorkPal
+    while we fix a problem on our side," and to tell the owner in one plain
+    sentence that the connection is kept and comes back by itself. It is
+    told never to suggest reconnecting, and that the owner can email
+    support@jobos.us.
+  - The brief, in the app only: "HubSpot is paused by WorkPal while we fix
+    a problem. Nothing for you to do; it comes back on its own."
+  - An approved change: "HubSpot is paused by WorkPal while we fix a
+    problem. Nothing was changed." The narrower writes switch and the
+    owner's own switch keep their own words, so the owner can tell "I
+    turned this off" from "WorkPal paused it".
+  - Settings: the existing "Paused" pill on the card, and under the app's
+    row the note "HubSpot is paused by WorkPal while we fix a problem, so
+    your brief skips it for now. Your connection is kept and comes back on
+    by itself. Questions? Email support@jobos.us" (a mail link, tied to the
+    Disconnect button for screen readers). The Google section's paused note
+    now says the same. That is a wording change only: Google's pause is
+    still driven by `MWP_COMPOSIO_GOOGLE`, not by this switch.
+- **The check before a deploy:**
+  `python shared/scripts/app_switches.py check-apps-on --registry <MWP_BUSINESS_REGISTRY>`
+  (or `--root <workspace>`).
+  - For each business, it lists the apps that business has connected that
+    are off on this service.
+  - It also lists the variable names to set.
+  - It prints names only, never ids or values.
+  - It exits with 1 if anything is off. With `MWP_COMPOSIO_APPS` itself off,
+    it names that one variable.
+  - Run it on the worker. The worker reads the apps and works out what
+    Settings shows; the web only passes that on, so a variable missing on
+    the web still only stops new connections, as before.
+
+**Order:** do not merge until #50 to #53, #55 and #56 are in unified-main.
+Then:
+
+1. Rebase onto unified-main.
+2. Add `square` to the pinned app lists in the tests.
+3. Rerun the full suite and report the delta.
+4. Grep the merged code for `read_record(`, so that every new Composio call
+   (Square reads, the Calendly cancel, routines) goes through `live_record`.
+
+The code works for every app in `APPS`, and #50's "paused" state comes from
+the write ceiling, so it picks up the switch with no change. The plan file
+is the last conflict.
+
+**Deploy (RoseDen):**
+
+1. **Before merging:** confirm that `MWP_COMPOSIO_AUTH_<APP>` is set on the
+   worker for every app any pilot business has connected. Today the worker
+   may not hold these variables at all, because reads never needed them. (and on the web,
+   as today, so owners can connect). Then run `check-apps-on` on the
+   worker. It must exit 0 and list nothing. A variable missing on the
+   worker makes that app go quiet for its owners, on calls, in Slack and in
+   the brief, and Settings shows it paused.
+2. Deploy the worker, then the web.
+
+**Rollback:**
+
+- To switch an app back on, set its variable again and redeploy. The
+  connection was never touched, so owners don't reconnect, and an approved
+  change refused while it was off can run again. An approval that lapsed
+  while the app was off is not revived: the owner asks again.
+- To undo the package, revert the merge and redeploy the worker and the web.
+
+**Proof** (on Railway, with a test business; MetaMuse records it). The
+switch turns an app off for **every** business on that worker, so a test
+business alone does not protect the pilot. Run the proof on a Railway worker
+that serves no pilot business (a staging environment). If only the shared
+worker exists, first confirm from the business registry that no pilot
+business has HubSpot connected, and record that check. MetaMuse confirms
+which of the two applies before step 3.
+
+1. Connect the test business to HubSpot and Calendly, with both variables
+   set. Run `check-apps-on` on the worker over `railway ssh` (not
+   `railway run`). It lists nothing. On a LiveKit call, ask for "my
+   pipeline" and "my week". Both are answered.
+2. Shortly before step 3, so the approval can't lapse, approve one HubSpot
+   deal change but don't run it yet.
+3. Unset `MWP_COMPOSIO_AUTH_HUBSPOT` on the worker and redeploy. Then:
+   - "my pipeline" gets the paused line;
+   - "my week" is still answered;
+   - the next brief's app line says HubSpot is paused;
+   - running the approved change is refused before the claim, the deal is
+     unchanged in HubSpot, and the audit shows no execution;
+   - `check-apps-on` lists `hubspot`.
+   - Set the variable to a value that isn't an id. HubSpot stays off, and
+     the worker log names `MWP_COMPOSIO_AUTH_HUBSPOT` but never its value.
+4. In the app's Settings, HubSpot shows the paused note, and Disconnect
+   still works (test it on a second test business).
+5. Set the variable back on the worker. Everything returns without
+   reconnecting, and the approved change runs.
+
+Until the proof runs, report WP79a-3 as built, not proven.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| A change refused while its app was paused is offered back to the owner when the app returns (today: it stays approved and runs if run again; nobody is told it is ready) | WP79a-3b | the week of 2027-01-04 |
+| The paused line on a call is spoken by the model from an instruction, not a fixed line | WP79a-3b | the week of 2027-01-04 |
+| Switching an app off without a redeploy (today: a Railway variable change and a redeploy) | WP79a-3b | the week of 2027-01-04 |
+| A change approved while the app was off can lapse before the app returns, and the owner must ask again | WP79a-3b | the week of 2027-01-04 |

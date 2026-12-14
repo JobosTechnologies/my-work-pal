@@ -27,6 +27,8 @@ import action_risk  # noqa: E402
 import composio_apps as ca  # noqa: E402
 import composio_bridge as cb  # noqa: E402
 import composio_writes as cw  # noqa: E402
+# WP79a-3: every app's auth config set, so an app's writes are on.
+AUTHS = {a.auth_env: f"ac_{a.key}01" for a in ca.APPS.values()}
 import state_db  # noqa: E402
 import workspace_guardrails as wg  # noqa: E402
 
@@ -155,9 +157,9 @@ def _yes(bridge, state, action_id):
 
 
 def test_the_switch_is_per_app_and_needs_the_apps_switch(monkeypatch):
-    env = {ca.FLAG: "1", cw.FLAG: "hubspot, Outlook ,nope"}
+    env = {**AUTHS, ca.FLAG: "1", cw.FLAG: "hubspot, Outlook ,nope"}
     assert cw.apps_on(env) == {"hubspot", "outlook"}
-    assert cw.apps_on({ca.FLAG: "1", cw.FLAG: "1"}) == frozenset()   # "1" names no app
+    assert cw.apps_on({**AUTHS, ca.FLAG: "1", cw.FLAG: "1"}) == frozenset()   # "1" names no app
     assert cw.apps_on({cw.FLAG: ALL}) == frozenset()                  # apps switch off
 
 
@@ -469,10 +471,10 @@ def test_the_prompt_names_only_the_writes_switched_on(monkeypatch):
     from mwp_voice.app_reads import writes_line
 
     assert writes_line({ca.FLAG: "1"}) == ""
-    line = writes_line({ca.FLAG: "1", cw.FLAG: "hubspot"})
+    line = writes_line({**AUTHS, ca.FLAG: "1", cw.FLAG: "hubspot"})
     assert "propose_deal_update" in line and "propose_invoice_send" not in line
     assert "offer to write a follow-up" in line and "never guess an address" in line
-    assert "propose_outlook_draft" in writes_line({ca.FLAG: "1", cw.FLAG: ALL})
+    assert "propose_outlook_draft" in writes_line({**AUTHS, ca.FLAG: "1", cw.FLAG: ALL})
 
 
 def test_slack_can_propose_but_never_approve():
