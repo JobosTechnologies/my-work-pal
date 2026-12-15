@@ -67,10 +67,10 @@ def test_tts_voice_already_in_model_string_is_respected():
     assert resolve_tts(env) == "deepgram/aura-2:pandora-en"
 
 
-def test_default_voice_is_the_documented_jacqueline():
-    # LiveKit's own sonic-3 example voice (American female); see
-    # docs/voice-options.md. Guards against an accidental edit.
-    assert DEFAULT_TTS_VOICE == "9626c31c-bec5-4cca-baa8-f8ba9e84c8bc"
+def test_default_voice_is_the_documented_amanda():
+    # WP85 (2026-12-15): the owner moved the default off Jacqueline to
+    # Amanda (docs/voice-options.md). Guards against an accidental edit.
+    assert DEFAULT_TTS_VOICE == "b60048c2-abb5-43fa-b403-90dce232e55e"
 
 
 # -- outbound calling: configuration resolution (WP7) ------------------------

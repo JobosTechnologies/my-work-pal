@@ -122,10 +122,11 @@ def test_only_google_is_shown_live():
 
 
 def test_voice_label_matches_what_plays_and_the_stored_value_is_unchanged():
-    assert "<b>Female &middot; South African</b>" in HTML
-    assert "<b>Female &middot; Nigerian</b>" not in HTML
-    # Saved settings keep mapping: the stored value is not renamed.
-    assert 'value="Female · Nigerian"' in HTML
+    # WP85: cards name the real voice; no Nigerian claim anywhere; an old
+    # saved "Female · Nigerian" still lands on Anele.
+    assert "<b>Anele &middot; female, South African</b>" in HTML
+    assert "Nigerian</b>" not in HTML
+    assert "'Female · Nigerian': '072d954b-8379-4b6b-816a-bb0cd38725f8'" in HTML
 
 
 def test_training_claim_is_held_for_the_owner():

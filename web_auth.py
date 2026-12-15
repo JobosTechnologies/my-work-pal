@@ -2873,6 +2873,15 @@ class AuthService:
             return 400, {**result, "wired": True, "reachable": True}
         if status != 200:
             return self._unreachable("workspace_api_error")
+        if "voice" in cleaned:
+            # WP85: mirror the id the worker stored (an older worker speaks
+            # it too), never the menu key; a same-choice resend changes nothing.
+            stored = result.get("voice_stored") if isinstance(result, dict) else None
+            cleaned = dict(cleaned)
+            if isinstance(stored, str) and stored:
+                cleaned["voice"] = stored
+            else:
+                cleaned.pop("voice")
         _mirror_settings_into_record(business, cleaned)
         self.store.save_business(owner_id, business)
         self._sync_company_yaml(business)

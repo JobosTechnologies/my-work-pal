@@ -224,6 +224,8 @@ def test_mapped_put_forwards_cleaned_fields_and_mirrors(server):
                 "assistant_name": "Wanda",
             },
             "changed": ["assistant_name", "morning_time"],
+            # WP85: the worker names the id it stored; the web mirrors that.
+            "voice_stored": "c8f7835e-28a3-4f0c-80d7-c1302ac62aae",
         },
     )
     cookie = server.login("google")
@@ -245,7 +247,7 @@ def test_mapped_put_forwards_cleaned_fields_and_mirrors(server):
     assert business["quiet_end"] == "07:00"
     assert business["urgent_limit"] == 5
     assert business["assistant_name"] == "Wanda"
-    assert business["wizard"]["voice"] == "alistair"
+    assert business["wizard"]["voice"] == "c8f7835e-28a3-4f0c-80d7-c1302ac62aae"
 
 
 def test_worker_400_passes_through_and_nothing_mirrors(server):
@@ -347,3 +349,14 @@ def test_unknown_and_none_fields_are_ignored(server):
     assert status == 200
     _, _, _, body = server.worker.calls[-1]
     assert body == {"quiet_end": "06:45"}
+
+
+
+def test_a_voice_the_worker_did_not_store_is_not_mirrored(server):
+    """WP85: an older worker (no voice_stored) or a same-choice resend
+    leaves the record's voice alone."""
+    server.worker.settings_post_result = (200, {"settings": WORKER_SETTINGS["settings"],
+                                                "changed": ["morning_time"]})
+    cookie = server.login("google")
+    assert server.put_json("/api/settings", cookie, UPDATE)[0] == 200
+    assert "voice" not in (server.business(cookie).get("wizard") or {})

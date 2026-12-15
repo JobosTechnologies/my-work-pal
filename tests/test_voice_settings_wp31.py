@@ -59,6 +59,7 @@ ET = ZoneInfo("America/New_York")
 PHONE = "+15550101010"
 PROVISIONED = OutboundConfig(trunk_id="ST_test")
 JACQUELINE = "9626c31c-bec5-4cca-baa8-f8ba9e84c8bc"
+AMANDA = "b60048c2-abb5-43fa-b403-90dce232e55e"  # WP85: the default
 ALISTAIR = "c8f7835e-28a3-4f0c-80d7-c1302ac62aae"
 ANELE = "072d954b-8379-4b6b-816a-bb0cd38725f8"
 
@@ -85,7 +86,7 @@ def test_tts_environment_behaviour_is_unchanged():
     assert resolve_tts({"MWP_TTS_VOICE": "v-1"}) == "cartesia/sonic-3:v-1"
     assert (
         resolve_tts({"MWP_TTS_MODEL": "deepgram/aura-2"})
-        == f"deepgram/aura-2:{JACQUELINE}"
+        == f"deepgram/aura-2:{AMANDA}"
     )
     assert (
         resolve_tts({"MWP_TTS_MODEL": "deepgram/aura-2:thalia-en"})
@@ -109,10 +110,11 @@ def test_tts_config_voice_speaks_when_the_environment_is_silent():
         == "cartesia/sonic-3:12345678-1234-1234-1234-123456789abc"
     )
     assert resolve_tts({}, cfg("deepgram/aura-2:thalia-en")) == "deepgram/aura-2:thalia-en"
-    assert resolve_tts({}, cfg("deepgram/aura-2")) == f"deepgram/aura-2:{JACQUELINE}"
+    assert resolve_tts({}, cfg("deepgram/aura-2")) == f"deepgram/aura-2:{AMANDA}"
     # "allen" is a named voice whose Cartesia id this repo never
     # recorded: it resolves to no voice rather than an invented one.
-    assert resolve_tts({}, cfg("allen")) is None
+    # WP85: "allen" never had a voice; it speaks the default (Amanda) and the app says so.
+    assert resolve_tts({}, cfg("allen")) == f"cartesia/sonic-3:{AMANDA}"
     assert resolve_tts({}, cfg("not a voice")) is None
     # The environment always wins over the config.
     assert (
@@ -126,7 +128,7 @@ def test_voice_choice_reports_in_the_apps_vocabulary():
     assert resolve_voice_choice({}, {"assistant": {"voice": "alistair"}}) == "alistair"
     assert (
         resolve_voice_choice({}, {"assistant": {"voice": "Female · Nigerian"}})
-        == "female-nigerian"
+        == "anele"  # WP85: shown by its real name
     )
     assert resolve_voice_choice({"MWP_TTS_VOICE": JACQUELINE}, None) == "jacqueline"
     assert (
@@ -305,14 +307,15 @@ def test_settings_post_updates_company_yaml_and_the_live_config(api, bridge):
     assert "urgent_limit: 5" in text
     assert "followup_gap_hours: 1.5" in text
     assert 'name: "Wanda"' in text
-    assert 'voice: "alistair"' in text
+    # WP85: stored as the bare voice id, which an older worker also speaks.
+    assert 'voice: "c8f7835e-28a3-4f0c-80d7-c1302ac62aae"' in text
     # The owner's other lines are preserved.
     assert "Sample Co (DEMO)" in text
     assert "briefing_time" in text and "08:00" in text
     # The bridge's live config carries the same values, so resolution
     # everywhere (driver, calls, this API) sees the write at once.
     assert bridge.config["call_rules"]["morning_time"] == "06:30"
-    assert bridge.config["assistant"] == {"name": "Wanda", "voice": "alistair"}
+    assert bridge.config["assistant"] == {"name": "Wanda", "voice": ALISTAIR}
     # And the GET now reports the new truth.
     status, payload = call(api, "GET", "/internal/settings")
     settings = payload["settings"]

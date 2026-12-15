@@ -230,7 +230,11 @@ from .voice_config import (
     resolve_email_connected,
     resolve_opening_style,
     resolve_voice_choice,
+    resolve_voice_note,
     resolve_workspace_api_settings,
+    voice_menu,
+    voice_pinned,
+    voice_to_store,
     resolve_workspace_dir,
 )
 from .workspace_provision import WorkspaceProvisioner
@@ -932,6 +936,12 @@ class WorkspaceApiService:
             ),
             "assistant_name": resolve_assistant_name(self._env, config),
             "voice": resolve_voice_choice(self._env, config),
+            # WP85: the voices this worker can speak (the app's menu), a
+            # deployment setting that picks the voice over Settings, and a
+            # note for a choice stored before WP85.
+            "voices": voice_menu(resolve_voice_choice(self._env, config)),
+            "voice_pinned": voice_pinned(self._env),
+            "voice_note": resolve_voice_note(config),
             # The call-opening preference, resolved the same way the
             # calls resolve it (voice_config.resolve_opening_style):
             # the default when the owner never chose.
@@ -1254,6 +1264,12 @@ class WorkspaceApiService:
         summary = usage_mod.build_usage(self._bridge.config, self._bridge.root)
         return 200, {"usage": summary}
 
+    def _current_voice_raw(self) -> str:
+        config = self._bridge.config if isinstance(self._bridge.config, dict) else {}
+        voice = (config.get("assistant") or {}).get("voice") if isinstance(
+            config.get("assistant"), dict) else ""
+        return voice.strip() if isinstance(voice, str) else ""
+
     def update_settings(
         self, body: Mapping[str, Any]
     ) -> tuple[int, dict[str, Any]]:
@@ -1286,6 +1302,19 @@ class WorkspaceApiService:
                 errors[key] = f"{key} must be text"
             elif len(value.strip()) > cap:
                 errors[key] = f"{key} is too long"
+            elif key == "voice" and value.strip() in (
+                    self._current_voice_raw(), resolve_voice_choice(self._env, self._bridge.config)):
+                # An older app re-sends the voice it was shown with every
+                # save: the same choice again changes nothing.
+                continue
+            elif key == "voice" and (voice_to_store(value) is None or (
+                    value.strip() not in {v["key"] for v in voice_menu(
+                        resolve_voice_choice(self._env, self._bridge.config))})):
+                # WP85: only a voice this worker offers; stored as its
+                # bare id, which an older worker also speaks.
+                errors[key] = "voice must be one of the offered voices"
+            elif key == "voice":
+                assistant_updates["voice"] = voice_to_store(value)
             else:
                 assistant_updates[
                     "name" if key == "assistant_name" else "voice"
@@ -1343,7 +1372,10 @@ class WorkspaceApiService:
             return 500, {"error": "config_write_failed"}
         self._mirror_settings(normalized, assistant_updates, daily_jobs_updates)
         logger.info("workspace api: settings updated (%s)", ", ".join(changed))
-        return 200, {"settings": self._resolved_settings(), "changed": changed}
+        out = {"settings": self._resolved_settings(), "changed": changed}
+        if "voice" in assistant_updates:
+            out["voice_stored"] = assistant_updates["voice"]  # the id the web mirrors
+        return 200, out
 
     def _mirror_settings(
         self,

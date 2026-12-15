@@ -126,7 +126,10 @@ logger = logging.getLogger("mwp_voice.voice_config")
 # Cartesia Sonic 3 library voice "Jacqueline" — confident, young American
 # adult female (LiveKit docs, Cartesia TTS page). Chosen 2026-11-27 after
 # the owner rejected the model-default voice as a heavy male.
-DEFAULT_TTS_VOICE = "9626c31c-bec5-4cca-baa8-f8ba9e84c8bc"
+# WP85 (2026-12-15): the owner moved the product default off Jacqueline
+# to Amanda ("Warm Guide"), the first voice he asked to audition.
+JACQUELINE_VOICE = "9626c31c-bec5-4cca-baa8-f8ba9e84c8bc"
+DEFAULT_TTS_VOICE = "b60048c2-abb5-43fa-b403-90dce232e55e"
 DEFAULT_TTS_MODEL = "cartesia/sonic-3"
 
 # LiveKit Inference's recommended default LLM for voice agents
@@ -164,27 +167,97 @@ _MODES = ("scripted", "free")
 
 DEFAULT_ASSISTANT_NAME = "Pal"
 
-# App key / wizard label -> Cartesia voice id (docs/voice-options.md).
-NAMED_VOICE_IDS: dict[str, str] = {
-    "jacqueline": DEFAULT_TTS_VOICE,
-    "Female · American": DEFAULT_TTS_VOICE,
-    "alistair": "c8f7835e-28a3-4f0c-80d7-c1302ac62aae",
-    "Male · British": "c8f7835e-28a3-4f0c-80d7-c1302ac62aae",
-    # Cartesia's English library has no Nigerian-accented voice; the
-    # "Female · Nigerian" choice is Anele (South African), the same
-    # stand-in the wizard's preview clip uses.
-    "female-nigerian": "072d954b-8379-4b6b-816a-bb0cd38725f8",
-    "Female · Nigerian": "072d954b-8379-4b6b-816a-bb0cd38725f8",
+# WP85: the one voice catalogue. The app's menu, the setup wizard and
+# the worker all read it, so the app never offers a voice the worker
+# can't speak. Each voice names its provider's model string, so moving a
+# voice to another provider is an edit here. Ids are Cartesia library ids
+# recorded in docs/voice-options.md; never invent one.
+VOICES: tuple[dict[str, str], ...] = (
+    {"key": "amanda", "label": "Amanda, female, American",
+     "model": "cartesia/sonic-3", "id": DEFAULT_TTS_VOICE},
+    {"key": "allie", "label": "Allie, female, American",
+     "model": "cartesia/sonic-3", "id": "2747b6cf-fa34-460c-97db-267566918881"},
+    {"key": "charlotte", "label": "Charlotte, female, British",
+     "model": "cartesia/sonic-3", "id": "71a7ad14-091c-4e8e-a314-022ece01c121"},
+    {"key": "alistair", "label": "Alistair, male, British",
+     "model": "cartesia/sonic-3", "id": "c8f7835e-28a3-4f0c-80d7-c1302ac62aae"},
+    {"key": "aarti", "label": "Aarti, female, Indian",
+     "model": "cartesia/sonic-3", "id": "9cebb910-d4b7-4a4a-85a4-12c79137724c"},
+    {"key": "krishna", "label": "Krishna, male, Indian",
+     "model": "cartesia/sonic-3", "id": "c63361f8-d142-4c62-8da7-8f8149d973d6"},
+    {"key": "anele", "label": "Anele, female, South African",
+     "model": "cartesia/sonic-3", "id": "072d954b-8379-4b6b-816a-bb0cd38725f8"},
+    {"key": "pieter", "label": "Pieter, male, South African",
+     "model": "cartesia/sonic-3", "id": "baf84392-fa95-4d44-8871-d32ee36b0e01"},
+)
+# Kept for businesses that already chose her; not offered to new ones.
+RETIRED_VOICES: tuple[dict[str, str], ...] = (
+    {"key": "jacqueline", "label": "Jacqueline, female, American",
+     "model": "cartesia/sonic-3", "id": JACQUELINE_VOICE},
+)
+_ALL_VOICES = VOICES + RETIRED_VOICES
+VOICE_BY_KEY: dict[str, dict[str, str]] = {v["key"]: v for v in _ALL_VOICES}
+
+# Choices stored before WP85 -> the voice they speak. "allen" / "Male ·
+# American" never had a voice id (there is no verified male American
+# voice yet, WP85b): they speak the default, and the app says so.
+# "female-nigerian" was always Anele (South African); Cartesia has no
+# Nigerian voice (WP85c).
+LEGACY_VOICE_KEYS: dict[str, str] = {
+    "Female · American": "jacqueline",
+    "Male · British": "alistair",
+    "female-nigerian": "anele",
+    "Female · Nigerian": "anele",
+    "allen": "amanda",
+    "Male · American": "amanda",
+}
+# Legacy choice -> the note the app shows until the owner picks again.
+VOICE_NOTES: dict[str, str] = {
+    "allen": "no_male_american", "Male · American": "no_male_american",
+    "female-nigerian": "not_nigerian", "Female · Nigerian": "not_nigerian",
 }
 
-# Cartesia voice id -> the app's settings key, for reporting the
-# resolved voice back to the app (the wizard labels collapse onto the
-# same keys).
-VOICE_KEYS_BY_ID: dict[str, str] = {
-    DEFAULT_TTS_VOICE: "jacqueline",
-    "c8f7835e-28a3-4f0c-80d7-c1302ac62aae": "alistair",
-    "072d954b-8379-4b6b-816a-bb0cd38725f8": "female-nigerian",
+# App key / wizard label / legacy value -> Cartesia voice id.
+NAMED_VOICE_IDS: dict[str, str] = {
+    **{v["key"]: v["id"] for v in _ALL_VOICES},
+    **{old: VOICE_BY_KEY[key]["id"] for old, key in LEGACY_VOICE_KEYS.items()},
 }
+
+# Voice id -> the app's settings key, for reporting the resolved voice.
+VOICE_KEYS_BY_ID: dict[str, str] = {v["id"]: v["key"] for v in _ALL_VOICES}
+
+
+def voice_menu(current: str | None = None) -> list[dict[str, str]]:
+    """The voices the app offers (key + label), plus a retired voice the
+    business already speaks with, so its choice still shows."""
+    menu = [{"key": v["key"], "label": v["label"]} for v in VOICES]
+    retired = VOICE_BY_KEY.get(current or "")
+    if retired is not None and retired in RETIRED_VOICES:
+        menu.append({"key": retired["key"], "label": retired["label"]})
+    return menu
+
+
+def voice_to_store(choice: str) -> str | None:
+    """WP85: what Settings writes for an offered choice: the bare voice id,
+    which older workers also speak (rollback-safe). None when the choice is
+    not one this build offers."""
+    voice = VOICE_BY_KEY.get(choice.strip())
+    return voice["id"] if voice is not None else None
+
+
+def voice_pinned(env: Mapping[str, str] | None = None) -> bool:
+    """True when the deployment's MWP_TTS_* settings pick the voice, so an
+    owner's Settings choice can't change it."""
+    env = os.environ if env is None else env
+    # A bare model (the worker image sets MWP_TTS_MODEL=cartesia/sonic-3)
+    # names the provider, not a voice: only a voice pins.
+    model = (env.get("MWP_TTS_MODEL") or "").strip()
+    return bool((env.get("MWP_TTS_VOICE") or "").strip() or ":" in model)
+
+
+def resolve_voice_note(config: Mapping[str, Any] | None = None) -> str:
+    """The note for a choice stored before WP85 ("" for none)."""
+    return VOICE_NOTES.get(_config_text(config, "assistant", "voice"), "")
 
 
 def _config_section(config: Mapping[str, Any] | None, name: str) -> Mapping[str, Any]:
@@ -241,7 +314,9 @@ def _tts_from_config_voice(raw: str) -> str | None:
     """
     named = NAMED_VOICE_IDS.get(raw)
     if named is not None:
-        return f"{DEFAULT_TTS_MODEL}:{named}"
+        model = VOICE_BY_KEY.get(VOICE_KEYS_BY_ID.get(named, ""), {}).get(
+            "model", DEFAULT_TTS_MODEL)
+        return f"{model}:{named}"
     if "/" in raw:
         model, sep, voice = raw.partition(":")
         if sep and voice:
@@ -282,9 +357,13 @@ def resolve_tts(
     env = os.environ if env is None else env
     model = (env.get("MWP_TTS_MODEL") or "").strip()
     voice = (env.get("MWP_TTS_VOICE") or "").strip()
+    configured = _config_text(config, "assistant", "voice")
+    if not voice and ":" not in model and configured:
+        # WP85: the owner's choice beats a bare model (which only names the
+        # provider, e.g. the worker image's MWP_TTS_MODEL=cartesia/sonic-3).
+        return _tts_from_config_voice(configured)
     if not model and not voice:
-        configured = _config_text(config, "assistant", "voice")
-        return _tts_from_config_voice(configured) if configured else None
+        return None
     if not model:
         model = DEFAULT_TTS_MODEL
     if voice:
@@ -318,7 +397,7 @@ def resolve_voice_choice(
         _, sep, voice = env_model.partition(":")
         if sep and voice:
             return VOICE_KEYS_BY_ID.get(voice, env_model)
-        return "jacqueline"  # a bare model gains the pilot default voice
+        return VOICE_KEYS_BY_ID[DEFAULT_TTS_VOICE]  # a bare model gains the default voice
     configured = _config_text(config, "assistant", "voice")
     if not configured:
         return None

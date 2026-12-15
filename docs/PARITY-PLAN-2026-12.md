@@ -4029,6 +4029,64 @@ says WorkPal won't call. Then set `MWP_CALLING_LINE_NUMBER` back (staging
 only, never railway-worker). MetaMuse lists any number verified before
 WP82c-8b and whether its company.yaml has `user.email`.
 
+### WP85: voice choice per business (built 2026-12-15, not proven)
+
+Owner ask 2026-12-15: he doesn't like how WorkPal sounds (Jacqueline); each
+business picks its voice from a short menu, like the assistant's name, and
+the next call uses it. Cartesia stays the default; the provider sits behind
+the menu.
+
+- One catalogue (`voice_config.VOICES`) drives Settings, the setup wizard
+  and the worker, so the app never offers a voice the worker can't speak.
+  Each voice names its provider's model string.
+- Menu (PM decided): Amanda, Allie (female, American), Charlotte (female,
+  British), Alistair (male, British), Aarti (female, Indian), Krishna (male,
+  Indian), Anele (female, South African), Pieter (male, South African).
+  Default: Amanda. Jacqueline shows only for a business that already has her.
+- Two honesty fixes: Settings offered "Female, Nigerian" (it was always
+  Anele, South African), and "Allen, male, American" / the wizard's "Male ·
+  American" had no voice behind them, so a woman spoke. Old choices now show
+  as Anele, or as Amanda with "We don't have a male American voice yet. Your
+  calls use Amanda. Pick another voice any time."
+- A choice is stored as the bare voice id, which an older worker also speaks
+  (rollback-safe), and the web mirrors that id. An unoffered voice is
+  refused; re-sending the voice already shown (an open older tab) is ignored,
+  so it never fails a save.
+- When `MWP_TTS_VOICE` or `MWP_TTS_MODEL` is set on the worker, the
+  deployment's own business is pinned and Settings says "WorkPal support set
+  this voice for you. Ask us to change it." with the list greyed out.
+- Fix: in registry mode the deployment's own business ignored its Settings
+  voice (the session voice came from the environment alone). Its calls now
+  speak its own choice unless the environment pins one.
+- Setup wizard: three cards (Amanda, Alistair, Anele) and "More voices in
+  Settings". Clips kept only where the code recorded them as that voice
+  (Alistair, Anele), renamed; the Jacqueline and male American clips removed.
+
+**Deploy:** after #82: worker, then web (the web keeps its own menu when an
+older worker sends none). RoseDen first reads, on railway-worker,
+`MWP_TTS_VOICE`, `MWP_TTS_MODEL` and `MWP_BUSINESS_REGISTRY`. Only a voice
+pins: `MWP_TTS_VOICE`, or a model carrying one (`model:voice`). The image's
+own bare `MWP_TTS_MODEL=cartesia/sonic-3` (Dockerfile) does not pin. If the
+pilot is not pinned and has made no Settings choice, its calls move from
+Jacqueline to Amanda on this deploy, as the owner asked; he then picks in
+Settings. If it is pinned, Settings says so and RoseDen removes the setting
+when the owner is ready. RoseDen and MetaMuse listen to `voice-alistair.mp3` and
+`voice-anele.mp3` and confirm each is that voice.
+**Rollback:** revert worker and web; stored ids still speak on the old
+worker. Staging drill: pick Amanda, roll the worker back, place a call, a
+voice speaks.
+**Proof (MetaMuse, staging):** pick Allie in Settings; the worker log shows
+`cartesia/sonic-3:<Allie's id>` on the next call and a listener confirms. A
+second business keeps its own voice. A stored "female-nigerian" shows as
+Anele with its note; a stored "allen" shows the male American note. Pilot:
+after RoseDen's env check, the owner picks Amanda or Allie and his next real
+call speaks it, log line attached.
+
+| Gap | WP | Date |
+|---|---|---|
+| A male American voice (a verified Cartesia id) and preview clips for every voice in the menu; Lindy likely offers a bigger library with previews | WP85b | target 2026-12-22; the clips need a few dollars of Cartesia render credit, the owner to approve |
+| A Nigerian-accented voice: only ElevenLabs has one (ids in docs/voice-options.md), through LiveKit or our own ElevenLabs key; never promised on Cartesia | WP85c | owner's spend decision by 2027-01-05; no build or promise before his yes |
+
 ### WP82c-5: a plan set to cancel, and two retry fixes (built 2026-12-14, not proven)
 
 Built on #75. Web only; no worker change, no new switch.

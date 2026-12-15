@@ -155,6 +155,7 @@ from .voice_config import (
     DEFAULT_OPENING_STYLE,
     DEFAULT_TTS_MODEL,
     DEFAULT_TTS_VOICE,
+    voice_pinned,
     OUTBOUND_TRUNK_NAME,
     morning_greeting,
     OutboundConfig,
@@ -430,10 +431,22 @@ def call_tts_for(business: BusinessRecord | None, config: Any, *, strict: bool,
     The deployment's own business always keeps today's voice.
     """
     env = os.environ if env is None else env
-    if not strict or business is None:
+    if business is None:
         return None
-    other = call_env_for(business, env, strict=True)
+    other = call_env_for(business, env, strict=strict)
     if other is env:
+        # WP85: the deployment's own business speaks its Settings choice
+        # too (the session voice in registry mode comes from the
+        # environment alone), unless MWP_TTS_* pins a voice.
+        if voice_pinned(env):
+            return None
+        default = f"{DEFAULT_TTS_MODEL}:{DEFAULT_TTS_VOICE}"
+        try:
+            return resolve_tts(env={}, config=config) or default
+        except Exception:  # noqa: BLE001 - a bad voice setting never ends the call
+            logger.warning("call voice for this business could not be resolved")
+            return default
+    if not strict:
         return None
     # The deployment's TTS model may carry the pilot's voice
     # ("model:voice"), and any env setting beats the config voice: drop it.

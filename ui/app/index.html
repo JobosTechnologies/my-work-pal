@@ -925,6 +925,11 @@ body[data-auth="pending"] [data-phone-sample] { visibility: hidden; }
 .own-number__choices { display: flex; flex-direction: column; gap: var(--space-1); margin: var(--space-1) 0; }
 .own-number__choice { display: flex; align-items: center; gap: var(--space-2); min-height: 44px; }
 .own-number__choice--off { color: var(--ink-muted); }
+/* WP85: the voice row */
+.settings-control:disabled { color: var(--ink-muted); background: var(--surface-100); cursor: not-allowed; }
+#set-voice-note { margin: var(--space-1) 0 var(--space-3); }
+#set-voice-note:empty { display: none; }
+@media (max-width: 760px) { #set-voice { min-height: 44px; font-size: 16px; } }
 @media (max-width: 760px) { .own-number .settings-control { flex: 1 1 100%; min-height: 44px; font-size: 16px; } }
 #phone-line-row .settings-note { flex-basis: 100%; margin: var(--space-1) 0 0; }
 
@@ -2474,12 +2479,17 @@ Sample Co</div>
           <h2 class="settings-h2">Assistant</h2>
           <p class="settings-note" id="settings-note">These are yours to change. Each one saves as you change it, in this browser.</p>
           <div class="settings-row"><label class="settings-row__label" for="set-name">Assistant name</label><input class="settings-control" id="set-name" data-setting="name" type="text" value="WorkPal" autocomplete="off"></div>
-          <div class="settings-row"><label class="settings-row__label" for="set-voice">Voice</label><select class="settings-control" id="set-voice" data-setting="voice">
-            <option value="jacqueline" selected>Jacqueline, female, American</option>
+          <div class="settings-row"><label class="settings-row__label" for="set-voice">Voice</label><select class="settings-control" id="set-voice" data-setting="voice" aria-describedby="set-voice-note">
+            <option value="amanda" selected>Amanda, female, American</option>
+            <option value="allie">Allie, female, American</option>
+            <option value="charlotte">Charlotte, female, British</option>
             <option value="alistair">Alistair, male, British</option>
-            <option value="allen">Allen, male, American</option>
-            <option value="female-nigerian">Female, Nigerian</option>
+            <option value="aarti">Aarti, female, Indian</option>
+            <option value="krishna">Krishna, male, Indian</option>
+            <option value="anele">Anele, female, South African</option>
+            <option value="pieter">Pieter, male, South African</option>
           </select></div>
+          <p class="settings-note" id="set-voice-note"></p>
           <div class="settings-row"><label class="settings-row__label" for="set-opening">Call opening</label><select class="settings-control" id="set-opening" data-setting="openingStyle">
             <option value="check_in" selected>Check in first, then business</option>
             <option value="business">Straight to business</option>
@@ -7576,11 +7586,28 @@ Sample Co</div>
       var f = fields[key];
       return f ? f.value : undefined;
     }
-    function saveToAccount(){
+    // WP85: the voice is sent only when the owner changes it, and never
+    // while WorkPal support's setting picks it.
+    var voicePinned = false;
+    var VOICE_NOTES = {
+      no_male_american: "We don't have a male American voice yet. Your calls use Amanda. Pick another voice any time.",
+      not_nigerian: "This voice is Anele, from South Africa. We don't offer a Nigerian voice.",
+      pinned: 'WorkPal support set this voice for you. Ask us to change it.'
+    };
+    function voiceNote(text){
+      var el = document.getElementById('set-voice-note');
+      if (el) el.textContent = text || '';
+    }
+    function voiceLabel(){
+      var f = fields.voice;
+      var o = f && f.options[f.selectedIndex];
+      return o ? o.textContent.split(',')[0] : '';
+    }
+    function saveToAccount(changed){
       var urgent = parseInt(fieldValue('urgent'), 10);
       var body = {
         assistant_name: fieldValue('name'),
-        voice: fieldValue('voice'),
+        voice: changed === 'voice' && !voicePinned ? fieldValue('voice') : undefined,
         opening_style: fieldValue('openingStyle'),
         morning_time: fieldValue('callTime'),
         quiet_start: fieldValue('quietStart'),
@@ -7593,6 +7620,10 @@ Sample Co</div>
         body: JSON.stringify(body)
       }).then(function(r){
         if (!r.ok) throw new Error('settings save failed');
+        if (changed === 'voice') {
+          voiceNote('Saved. Your next call uses ' + voiceLabel() + '.');
+          return;
+        }
         if (note) note.textContent = 'Saved.';
       }).catch(function(){
         if (note) note.textContent = 'Could not save just now. The change is kept in this browser; try again in a moment.';
@@ -7600,11 +7631,16 @@ Sample Co</div>
     }
     Object.keys(fields).forEach(function(key){
       var f = fields[key];
-      if (saved[key] !== undefined && saved[key] !== null) f.value = saved[key];
+      if (saved[key] !== undefined && saved[key] !== null) {
+        // A voice this browser saved before WP85 may no longer be offered:
+        // keep the control on a real option rather than blank.
+        var ok = f.tagName !== 'SELECT' || Array.prototype.some.call(f.options, function(o){ return o.value === String(saved[key]); });
+        if (ok) f.value = saved[key];
+      }
       function store(){
         saved[key] = f.value;
         persist();
-        if (accountMode) { saveToAccount(); return; }
+        if (accountMode) { saveToAccount(key); return; }
         if (note) note.textContent = 'Saved.';
       }
       f.addEventListener('input', store);
@@ -7635,8 +7671,29 @@ Sample Co</div>
       }).then(function(payload){
         if (!payload || !payload.settings) return;
         var s = payload.settings;
+        // WP85: the menu comes from the worker, so it never offers a voice
+        // the worker can't speak. An older worker sends none: keep ours.
+        if (Array.isArray(s.voices) && s.voices.length && fields.voice) {
+          var sel = fields.voice;
+          while (sel.firstChild) sel.removeChild(sel.firstChild);
+          s.voices.forEach(function(v){
+            if (!v || typeof v.key !== 'string') return;
+            var o = document.createElement('option');
+            o.value = v.key; o.textContent = String(v.label || v.key);
+            sel.appendChild(o);
+          });
+        }
+        voicePinned = s.voice_pinned === true;
+        if (fields.voice) fields.voice.disabled = voicePinned;
+        voiceNote(voicePinned ? VOICE_NOTES.pinned : (VOICE_NOTES[s.voice_note] || ''));
         applyValue('name', s.assistant_name);
         applyValue('voice', s.voice);
+        // A support-set voice outside the menu: name it rather than blank.
+        if (voicePinned && fields.voice && fields.voice.value !== String(s.voice || '')) {
+          var po = document.createElement('option');
+          po.value = String(s.voice || ''); po.textContent = 'Set by WorkPal support';
+          fields.voice.appendChild(po); fields.voice.value = po.value;
+        }
         applyValue('openingStyle', s.opening_style);
         applyValue('callTime', s.morning_time);
         applyValue('quietStart', s.quiet_start);

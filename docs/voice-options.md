@@ -22,7 +22,15 @@ on this path; LiveKit Cloud bills the inference. In code this is
 `voice/mwp_voice/voice_config.py`. With only a model set, the pilot
 default voice below is appended.
 
-**Pilot default (live now): Jacqueline** —
+**Default since WP85 (2026-12-15): Amanda** — `cartesia/sonic-3:b60048c2-abb5-43fa-b403-90dce232e55e`.
+The owner moved off Jacqueline. The app's menu is the catalogue in
+`voice/mwp_voice/voice_config.py` (`VOICES`): Amanda, Allie, Charlotte,
+Alistair, Aarti, Krishna, Anele, Pieter. Jacqueline stays only for a
+business that already chose her. A Settings choice is stored as the bare
+voice id. `MWP_TTS_VOICE` / `MWP_TTS_MODEL` on the worker pin the
+deployment's own business and Settings says so.
+
+**Earlier pilot default: Jacqueline** —
 `cartesia/sonic-3:9626c31c-bec5-4cca-baa8-f8ba9e84c8bc`
 American female, described by LiveKit as a confident young adult female;
 it is the example voice in LiveKit's own Sonic 3 documentation, chosen

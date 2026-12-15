@@ -48,6 +48,7 @@ SERVED_ONLY_VARS = (
     "MWP_OWNER_PHONE",
     "MWP_VOICE",
     "MWP_TTS_VOICE",
+    "MWP_TTS_MODEL",  # WP85: it can carry the pilot's voice ("model:voice")
     "MWP_GOOGLE_TOKEN_PATH",
     "MWP_CALL_LOG_PATH",
 )
