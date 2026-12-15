@@ -163,3 +163,15 @@ def test_support_is_told_about_a_grant_that_cannot_read(tmp_path):
     assert daily_loop._record_connection_health(core, tmp_path, {}, now) is True
     assert sent == [["email"]]
     assert written == [["email"]]
+
+
+def test_a_told_grant_is_remembered_so_support_is_not_emailed_daily(tmp_path):
+    from datetime import datetime, timezone
+
+    payload = {"sections": {"briefing": {"live": {"available": True, "sources": {
+        "gmail": {"status": "unavailable",
+                  "error": "SCOPE_NOT_GRANTED: the stored Google token does not include gmail.readonly"},
+    }}}}}
+    now = datetime(2026, 12, 15, 9, tzinfo=timezone.utc)
+    core_five.write_connection_health(tmp_path, payload, now=now, support_alerted=["email"])
+    assert core_five.recorded_support_alerts(tmp_path) == ["email"]
