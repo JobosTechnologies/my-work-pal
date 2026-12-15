@@ -51,6 +51,10 @@ SERVED_ONLY_VARS = (
     "MWP_TTS_MODEL",  # WP85: it can carry the pilot's voice ("model:voice")
     "MWP_GOOGLE_TOKEN_PATH",
     "MWP_CALL_LOG_PATH",
+    # WP84d: the service-account key carries the served business's
+    # domain-wide delegation.
+    "GOOGLE_SERVICE_ACCOUNT_JSON",
+    "GOOGLE_SERVICE_ACCOUNT_PATH",
 )
 
 

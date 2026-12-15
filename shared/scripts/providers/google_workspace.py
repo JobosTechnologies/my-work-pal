@@ -589,28 +589,10 @@ class GoogleWorkspaceClient(WorkspaceClient):
 
     @staticmethod
     def _is_served_workspace(root: Path | None) -> bool:
-        """False only for a workspace that is plainly not the one this
-        worker serves. Only with several businesses on the worker
-        (MWP_MULTI_BUSINESS=1): a single-business worker, or no root, or
-        no served workspace named, keeps the old rule, so the pilot can
-        never lose its own sign-in over how its path is written."""
-        if (os.environ.get("MWP_MULTI_BUSINESS") or "").strip() != "1":
-            return True
-        served = (os.environ.get("MWP_WORKSPACE_DIR") or "").strip()
-        if root is None or not served:
-            return True
-        try:
-            root_r = Path(root).resolve()
-            if root_r == Path(served).expanduser().resolve():
-                return True
-            # The worker's own sign-in file lives inside this workspace:
-            # it is this business's, whatever its config calls the root.
-            token = (os.environ.get("MWP_GOOGLE_TOKEN_PATH") or "").strip()
-            if token and "{root}" not in token:
-                return Path(token).expanduser().resolve().is_relative_to(root_r)
-            return False
-        except Exception:  # noqa: BLE001 - unsure: treat as not served
-            return False
+        """See workspace_scope.is_served_workspace (WP84b)."""
+        from providers.workspace_scope import is_served_workspace
+
+        return is_served_workspace(root)
 
     def _child_env(self) -> dict[str, str] | None:
         """Another business's child process never inherits the served
@@ -619,22 +601,15 @@ class GoogleWorkspaceClient(WorkspaceClient):
             return None
         return {
             k: v for k, v in os.environ.items()
-            if k not in ("MWP_GOOGLE_TOKEN_PATH", "MWP_CONNECTIONS_CONFIG")
+            if k not in ("MWP_GOOGLE_TOKEN_PATH", "MWP_CONNECTIONS_CONFIG",
+                         "GOOGLE_SERVICE_ACCOUNT_JSON", "GOOGLE_SERVICE_ACCOUNT_PATH")
         }
 
     def _workspace_root(self) -> Path | None:
-        """paths.project_root of this client's own config, as the app reads it."""
-        paths = self.config.get("paths") if isinstance(self.config, Mapping) else None
-        raw = paths.get("project_root") if isinstance(paths, Mapping) else None
-        if not isinstance(raw, str) or not raw.strip():
-            return None
-        path = Path(raw.strip()).expanduser()
-        if not path.is_absolute():
-            source = getattr(self.config, "source_path", None)
-            if not isinstance(source, Path):
-                return None
-            path = source.parent / path
-        return path
+        """paths.project_root of this client's own config (WP84)."""
+        from providers.workspace_scope import workspace_root
+
+        return workspace_root(self.config)
 
     def _build_cmd(self, *args: str) -> list[str]:
         """Build a google_api.py command with auth flags."""

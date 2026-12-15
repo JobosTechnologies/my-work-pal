@@ -4212,7 +4212,7 @@ Until these run: built, not proven.
 |---|---|---|
 | The calendar-manager skill's own scan (`calendar_scan.py`) starts `google_api.py` without the per-business rule. It is not on the worker's call or brief path today | WP84c | built 2026-12-15 (see the WP84c section) |
 | Another business's Google child process still inherits the worker's `MWP_CONNECTIONS_CONFIG` (only the OAuth client names are read from it; the sign-in path is overridden) | WP84c | built 2026-12-15 (see the WP84c section) |
-| Service-account writes (`GOOGLE_SERVICE_ACCOUNT_JSON` / `GOOGLE_SERVICE_ACCOUNT_PATH`: drafts, calendar with Meet, contacts) are worker-wide. A non-served business whose config names a `delegate_email` would act through the served business's delegation. `MWP_MULTI_BUSINESS` stays off until this closes | WP84d | target 2027-01-19 |
+| Service-account writes (`GOOGLE_SERVICE_ACCOUNT_JSON` / `GOOGLE_SERVICE_ACCOUNT_PATH`: drafts, calendar with Meet, contacts) are worker-wide. A non-served business whose config names a `delegate_email` would act through the served business's delegation. `MWP_MULTI_BUSINESS` stays off until this closes | WP84d | built 2026-12-15 (see the WP84d section) |
 
 ### WP84c: Google counts as connected for email only when the brief can read the inbox (built 2026-12-15)
 
@@ -4239,6 +4239,33 @@ Until these run: built, not proven.
 |---|---|---|
 | A send-only Google grant shows a "Connect your email" row while the Google section and Gmail card still say Connected. Needs one "connected but can't read mail" flag and a "Let WorkPal read your email" row (Reconnect for Composio, Email support for the owner's own sign-in) | WP84e | target 2027-01-12 |
 | On the call, a grant that never had mail access hears "The connection has stopped working". Accurate in what to do, loose in why | WP84e | target 2027-01-12 |
+
+### WP84d: another business never writes through the served business's Google service account (built 2026-12-15)
+
+**What changed (worker only, no new switch).**
+- **With several businesses on one worker (`MWP_MULTI_BUSINESS=1`), only the served business uses the worker's service-account key** (`GOOGLE_SERVICE_ACCOUNT_JSON` or `GOOGLE_SERVICE_ACCOUNT_PATH`), which carries that business's domain-wide delegation. Another business gets a key only if its own config names a key file inside its own workspace and not inside the served one. Without one, Gmail drafts and Drive untrash fail plainly, even after the owner's yes ("gmail.draft requires google.service_account_path ..."). Calendar invites with Meet and contacts writes use that business's own Google sign-in instead. None act through the served business's domain.
+- **If multi-business is on but the worker's own workspace (`MWP_WORKSPACE_DIR`) or a business's root is unknown, no business uses the key.**
+- **Another business's Google child process and engine environment drop `GOOGLE_SERVICE_ACCOUNT_JSON` and `GOOGLE_SERVICE_ACCOUNT_PATH`** (`_child_env`, `SERVED_ONLY_VARS`).
+- **The "which business is this" rule now lives in one module** (`shared/scripts/providers/workspace_scope.py`), shared by the sign-in (WP84b/c) and the service account.
+- **With multi-business off (production today), nothing changes.**
+
+**Deploy.** Worker only, after #87. No new variables. Rollback: redeploy the last good `railway-worker` commit; no state changes. RoseDen confirms `MWP_MULTI_BUSINESS` is off on the live worker, and whether `GOOGLE_SERVICE_ACCOUNT_JSON` or `GOOGLE_SERVICE_ACCOUNT_PATH` is set there at all (if neither is, this WP is purely defensive).
+
+**Proof (MetaMuse, staging, `MWP_MULTI_BUSINESS=1`, two dummy businesses A (served) and B).** The A step needs a service account with domain-wide delegation for a test Workspace domain; MetaMuse confirms staging has one, or records that step as not proven.
+- Approve a Gmail draft for B: B's approval card and audit show it failed with "requires google.service_account_path"; A's Drafts are unchanged.
+- Approve a calendar invite with Meet for B (B signed in with its own Google): the event is in B's calendar, nothing in A's.
+- Approve a draft for A: it's created in A's Drafts as before.
+- Production (flag off): one pilot brief and one approved pilot write behave as before.
+Until these run: built, not proven.
+
+**What this means for multi-business.** With WP84b, WP84c and WP84d deployed and proven, the Google rows that block `MWP_MULTI_BUSINESS` are closed. Still open before it goes on: WP82c-carrier, WP82a-3b, WP82d, WP82b, the owner's per-business trial decision, and WP84b's pilot-brief and `project_root` checks.
+
+**Gaps.**
+
+| Gap | WP | Date |
+|---|---|---|
+| Another business can't create Gmail drafts or untrash Drive files until it has its own key; per-business keys need a provisioning step | WP84f | target 2027-02-01 |
+| For another business, the draft and untrash refusal text still tells the operator to set `GOOGLE_SERVICE_ACCOUNT_PATH`, which can't help it | WP84f | target 2027-02-01 |
 
 ## Deliberately later
 

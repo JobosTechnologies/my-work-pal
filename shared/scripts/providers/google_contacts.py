@@ -73,6 +73,28 @@ def service_account_settings(config: Any) -> tuple[str, str]:
     google = config.get("google", {}) if isinstance(config, Mapping) else {}
     google = google if isinstance(google, Mapping) else {}
     delegate = str(google.get("delegate_email") or "").strip()
+    from providers.workspace_scope import (
+        inside, is_served_workspace, multi_business_on, served_dir, workspace_root,
+    )
+
+    root = workspace_root(config)
+    served = served_dir()
+    if multi_business_on() and (root is None or served is None):
+        # WP84d: several businesses on this worker, but which one it serves
+        # (or which one this is) is unknown: no business may use the key,
+        # since it carries one business's domain-wide delegation.
+        return "", delegate
+    if not is_served_workspace(root):
+        # WP84d: another business on this worker. The worker's key (the
+        # GOOGLE_SERVICE_ACCOUNT_JSON secret, GOOGLE_SERVICE_ACCOUNT_PATH)
+        # carries the served business's domain-wide delegation, so it is
+        # never used here. Only a key file inside this business's own
+        # workspace counts; without one, its service-account writes report
+        # "no service-account key" instead of acting through another domain.
+        own = str(google.get("service_account_path") or "").strip()
+        ok = (own and root is not None and inside(root, own)
+              and not inside(served, own))  # never the served business's key
+        return (own if ok else ""), delegate
     # The key from the GOOGLE_SERVICE_ACCOUNT_JSON secret wins: under Hermes it
     # is the only allowed source (catalog rule 11: no reading key files).
     if plugin_secrets.get(plugin_secrets.SA_JSON_ENV):
