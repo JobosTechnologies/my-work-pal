@@ -507,7 +507,7 @@ class WorkspaceProvisioner:
 
         result = assign(self._number_pool, self._registry, self._carrier_factory,
                         record, low_pool_alert=self._low_pool_alert,
-                        owner_email=owner_email)
+                        owner_email=owner_email, plan_live=True)
         result.pop("retry", None)  # internal to the waiting-list fill
         return result
 

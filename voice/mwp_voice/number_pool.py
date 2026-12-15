@@ -198,22 +198,40 @@ class NumberPool:
         return sum(1 for e in self.entries().values() if self._is_free(e, now, None))
 
     @staticmethod
-    def _is_free(entry: dict, now: float, account: str | None) -> bool:
+    def _own_cooling(entry: dict, account: str | None, business_id: str | None) -> bool:
+        """WP82c-3: a cooling number waits for the business that held it
+        (and its account), never a sister business."""
+        return (entry.get("state") == "cooling" and bool(business_id)
+                and entry.get("business_id") == business_id
+                and (not entry.get("account") or entry.get("account") == account))
+
+    @classmethod
+    def _is_free(cls, entry: dict, now: float, account: str | None,
+                 business_id: str | None = None) -> bool:
         state = entry.get("state")
         if state == "free":
             return True
         if state == "cooling":
-            if account and entry.get("account") == account:
-                return True  # the same account gets its old number back
+            if cls._own_cooling(entry, account, business_id):
+                return True  # the same business gets its old number back
             return float(entry.get("cooling_until") or 0) <= now
         return False
 
     # -- claiming --------------------------------------------------------------
 
-    def reserve(self, record: BusinessRecord, registry: Any) -> tuple[str, str | None]:
+    def reserve(self, record: BusinessRecord, registry: Any, *,
+                reclaim_releasing: bool = False,
+                wanted_at: float | None = None) -> tuple[str, str | None]:
         """Step 1, under the lock: ``(held|claiming, number)``, ``(pending,
-        None)`` when nothing is free, or ``(refused, reason)``."""
+        None)`` when nothing is free, or ``(refused, reason)``.
+
+        Only ``assign`` calls this, inside the business lock. With
+        ``reclaim_releasing`` (a live plan asked, WP82c-3) a release left
+        half-done is taken back: the claim re-wires the same number.
+        ``wanted_at`` is when a live plan last asked (the release fence);
+        it defaults to now."""
         now = self._clock()
+        asked = now if wanted_at is None else float(wanted_at)
         with _locked(self.path):
             data = self._read()
             for number, entry in data.items():
@@ -221,26 +239,39 @@ class NumberPool:
                     if entry.get("state") in ("claiming", "held"):
                         return entry["state"], number
                     if entry.get("state") == "releasing":
-                        return "busy", number
+                        if not reclaim_releasing:
+                            return "busy", number
+                        entry.update(state="claiming", wanted_at=asked)
+                        data[number] = entry
+                        self._write(data)
+                        logger.warning("number pool: %s takes back a half-released %s",
+                                       record.business_id, last_two(number))
+                        return "claiming", number
             account = str(getattr(record, "account", "") or "")
             if account:
-                holding = sum(1 for e in data.values()
-                              if e.get("account") == account
-                              and e.get("state") in ("claiming", "held"))
+                holding = sum(
+                    1 for e in data.values()
+                    if e.get("account") == account and (
+                        e.get("state") in ("claiming", "held")
+                        # WP82c-3: numbers cooling for the account's other
+                        # businesses count too, so cycling businesses can't
+                        # drain the pool.
+                        or (e.get("state") == "cooling"
+                            and e.get("business_id") != record.business_id
+                            and float(e.get("cooling_until") or 0) > now)))
                 if holding >= MAX_NUMBERS_PER_ACCOUNT:
                     return "refused", "account_cap"
             others = [r for r in registry.all() if r.business_id != record.business_id]
-            # The same account's own cooling number first, then the rest.
+            # This business's own cooling number first, then the rest.
             order = sorted(data.items(), key=lambda kv: (
-                not (account and kv[1].get("state") == "cooling"
-                     and kv[1].get("account") == account), kv[0]))
+                not self._own_cooling(kv[1], account or None, record.business_id), kv[0]))
             for number, entry in order:
-                if not self._is_free(entry, now, account or None):
+                if not self._is_free(entry, now, account or None, record.business_id):
                     continue
                 if any(r.number and numbers_match(number, r.number) for r in others):
                     continue  # one number, one business: never hand out a used one
                 data[number] = {"state": "claiming", "business_id": record.business_id,
-                                "account": account, "since": now, "wanted_at": now}
+                                "account": account, "since": now, "wanted_at": asked}
                 self._write(data)
                 return "claiming", number
             return "pending", None
@@ -317,12 +348,16 @@ class NumberPool:
             try:
                 unwire(number)
             except Exception:
-                with _locked(self.path):
-                    data = self._read()
-                    entry = data.get(number) or {}
-                    entry["state"] = "held" if previous == "releasing" else previous
-                    data[number] = entry
-                    self._write(data)
+                try:
+                    with _locked(self.path):
+                        data = self._read()
+                        entry = data.get(number) or {}
+                        entry["state"] = "held" if previous == "releasing" else previous
+                        data[number] = entry
+                        self._write(data)
+                except Exception:  # noqa: BLE001
+                    logger.warning("number pool: %s left releasing (%s); a retry finishes it",
+                                   business_id, last_two(number))
                 raise
             with _locked(self.path):
                 data = self._read()
@@ -379,7 +414,8 @@ def fill_waiting(pool: NumberPool, registry: Any, carrier_factory: Callable[[], 
             continue
         result = assign(pool, registry, carrier_factory, record,
                         low_pool_alert=low_pool_alert,
-                        owner_email=str(entry.get("owner_email") or ""))
+                        owner_email=str(entry.get("owner_email") or ""),
+                        wanted_at=float(entry.get("since") or now))
         if result.get("status") != "held":
             if result.get("status") == "pending" and not result.get("retry"):
                 result_pending_seen = True  # the pool is empty again
@@ -449,10 +485,15 @@ def pool_from_env(env: Any = None) -> NumberPool | None:
 def assign(pool: NumberPool, registry: FileBusinessRegistry,
            carrier_factory: Callable[[], Any], record: BusinessRecord, *,
            low_pool_alert: Callable[[int], None] | None = None,
-           owner_email: str = "") -> dict[str, Any]:
+           owner_email: str = "", plan_live: bool = False,
+           wanted_at: float | None = None) -> dict[str, Any]:
     """Give one business its number. Never raises; the result says where it
     stands: ``held`` (with the number), ``pending`` (none free yet, or a claim
-    to retry) or ``refused`` (with a reason). Signup goes on either way."""
+    to retry) or ``refused`` (with a reason). Signup goes on either way.
+
+    ``plan_live`` (WP82c-3): only the web's provision for a plan it sees as
+    live sets it. It may take back a half-released number and it stamps the
+    release fence. The waiting-list fill passes ``wanted_at`` instead."""
     try:
         lock = pool.business_lock(record.business_id)
         lock.__enter__()
@@ -460,10 +501,12 @@ def assign(pool: NumberPool, registry: FileBusinessRegistry,
         return {"status": "pending"}
     try:
         result = _assign_locked(pool, registry, carrier_factory, record,
-                                low_pool_alert=low_pool_alert)
+                                low_pool_alert=low_pool_alert,
+                                reclaim_releasing=plan_live, wanted_at=wanted_at)
         try:
             if result.get("status") == "held":
-                pool.stamp_wanted(record.business_id)
+                if plan_live:
+                    pool.stamp_wanted(record.business_id)
                 pool.drop_waiting(record.business_id)
             elif result.get("status") == "pending" or result.get("reason") == "pool_unreadable":
                 # WP82c-2: the worker fills this business as soon as numbers
@@ -479,7 +522,9 @@ def assign(pool: NumberPool, registry: FileBusinessRegistry,
 
 def _assign_locked(pool: NumberPool, registry: FileBusinessRegistry,
                    carrier_factory: Callable[[], Any], record: BusinessRecord, *,
-                   low_pool_alert: Callable[[int], None] | None = None) -> dict[str, Any]:
+                   low_pool_alert: Callable[[int], None] | None = None,
+                   reclaim_releasing: bool = False,
+                   wanted_at: float | None = None) -> dict[str, Any]:
     try:
         own = pool.entry_for(record.business_id)
         current = registry.by_id(record.business_id) or record
@@ -487,7 +532,8 @@ def _assign_locked(pool: NumberPool, registry: FileBusinessRegistry,
             # A line set up by hand (the pilot's, or one an operator put on
             # the record): never replace it.
             return {"status": "held", "number": current.number}
-        state, value = pool.reserve(record, registry)
+        state, value = pool.reserve(record, registry, reclaim_releasing=reclaim_releasing,
+                                    wanted_at=wanted_at)
     except PoolUnreadable:
         logger.warning("number pool: unreadable; no claim for %s", record.business_id)
         return {"status": "refused", "reason": "pool_unreadable"}
