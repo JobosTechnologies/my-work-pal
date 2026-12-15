@@ -1078,7 +1078,8 @@ def cmd_drive_untrash(api: GoogleApi, args: argparse.Namespace) -> dict[str, Any
     api.require_scopes("drive", "untrash")
     updated = api.request(
         "PATCH", f"{DRIVE_API}/files/{args.file_id}",
-        params={"fields": "id,name,trashed"},
+        # WP84j: shared-drive files too, as the service-account route does.
+        params={"supportsAllDrives": "true", "fields": "id,name,trashed"},
         json_body={"trashed": False},
     )
     return {"id": updated.get("id") or args.file_id, "trashed": False, "reversible": True}

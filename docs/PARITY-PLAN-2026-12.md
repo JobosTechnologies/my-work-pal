@@ -4337,8 +4337,39 @@ Until these run: built, not proven.
 
 | Gap | WP | Date |
 |---|---|---|
-| `gmail.compose` and `drive` are restricted Google scopes. Before many outside owners sign in, Google must verify the WorkPal OAuth app (a security assessment); until then sign-in is capped at 100 test users and shows an "unverified app" screen | WP84j (RoseDen and the owner) | target 2027-03-01 |
-| Restoring a file from a shared drive through the owner's sign-in doesn't pass `supportsAllDrives`, so shared-drive files can't be restored that way (My Drive works) | WP84j | target 2027-03-01 |
+| `gmail.compose` and `drive` are restricted Google scopes. Before many outside owners sign in, Google must verify the WorkPal OAuth app (a security assessment); until then sign-in is capped at 100 test users and shows an "unverified app" screen | WP84j (RoseDen and the owner) | runbook built 2026-12-15 (docs/GOOGLE_VERIFICATION.md); approval target 2027-03-01 |
+| Restoring a file from a shared drive through the owner's sign-in doesn't pass `supportsAllDrives`, so shared-drive files can't be restored that way (My Drive works) | WP84j | built 2026-12-15 |
+
+### WP84j: ready for Google's app verification (built 2026-12-15)
+
+**Why.** WorkPal's own Google sign-in asks for restricted scopes (`gmail.readonly` for the brief, `gmail.compose`, `drive`). Until Google verifies the app, outside owners see an "unverified app" screen and new sign-ins stop at 100 users. Verification is a Console process for RoseDen and the owner; this WP makes the code and pages ready for it.
+
+**What changed.**
+- **Public addresses:** `/privacy` and `/terms` (web) send (302) to the existing privacy and terms pages, so the consent screen has plain links. The page text is in the static HTML, so a crawler that doesn't run scripts still reads it.
+- **"Your Google data" on the privacy page:** everything WorkPal reads (email, calendar, contacts, Drive files, sheets) and that it acts only after a yes; the services that see data to do the work (Anthropic's Claude, LiveKit and Cartesia, Composio when used); never used to train AI models; no one at My Work Pal reads it unless the owner asks about something specific, for abuse or security, or by law; the Limited Use statement; how to disconnect.
+- **Shared-drive restore** through the owner's sign-in (`supportsAllDrives`), closing WP84h's gap.
+- **Runbook:** `docs/GOOGLE_VERIFICATION.md`: each scope and its justification, the steps in order, the demo video, the security assessment (CASA: about $500-$4,500 to the assessor, renewed yearly), dates.
+
+**Plainly, for launch:** until Google approves, a public launch on WorkPal's own Google sign-in is capped at 100 Google owners, for good, counting the pilot and test accounts. Microsoft and Composio-held connections aren't affected (RoseDen confirms Composio's Google app is verified for these scopes).
+
+**Deploy.** Web first (pages), then the worker (restore), after #92; no new variables and no scope change, so nobody signs in again. Rollback: redeploy the last good commits (the addresses 404 again).
+
+**Proof (MetaMuse).**
+1. On `myworkpal.jobos.us`, signed out, `/privacy` shows "Your Google data" and `/terms` shows the terms.
+2. Google's consent screen shows the WorkPal name and the privacy and terms links.
+3. Trash a file in a test Workspace shared drive, approve the restore through the owner's sign-in: it's back.
+Verification itself is proven only when Google approves the app.
+
+**Gaps.**
+
+| Gap | WP | Date |
+|---|---|---|
+| Production answers on a Railway address we don't own: serve the web app on `myworkpal.jobos.us`, move `MWP_PUBLIC_BASE_URL`, the Google and Microsoft return addresses and the Stripe webhook; check whether the Google app is still in Testing (sign-ins expire every 7 days) | WP84j step 0 (RoseDen, then MetaMuse) | 2027-01-08 |
+| Branding, demo video and submission in the Google Console | WP84j (RoseDen and the owner) | 2027-01-22 |
+| Security assessment (CASA) booked and passed; then yearly renewal | WP84j (RoseDen) | target 2027-03-01, fallback 2027-04-15 |
+| Stop asking for `drive.readonly` (covered by `drive`; PM decided 2026-12-15 to keep `drive`, `drive.file` only as a fallback if Google refuses it) | WP84k | 2027-01-12 |
+| The privacy page doesn't say how long data is kept; needs the owner's retention decision | WP84k (owner) | 2027-01-12 |
+| Microsoft publisher verification for outside companies' sign-ins | WP69b | as tracked there |
 
 ### WP84e: Google connected but can't read mail gets one plain row and an honest line (built 2026-12-15)
 

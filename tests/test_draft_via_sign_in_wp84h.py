@@ -117,6 +117,8 @@ def test_helper_draft_and_untrash_run_with_the_scope_and_refuse_without():
     assert out["trashed"] is False
     method, url, kw = api.calls[-1]
     assert method == "PATCH" and url.endswith("/files/f1") and kw["json_body"] == {"trashed": False}
+    # WP84j: shared-drive files restore too, as on the service-account route.
+    assert kw["params"]["supportsAllDrives"] == "true"
     bare = _Api(set())
     with pytest.raises(google_api.ScopeNotGrantedError):
         google_api.cmd_gmail_draft(bare, args)

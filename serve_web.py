@@ -111,6 +111,8 @@ _QUEUE_ACTION = re.compile(r"^/api/queue/([^/]+)/(approve|reject|revise|options|
 # onboarding gate watches.
 WIZARD_URL = "/#/welcome/1"
 _APP_INDEX_PATHS = {"/app", "/app/", "/app/index.html"}
+_LEGAL_PATHS = {"/privacy": "/#/privacy", "/privacy/": "/#/privacy",
+                "/terms": "/#/terms", "/terms/": "/#/terms"}
 
 # WP82a-3: one account, several businesses (MWP_MULTI_BUSINESS=1).
 # The app sends the business each page was loaded with; a page whose
@@ -1386,6 +1388,14 @@ class Handler(SimpleHTTPRequestHandler):
         # any file is served; when it answers, nothing else runs.
         path = self.path.split("?", 1)[0]
         if path in _APP_INDEX_PATHS and self._app_gate():
+            return None
+        # WP84j: Google's app verification needs plain addresses for the
+        # privacy policy and terms; the pages themselves are hash routes.
+        if path in _LEGAL_PATHS:
+            self.send_response(302)
+            self.send_header("Location", _LEGAL_PATHS[path])
+            self.send_header("Content-Length", "0")
+            self.end_headers()
             return None
         # Route /app and /app/... to the app tree, everything else to
         # the landing tree. self.directory is read per request, and a
