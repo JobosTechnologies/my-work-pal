@@ -36,6 +36,7 @@ response or a log line.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import os
@@ -486,6 +487,48 @@ class WorkspaceProvisioner:
 
         return fill_waiting(self._number_pool, self._registry, self._carrier_factory,
                             env=env, opener=opener, low_pool_alert=self._low_pool_alert)
+
+    def set_calls_gate(self, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """WP82c-4c: the web says a business's plan went live (calls on) or
+        ended (calls off), stamped with when. Only a newer stamp counts,
+        never for the worker's own business, never across accounts."""
+        business_id = str(body.get("business_id") or "").strip()
+        if not business_id:
+            return 400, {"error": "business_id_required"}
+        on = body.get("on")
+        at = body.get("at")
+        if not isinstance(on, bool):
+            return 400, {"error": "on_required"}
+        if not isinstance(at, (int, float)) or isinstance(at, bool) or at <= 0:
+            return 400, {"error": "at_required"}
+        if self._served_business_id and business_id == self._served_business_id:
+            return 200, {"changed": False, "reason": "served_business"}
+        account = body.get("account")
+        account = account if isinstance(account, str) and account.isalnum() else ""
+        from .business_registry import file_lock
+
+        with file_lock(self._registry.path):
+            record = self._registry.by_id(business_id)
+            if record is None:
+                return 200, {"changed": False, "reason": "unknown_business"}
+            from .scheduler_driver import is_served_business
+
+            if is_served_business(record):
+                # The pilot (by MWP_PILOT_BUSINESS_ID, MWP_WORKSPACE_DIR or
+                # single-business mode) never has its calls switched off.
+                return 200, {"changed": False, "reason": "served_business"}
+            if record.account and record.account != account:
+                return 403, {"error": "account_mismatch"}
+            field = "calls_on_at" if on else "calls_off_at"
+            if float(at) <= float(getattr(record, field) or 0):
+                return 200, {"changed": False, "reason": "older",
+                             "allowed": record.calls_allowed}
+            # register() takes the same lock again: file_lock is re-entrant
+            # in-process. Don't swap it for a plain lock.
+            updated = self._registry.register(
+                dataclasses.replace(record, **{field: float(at)}))
+        logger.info("calls gate: %s %s", business_id, "on" if on else "off")
+        return 200, {"changed": True, "allowed": updated.calls_allowed}
 
     def _phone_line(self, record: BusinessRecord, wanted: bool,
                     owner_email: str = "") -> dict[str, Any]:

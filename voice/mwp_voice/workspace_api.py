@@ -1779,6 +1779,12 @@ class WorkspaceApiService:
         with self._mutation_lock:
             return self._provisioner.provision(body)
 
+    def calls_gate(self, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """WP82c-4c: a business's plan went live or ended; calls follow."""
+        if self._provisioner is None:
+            return 503, {"error": "provisioning_not_configured"}
+        return self._provisioner.set_calls_gate(body)
+
     def release_phone_line(
         self, body: Mapping[str, Any]
     ) -> tuple[int, dict[str, Any]]:
@@ -1914,7 +1920,7 @@ class WorkspaceApiService:
 # connections, token import) or serve the worker's own business only
 # until WP82d (Slack, meeting chat). Every other route is business-scoped.
 _BODY_NAMED = ("/internal/provision", "/internal/google-token",
-               "/internal/phone-line/release")
+               "/internal/phone-line/release", "/internal/calls-gate")
 _BODY_NAMED_PREFIXES = ("/internal/composio/", "/internal/composio-apps/")
 _SERVED_ONLY = ("/internal/slack/event", "/internal/meetings/chat")
 
@@ -2090,6 +2096,11 @@ def make_handler(
                         status, payload = 400, {"error": "business_id_required"}
                     else:
                         status, payload = service.release_phone_line(body)
+                elif method == "POST" and path == "/internal/calls-gate":
+                    if body is None:
+                        status, payload = 400, {"error": "bad_json"}
+                    else:
+                        status, payload = service.calls_gate(body)
                 elif method == "POST" and path == "/internal/voice-session":
                     if body is None:
                         status, payload = 400, {"error": "bad_json"}

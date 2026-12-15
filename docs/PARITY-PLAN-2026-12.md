@@ -3672,10 +3672,10 @@ Until then: built, not proven.
 
 | Gap | WP | Date |
 |---|---|---|
-| A running driver doesn't notice a changed owner phone or a removed business | WP82c-4c | target 2027-01-22, the owner to confirm the 2027-01-15 base date |
-| A business whose plan ended still gets a driver (no plan-status gate in the worker); check before the 4b proof | WP82c-4c | check before the 4b proof; fix by 2027-01-22 |
-| A bridge opened before a workspace finished setting up is cached for the worker's life | WP82c-4c | target 2027-01-22 |
-| Save-contact button, the "calls you from" line on the Phone card, and lifting "Coming" off the call-me switch after the proof | WP82c-4c | target 2027-01-22 |
+| A running driver doesn't notice a changed owner phone or a removed business | WP82c-4c-1, built 2026-12-14 | target 2027-01-22, the owner to confirm the 2027-01-15 base date |
+| A business whose plan ended still gets a driver (no plan-status gate in the worker); check before the 4b proof | WP82c-4c-1, built 2026-12-14 | check before the 4b proof; fix by 2027-01-22 |
+| A bridge opened before a workspace finished setting up is cached for the worker's life | WP82c-4c-1, built 2026-12-14 (dropped on removal or a moved workspace; config edits already reach it) | target 2027-01-22 |
+| Save-contact button, the "calls you from" line on the Phone card, and lifting "Coming" off the call-me switch after the proof | WP82c-4c-2 | target 2027-01-22, the owner to confirm the 2027-01-15 base date |
 | Caller ID is the shared calling line, not the business's own number | WP82c-8 (once LiveKit numbers dial out, or numbers move to Telnyx; RoseDen checks LiveKit's outbound status monthly) | target 2027-02-28 |
 | Buying numbers automatically | WP82c-4a, built, not proven | target 2027-01-15, the owner to confirm the date |
 
@@ -3770,6 +3770,86 @@ Built, not proven, until these pass.
 | Monthly cost of bought numbers shown to the operator | WP82c-7 | target 2027-02-15 |
 | Signups past 5 a day wait for the next UTC day (or a hand-bought number); before launch RoseDen stocks the pool by hand for the expected signups | WP82c-7 (raise the cap from real signup rates) | target 2027-02-15 |
 | More than one auto-buying worker process: the state lock is per volume | WP82c-7 | target 2027-02-15 |
+
+### WP82c-4c-1: calls follow the plan, drivers follow the registry (built 2026-12-14, not proven)
+
+The worker half of WP82c-4c, split after the plan reviews. The app half
+(Save contact, the "calls you from" line, lifting "Coming") is WP82c-4c-2,
+dark behind `MWP_OWNER_CALLS_LIVE`.
+
+**What it does:**
+- **Calls follow the plan.** Each business carries two stamps: when its plan
+  last went live (calls on) and when it last ended (calls off). The newer
+  stamp wins, so a late plan-end never undoes a re-subscribe.
+  - The web sends the word on every plan start and end (a new worker route,
+    `/internal/calls-gate`, with the web's worker token).
+  - The pilot is never gated, however the worker recognises it
+    (`MWP_PILOT_BUSINESS_ID`, `MWP_WORKSPACE_DIR`, or a one-business worker).
+  - The web also sends it right after setting a business up, so a Free signup
+    never gets calls while it waits for the sweep.
+  - The web's sweep sends any word the worker hasn't had, and resends every
+    word once a day. Its first run after deploy brings every older business
+    in line. A business the worker hasn't registered yet counts as not told.
+  - Trial and paid are on; Free and ended plans are off. The worker's own
+    business (the pilot) is never touched. Another account's business is
+    refused.
+  - A business with calls off gets no driver, and any call naming it (dial.py,
+    urgent) is refused before dialling.
+- **Drivers follow the registry.** Every 5 minutes the worker:
+  - stops the driver of a business that was removed, whose calls are off, or
+    whose owner phone, caller ID, names, time zone or call rules changed;
+  - starts the replacement only after the old driver has finished, so one
+    business never has two;
+  - restarts a driver that died;
+  - leaves a business alone when the pool can't be read.
+  - A stopped driver checks its stop before every dial and between the steps
+    of a tick, so it never rings again, not even later in the same tick. A
+    replacement reads the same call log, so it never makes a second morning
+    call.
+- A removed business's cached bridge is dropped, never closed, so a live call
+  keeps its own.
+
+**Deploy:** worker first (no new variables), then the web. An older web is
+fine with the new worker: calls stay allowed until the web's first word. A
+newer web with an older worker gets a 404, and the sweep resends after the
+worker lands. Deploy this before the 4b proof, and run that proof once on
+4b + 4c-1 together.
+
+**Before deploy:** RoseDen or MetaMuse lists the live registry's non-pilot
+records and their plans, and confirms the worker has `MWP_PILOT_BUSINESS_ID`
+(or `MWP_WORKSPACE_DIR`) set for the pilot. The web's first sweep turns calls
+off for Free and ended plans: those owners stop getting calls.
+
+**Rollback:** redeploy the previous worker commit. Older code ignores and then
+drops the stamps, so Free and ended plans get drivers again. When this worker
+is redeployed, the web's once-a-day resend restores every business's word
+within 24 hours; nothing needs clearing by hand. Never roll the web back
+alone: an older web sends no "calls on", so an owner who re-subscribes would
+stay off. Roll back web and worker together, or the worker only. Don't use
+`MWP_SCHEDULER_DRIVER=off`, which stops the pilot's calls too.
+
+**Proof (MetaMuse, staging, test numbers), added to the 4b proof:**
+1. Change a test business's owner phone in the app. Within 5 minutes the next
+   call rings the new phone, and there is exactly one morning call that day.
+2. Cancel the test plan. Within 5 minutes no driver runs for it, and a dial.py
+   or urgent call naming it is refused.
+3. Restart the plan: calls come back.
+4. After the first sweep, every listed non-pilot record's calls match its plan.
+5. A Free test business gets no morning call, and a dial.py call naming it is
+   refused.
+6. A plan-end delivered after a re-subscribe leaves calls on.
+7. Removing a test business stops its driver within 5 minutes.
+8. The pilot's call works through all of it.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| Free's first-week morning calls (decided 2026-11-29); Free calls are off until the worker knows the plan dates | WP82c-4d | target 2027-01-22, the owner to confirm the 2027-01-15 base date |
+| Trial end mentioned on the scheduled call | WP82c-4d | target 2027-01-22, the owner to confirm the 2027-01-15 base date |
+| Save contact, the "calls you from" line, the plan-stop lines, lifting "Coming" (dark until the proof) | WP82c-4c-2 | target 2027-01-22, the owner to confirm the 2027-01-15 base date |
+| An urgent call actually rings, proven before "Coming" is lifted | WP82c-4c-2 proof | after the Telnyx upgrade (owner, by ~2026-12-29) |
+| Whether the owner's own "call me now" requests also follow the gate (product decision) | WP82c-4c-2 | decide by 2027-01-08 |
 
 ### WP82c-5: a plan set to cancel, and two retry fixes (built 2026-12-14, not proven)
 

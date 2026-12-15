@@ -252,6 +252,14 @@ def _bridge_for_business(record: BusinessRecord) -> VoiceBridge:
     return bridge
 
 
+def forget_business_bridge(business_id: str) -> None:
+    """WP82c-4c: drop a business's cached bridge (removed, or its workspace
+    moved) so the next use reopens it from disk. The bridge is only
+    dropped from the map, never closed: a live call keeps its own."""
+    with _BUSINESS_BRIDGES_LOCK:
+        _BUSINESS_BRIDGES.pop(business_id, None)
+
+
 def inbound_dialed_number(
     participants: Any, metadata: str | None = None
 ) -> str | None:
@@ -2339,8 +2347,13 @@ async def place_outbound_call_async(
     registry = _business_registry()
     record = registry.by_id(business_id) if (registry is not None and business_id) else None
     if record is not None:
-        from .scheduler_driver import outbound_caller_id
+        from .scheduler_driver import is_served_business, outbound_caller_id
 
+        if not is_served_business(record) and not record.calls_allowed:
+            # WP82c-4c: its plan ended or isn't live: no calls of any kind.
+            raise OutboundRefused(
+                "outbound call refused before dialling: this business's calls "
+                "are off (its plan ended or isn't live)")
         caller_id, why = outbound_caller_id(record)
         if why == "skip":
             raise OutboundRefused(
@@ -2567,7 +2580,8 @@ def main(argv: list[str] | None = None) -> int:
             from .scheduler_driver import start_drivers_in_background
 
             threads = start_drivers_in_background(
-                registry=registry, bridge_for=_bridge_for_business
+                registry=registry, bridge_for=_bridge_for_business,
+                forget_bridge=forget_business_bridge,
             )
             if threads:
                 print(

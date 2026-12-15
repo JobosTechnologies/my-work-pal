@@ -115,6 +115,17 @@ class BusinessRecord:
     # else's account never joins, pauses or resets this one. Records
     # written before WP82b-2b have none and stand alone.
     account: str = ""
+    # WP82c-4c: when the web last said this business's plan went live
+    # (calls on) and when it last said the plan ended (calls off). The
+    # newer stamp wins, so a late plan-end never undoes a re-subscribe.
+    # Records written before WP82c-4c have neither and are allowed until
+    # the web's first sync. The worker's own business ignores both.
+    calls_on_at: float = 0.0
+    calls_off_at: float = 0.0
+
+    @property
+    def calls_allowed(self) -> bool:
+        return float(self.calls_off_at or 0) <= float(self.calls_on_at or 0)
 
     @property
     def effective_caller_id(self) -> str:

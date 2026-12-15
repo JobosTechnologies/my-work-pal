@@ -103,6 +103,7 @@ through a thread-safe hop onto this driver's own event loop.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import sys
@@ -207,7 +208,8 @@ def is_served_business(record: Any, env: Mapping[str, str] | None = None) -> boo
     return not (flag_on(env) or str(env.get("MWP_NUMBER_POOL", "") or "").strip())
 
 
-def outbound_caller_id(record: Any, env: Mapping[str, str] | None = None) -> tuple[str | None, str]:
+def outbound_caller_id(record: Any, env: Mapping[str, str] | None = None, *,
+                       pool_status: str | None = None) -> tuple[str | None, str]:
     """The from-number for a business's calls to its owner (WP82c-4b).
 
     Returns (caller_id, why):
@@ -231,7 +233,7 @@ def outbound_caller_id(record: Any, env: Mapping[str, str] | None = None) -> tup
     if first:
         from .number_pool import pool_number_status
 
-        status = pool_number_status(first, env)
+        status = pool_status or pool_number_status(first, env)
         if status == "not_pool":
             return first, "own"
         why = "pool unreadable" if status == "unknown" else "pool number"
@@ -291,6 +293,10 @@ class SchedulerDriver:
         # threads (the daily loop's urgent step) can hand urgent
         # triggers to request_urgent safely.
         self._loop: asyncio.AbstractEventLoop | None = None
+        # WP82c-4c: set from any thread to stop this driver. Checked before
+        # every dial and between the steps of a tick, so a stopped driver
+        # never rings again, not even later in the same tick.
+        self.stopped = threading.Event()
         # WP23: in registry mode a driver serves ONE business, and its
         # calls present that business's own number as caller ID and
         # carry its business id in the dispatch metadata, so the worker
@@ -393,6 +399,8 @@ class SchedulerDriver:
         answering-machine verdict for the same room then counts as
         the same attempt, not a second one.
         """
+        if self.stopped.is_set():
+            raise DriverStopped()
         try:
             return await self._dial_number(reason, metadata=metadata)
         except OutboundRefused as exc:
@@ -845,26 +853,35 @@ class SchedulerDriver:
             return summary
         summary["status"] = "ran"
         self._refresh_rules()
-        await self._tick_morning(now, summary)
-        await self._tick_followups(now, summary)
-        await self._tick_attention(now, summary)
+        try:
+            for step in (self._tick_morning, self._tick_followups, self._tick_attention):
+                if self.stopped.is_set():
+                    raise DriverStopped()
+                await step(now, summary)
+        except DriverStopped:
+            summary["status"] = "stopped"
         return summary
 
     async def run(self, stop: asyncio.Event | None = None) -> None:
         """Tick on the interval until stopped. A failed tick never ends it."""
         self._loop = asyncio.get_running_loop()
-        while stop is None or not stop.is_set():
+        while (stop is None or not stop.is_set()) and not self.stopped.is_set():
             try:
                 await self.tick()
             except Exception:
                 logger.exception("scheduler driver: tick failed; continuing")
-            if stop is None:
-                await asyncio.sleep(self.tick_seconds)
-            else:
-                try:
-                    await asyncio.wait_for(stop.wait(), timeout=self.tick_seconds)
-                except asyncio.TimeoutError:
-                    pass
+            # Wait in short steps so a stop lands within a second.
+            waited = 0.0
+            while waited < self.tick_seconds and not self.stopped.is_set():
+                if stop is not None and stop.is_set():
+                    break
+                step = min(1.0, self.tick_seconds - waited)
+                await asyncio.sleep(step)
+                waited += step
+
+
+class DriverStopped(Exception):
+    """A stopped driver reached a dial or a tick step: nothing more runs."""
 
 
 # -- worker glue -----------------------------------------------------------------
@@ -1094,6 +1111,8 @@ def build_drivers_from_registry(
             continue  # a business with no owner phone has nobody to ring
         if skip_ids and record.business_id in skip_ids:
             continue  # WP82c-4b: already running; never re-open its bridge
+        if not is_served_business(record, env) and not record.calls_allowed:
+            continue  # WP82c-4c: its plan ended or isn't live
         try:
             caller_id, why = outbound_caller_id(record, env)
             if why == "skip":
@@ -1143,23 +1162,24 @@ def start_drivers_in_background(
     bridge_for: Callable[[Any], Any] | None = None,
     env: Mapping[str, str] | None = None,
     rescan_seconds: float = RESCAN_SECONDS,
+    forget_bridge: Callable[[str], None] | None = None,
 ) -> list[threading.Thread]:
     """Start every business's driver, each on its own thread and loop.
 
     Same safety shape as start_driver_in_background, per business: a
     driver that fails to build or start is logged and skipped while
-    the others — and the worker's live calls — carry on.
+    the others — and the worker's live calls — carry on. WP82c-4c: the
+    rescan also stops and restarts drivers whose business changed.
     """
-    started: set[str] = set()
-    threads = start_new_drivers(registry, started, bridge_for=bridge_for, env=env)
+    supervisor = DriverSupervisor(registry, bridge_for=bridge_for, env=env,
+                                  forget_bridge=forget_bridge)
+    threads = supervisor.rescan()
     if rescan_seconds and rescan_seconds > 0:
-        # WP82c-4b: a business that signs up after the worker started
-        # gets its driver at the next rescan, not at the next restart.
         def _watch() -> None:
             while True:
                 time.sleep(rescan_seconds)
                 try:
-                    start_new_drivers(registry, started, bridge_for=bridge_for, env=env)
+                    supervisor.rescan()
                 except Exception:  # noqa: BLE001
                     logger.warning("scheduler driver rescan failed", exc_info=True)
 
@@ -1186,6 +1206,157 @@ def _start_driver_thread(driver: SchedulerDriver) -> threading.Thread:
     return thread
 
 
+def _alive(thread: Any) -> bool:
+    is_alive = getattr(thread, "is_alive", None)
+    return bool(is_alive()) if callable(is_alive) else False
+
+
+def driver_fingerprint(record: Any, env: Mapping[str, str] | None = None) -> str | None:
+    """What a running driver was built from (WP82c-4c), or None when this
+    business should have no driver: no owner phone, calls off (its plan
+    ended or isn't live), or no honest number to call from. Raises
+    LookupError when the pool can't be read, so a pool blip changes
+    nothing."""
+    if not getattr(record, "owner_phone", ""):
+        return None
+    if not is_served_business(record, env) and not record.calls_allowed:
+        return None
+    explicit = str(getattr(record, "caller_id", "") or "").strip()
+    number = str(getattr(record, "number", "") or "").strip()
+    first = explicit or number
+    status = None
+    if first:
+        from .number_pool import pool_number_status
+
+        status = pool_number_status(first, env)
+        if status == "unknown":
+            raise LookupError("pool unreadable")
+    # The same pool read decides the caller ID, so a blip between two reads
+    # can't flip the fingerprint and restart the driver.
+    caller_id, why = outbound_caller_id(record, env, pool_status=status)
+    if why == "skip":
+        return None
+    return json.dumps({
+        "phone": record.owner_phone, "caller_id": caller_id,
+        "root": record.workspace_root, "owner": record.owner_name,
+        "business": record.business_name, "assistant": record.assistant_name,
+        "tz": record.timezone, "rules": record.call_rules_section(),
+    }, sort_keys=True, default=str)
+
+
+class DriverSupervisor:
+    """Keeps one driver per eligible business in step with the registry.
+
+    Each rescan (WP82c-4c):
+    - stops the driver of a business removed, whose calls are off, or whose
+      fingerprint changed (owner phone, caller ID, call rules...);
+    - starts a replacement only once the old driver's thread has finished,
+      so two drivers for one business never run at once (if it hasn't,
+      the next rescan tries again);
+    - restarts a driver whose thread died;
+    - leaves a business alone when the pool can't be read (no restarts on
+      a blip).
+    A stopped driver never dials again: it checks its stop before every
+    dial and between the steps of a tick.
+    """
+
+    def __init__(self, registry: Any, *, bridge_for: Callable[[Any], Any] | None = None,
+                 env: Mapping[str, str] | None = None,
+                 start: Callable[[SchedulerDriver], Any] = _start_driver_thread,
+                 forget_bridge: Callable[[str], None] | None = None) -> None:
+        self._registry = registry
+        self._bridge_for = bridge_for
+        self._env = env
+        self._start = start
+        self._forget_bridge = forget_bridge
+        self.running: dict[str, dict[str, Any]] = {}
+        self.stopping: dict[str, list[Any]] = {}
+        self._lock = threading.Lock()
+
+    def _stop(self, business_id: str, why: str, *, drop_bridge: bool) -> None:
+        entry = self.running.pop(business_id)
+        entry["driver"].stopped.set()
+        self.stopping.setdefault(business_id, []).append(entry["thread"])
+        logger.info("scheduler driver for business %s stopping (%s)", business_id, why)
+        if drop_bridge and self._forget_bridge is not None:
+            try:
+                self._forget_bridge(business_id)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def rescan(self) -> list[Any]:
+        with self._lock:
+            return self._rescan()
+
+    def _rescan(self) -> list[Any]:
+        env = os.environ if self._env is None else self._env
+        settings = resolve_driver_settings(env)
+        try:
+            outbound = resolve_outbound_config(env)
+        except Exception:  # noqa: BLE001
+            return []
+        on = settings.enabled and outbound.provisioned
+        try:
+            records = {r.business_id: r for r in self._registry.all()}
+        except Exception:  # noqa: BLE001
+            logger.warning("scheduler drivers: registry unreadable; nothing changed")
+            return []
+        wanted: dict[str, str] = {}
+        unsure: set[str] = set()
+        for bid, record in records.items():
+            if not on:
+                continue
+            try:
+                fp = driver_fingerprint(record, env)
+            except LookupError:
+                unsure.add(bid)
+                continue
+            except Exception:  # noqa: BLE001
+                logger.warning("scheduler driver for business %s: settings unreadable", bid)
+                unsure.add(bid)
+                continue
+            if fp is not None:
+                wanted[bid] = fp
+        for bid in list(self.running):
+            if bid in unsure:
+                continue
+            entry = self.running[bid]
+            if bid not in records:
+                self._stop(bid, "business removed", drop_bridge=True)
+            elif bid not in wanted:
+                self._stop(bid, "calls off", drop_bridge=False)
+            elif wanted[bid] != entry["fp"]:
+                old_root = json.loads(entry["fp"]).get("root")
+                self._stop(bid, "settings changed",
+                           drop_bridge=old_root != records[bid].workspace_root)
+            elif not _alive(entry["thread"]) and entry.get("real", True):
+                self.running.pop(bid)  # its thread died: start it again below
+                logger.warning("scheduler driver for business %s had stopped; restarting", bid)
+        for bid in list(self.stopping):
+            self.stopping[bid] = [t for t in self.stopping[bid] if _alive(t)]
+            if not self.stopping[bid]:
+                del self.stopping[bid]
+        started: list[Any] = []
+        for bid, fp in wanted.items():
+            if bid in self.running or bid in self.stopping:
+                continue  # running, or its old driver hasn't finished yet
+            record = records[bid]
+            try:
+                caller_id, _why = outbound_caller_id(record, env)
+                driver = _driver_for_record(record, caller_id, bridge_for=self._bridge_for,
+                                            dial=None, outbound=outbound,
+                                            driver_settings=settings)
+                thread = self._start(driver)
+            except Exception:  # noqa: BLE001
+                logger.warning("scheduler driver for business %s failed to build", bid,
+                               exc_info=True)
+                continue
+            self.running[bid] = {"fp": fp, "driver": driver, "thread": thread,
+                                 "real": hasattr(thread, "is_alive")}
+            started.append(thread)
+        return started
+
+
 def start_new_drivers(
     registry: Any,
     started: set[str],
@@ -1194,14 +1365,8 @@ def start_new_drivers(
     env: Mapping[str, str] | None = None,
     start: Callable[[SchedulerDriver], threading.Thread] = _start_driver_thread,
 ) -> list[threading.Thread]:
-    """Start a driver for each business that has none yet (WP82c-4b).
-
-    ``started`` holds the business ids already running and is updated in
-    place. A business whose driver was skipped (no owner phone, no
-    honest caller ID) is looked at again at the next rescan. Drivers
-    already running keep the settings they started with; picking up a
-    changed owner phone or a removed business is a gap (WP82c-4c).
-    """
+    """WP82c-4b's add-only pass, kept for callers that track ids themselves.
+    New code uses DriverSupervisor, which also stops and restarts."""
     threads: list[threading.Thread] = []
     try:
         drivers = build_drivers_from_registry(

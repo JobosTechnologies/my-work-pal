@@ -115,6 +115,7 @@ import time
 import urllib.error
 
 _log = logging.getLogger("web_auth")
+CALLS_GATE_RESEND_SECONDS = 24 * 3600  # WP82c-4c: heals a worker rollback
 import urllib.parse
 import urllib.request
 import uuid
@@ -562,6 +563,10 @@ class WorkerApiClient:
         """WP44: register + create this business on the worker."""
         return self._call("POST", "/internal/provision", payload,
                           timeout=WORKER_PROVISION_TIMEOUT_SECONDS)
+
+    def calls_gate(self, body: dict) -> tuple[int, dict]:
+        """WP82c-4c: a plan went live (calls on) or ended (calls off)."""
+        return self._call("POST", "/internal/calls-gate", body)
 
     def release_phone_line(self, body: dict) -> tuple[int, dict]:
         """WP82c-2: a plan ended; the worker gives the number back."""
@@ -1477,7 +1482,7 @@ class AuthService:
             public_base_url=config.public_base_url,
             store=self.store,
             http=stripe_http,
-            on_live=self.retry_phone_line,
+            on_live=self.plan_live,
             on_ended=self.plan_ended,
         )
         # Boot on a fresh volume must just work: create the roots.
@@ -2162,6 +2167,14 @@ class AuthService:
         else:
             business.update(merge(business))
             self.store.save_business(owner_id, business)
+        if status == "done" and business_id:
+            # WP82c-4c: a new record starts with calls on; say the plan's word
+            # now, not at the next sweep (a Free signup gets no calls meanwhile).
+            try:
+                latest = self.store.business_by_id(owner_id, business_id) or business
+                self._sync_one_gate(owner_id, latest, time.time())
+            except Exception:  # noqa: BLE001 - the sweep resends
+                pass
         return status == "done"
 
     # -- WP82c-2: the number goes back when a plan ends -------------------
@@ -2173,6 +2186,9 @@ class AuthService:
         back in the background: the webhook never waits on the worker. The
         sweep and the sign-in retry back it up."""
         ended = float(ended_at if ended_at is not None else time.time())
+        # WP82c-4c: calls stop whatever the line's state (no number, Free,
+        # a hand-made line): the worker keeps the newer of on and off.
+        self._quiet_calls_gate(owner_id, business_id, on=False, at=ended)
 
         def merge(current: dict) -> dict:
             line = current.get("phone_line") or {}
@@ -2188,6 +2204,91 @@ class AuthService:
             return
         threading.Thread(target=self._quiet_release, args=(owner_id, business_id, ended),
                          name="phone-line-release", daemon=True).start()
+
+    def plan_live(self, owner_id: str, business_id: str) -> None:
+        """WP82c-4c: a plan went live (trial or paid): calls back on, then
+        the number claim as before."""
+        self._quiet_calls_gate(owner_id, business_id, on=True, at=time.time())
+        self.retry_phone_line(owner_id, business_id)
+
+    def _quiet_calls_gate(self, owner_id: str, business_id: str, *, on: bool,
+                          at: float) -> None:
+        threading.Thread(target=self.send_calls_gate, args=(owner_id, business_id),
+                         kwargs={"on": on, "at": at}, name="calls-gate",
+                         daemon=True).start()
+
+    def send_calls_gate(self, owner_id: str, business_id: str, *, on: bool,
+                        at: float) -> bool:
+        """Tell the worker whether this business's calls are on, stamped with
+        when. Never raises. Records what was sent, so the sweep resends only
+        what the worker hasn't had."""
+        if not business_id:
+            return False
+        client = self._deployment_worker(business_id)
+        if client is None:
+            return False
+        body = {"business_id": business_id, "account": _account_tag(owner_id),
+                "on": bool(on), "at": float(at)}
+        try:
+            code, _payload = client.calls_gate(body)
+        except Exception as exc:  # noqa: BLE001 - unreachable: the sweep resends
+            _log.warning("calls gate for %s not sent (%s)", business_id, type(exc).__name__)
+            return False
+        # 200 is the answer; 400 and 403 (a bad body, another account's
+        # business) are final and never resent. Anything else (a 404 from a
+        # worker older than WP82c-4c, a 401 token mismatch, a 503) is resent
+        # by the sweep.
+        sent = code in (200, 400, 403)
+        if code == 200 and isinstance(_payload, dict) and \
+                _payload.get("reason") == "unknown_business":
+            # The worker hasn't registered it yet: resend, or a record made
+            # later would start with calls on and stay that way.
+            sent = False
+
+        def merge(current: dict) -> dict:
+            last = current.get("calls_gate") or {}
+            if float(last.get("at") or 0) > float(at):
+                return {}  # a newer word was already recorded
+            return {"calls_gate": {"on": bool(on), "at": float(at), "sent": sent,
+                                   "sent_at": time.time() if sent else 0.0}}
+
+        try:
+            self.store.update_business_keys(owner_id, business_id, merge)
+        except Exception:  # noqa: BLE001
+            pass
+        if code != 200:
+            _log.warning("calls gate for %s: worker answered %s%s", business_id, code,
+                         "" if sent else "; the sweep resends")
+        return sent
+
+    def sync_calls_gates(self, owner_id: str) -> None:
+        """The sweep's half (WP82c-4c): every business's calls follow its plan
+        (trial or paid: on; anything else: off). Sent when the worker hasn't
+        had this word yet; the first sweep after deploy brings every older
+        business in line."""
+        # Stamped with when billing was read, not when it is sent: a webhook
+        # that lands meanwhile carries a later stamp and wins at the worker.
+        read_at = time.time()
+        try:
+            businesses = self.store.businesses_for(owner_id)
+        except Exception:  # noqa: BLE001
+            return
+        for business in businesses:
+            self._sync_one_gate(owner_id, business, read_at)
+
+    def _sync_one_gate(self, owner_id: str, business: dict, read_at: float) -> None:
+        """Send this business's calls word unless the worker already has it.
+        Resent once a day anyway, so a worker rolled back and redeployed
+        (which drops the word) is brought back in line by itself."""
+        business_id = str(business.get("business_id") or "")
+        if not business_id:
+            return
+        wanted = _number_wanted(business)
+        last = business.get("calls_gate") or {}
+        fresh = time.time() - float(last.get("sent_at") or 0) < CALLS_GATE_RESEND_SECONDS
+        if last.get("sent") and bool(last.get("on")) == wanted and fresh:
+            return
+        self.send_calls_gate(owner_id, business_id, on=wanted, at=read_at)
 
     def _quiet_release(self, owner_id: str, business_id: str, ended_at: float) -> None:
         try:
@@ -2326,6 +2427,12 @@ class AuthService:
             return
         for owner_id in owner_ids:
             self.retry_releases(owner_id)
+        # WP82c-4c: calls follow each business's plan.
+        for owner_id in owner_ids:
+            try:
+                self.sync_calls_gates(owner_id)
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("calls gate sweep failed (%s)", type(exc).__name__)
         # WP82c-5: then cap refusals due their daily retry (after the
         # releases: each try can wait on the worker).
         for owner_id in owner_ids:
