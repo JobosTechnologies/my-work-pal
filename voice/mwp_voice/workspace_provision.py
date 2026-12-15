@@ -71,6 +71,8 @@ _STRING_FIELDS = {
     "number_choice": 40,
     "plan_interest": 20,
     "timezone": 60,
+    # WP82b-2b: the opaque account tag (a hash); _register checks its shape.
+    "account": 64,
 }
 
 # The WP33 scope set, in the widened template's order. The generated
