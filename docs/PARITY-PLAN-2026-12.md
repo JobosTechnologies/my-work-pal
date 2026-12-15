@@ -4184,9 +4184,35 @@ Until both run: built, not proven.
 | Gap | WP | Date |
 |---|---|---|
 | The inbox scan job's token choice could follow a process-wide setting | WP84 | fixed in this package (the token comes from each business's own config) |
-| Two calls refreshing the Google sign-in at once can overwrite each other's file (fixed temporary name) | WP84b | target 2027-01-05 |
-| With several businesses on one worker, a process-wide `MWP_GOOGLE_TOKEN_PATH` would let another business's call use the pilot's Gmail. `MWP_MULTI_BUSINESS` stays off in production until this closes | WP84b | target 2027-01-05, before `MWP_MULTI_BUSINESS` goes on |
+| Two calls refreshing the Google sign-in at once can overwrite each other's file (fixed temporary name) | WP84b | built 2026-12-15 (see the WP84b section) |
+| With several businesses on one worker, a process-wide `MWP_GOOGLE_TOKEN_PATH` would let another business's call use the pilot's Gmail | WP84b | built 2026-12-15 (see the WP84b section); no longer blocks `MWP_MULTI_BUSINESS` once WP84b is deployed and its staging proof and the pilot-brief check pass. Other open blockers on `MWP_MULTI_BUSINESS` still apply |
 | The scope check accepts any Gmail scope, so a sign-in without read access shows "connected" | WP84c | target 2027-01-12 |
+
+### WP84b: each business reads Google with its own sign-in, and a refresh never corrupts the file (built 2026-12-15)
+
+**What changed (worker only, no new switch).**
+- **With several businesses on one worker (`MWP_MULTI_BUSINESS=1`), another business never falls back to the served business's sign-in.** For a business whose workspace is not the worker's own (`MWP_WORKSPACE_DIR`), the Google helper ignores the worker's `MWP_GOOGLE_TOKEN_PATH` and `MWP_CONNECTIONS_CONFIG` for the token, always names that business's own sign-in file, and starts the Google child process without `MWP_GOOGLE_TOKEN_PATH`. With no sign-in of its own, the read fails as "not signed in" and the brief says it couldn't reach email; it never reads the pilot's inbox.
+- **The pilot can't lose its own sign-in over how its path is written.** A workspace counts as the worker's own if its root resolves to `MWP_WORKSPACE_DIR`, or if the worker's `MWP_GOOGLE_TOKEN_PATH` file sits inside it.
+- **With multi-business off (production today), nothing changes.**
+- **Saving a refreshed sign-in uses a unique temporary file per writer**, then one atomic rename. Two calls refreshing at once can no longer rename each other's half-written file into place. A failed write leaves the old file whole and no temporary file behind. This part applies everywhere.
+
+**Deploy.** Worker only, after #85 is on the worker. No new variables. Rollback: redeploy the last good `railway-worker` commit; no state changes. Before `MWP_MULTI_BUSINESS` ever goes on, RoseDen or MetaMuse confirms on the live worker that the pilot's `paths.project_root` (company.yaml) resolves to `MWP_WORKSPACE_DIR`, or that `MWP_GOOGLE_TOKEN_PATH` points inside the pilot workspace.
+
+**Proof (MetaMuse).**
+- Staging worker with `MWP_MULTI_BUSINESS=1` and `MWP_GOOGLE_TOKEN_PATH` set to business A's absolute sign-in path, the way production sets it (RoseDen confirms). A stands in for the pilot.
+- B with no sign-in: B's brief says it couldn't reach email, and the log's `expected a token at` names B's workspace. B with its own dummy Google sign-in: B's brief shows B's test email and none of A's.
+- A's brief still reads A's inbox.
+- With A's access token forced to expire, two calls to A at the same moment both finish. The sign-in file is valid JSON, and no `*.tmp` files remain in its folder.
+- After the production worker deploy: the pilot's next real brief reads the owner's email (MetaMuse checks the call or the log).
+Until these run: built, not proven.
+
+**Gaps.**
+
+| Gap | WP | Date |
+|---|---|---|
+| The calendar-manager skill's own scan (`calendar_scan.py`) starts `google_api.py` without the per-business rule. It is not on the worker's call or brief path today | WP84c | target 2027-01-12, with the scope check |
+| Another business's Google child process still inherits the worker's `MWP_CONNECTIONS_CONFIG` (only the OAuth client names are read from it; the sign-in path is overridden) | WP84c | target 2027-01-12 |
+| Service-account writes (`GOOGLE_SERVICE_ACCOUNT_JSON` / `GOOGLE_SERVICE_ACCOUNT_PATH`: drafts, calendar with Meet, contacts) are worker-wide. A non-served business whose config names a `delegate_email` would act through the served business's delegation. `MWP_MULTI_BUSINESS` stays off until this closes | WP84d | target 2027-01-19 |
 
 ## Deliberately later
 
