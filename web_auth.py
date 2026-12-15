@@ -2273,9 +2273,13 @@ class AuthService:
                                "hold_until": str(payload.get("hold_until") or "")[:40]}})
             return "released"
         if code == 200 and isinstance(payload, dict) and payload.get("reason") == "stale":
-            # A live plan asked for the number after this plan ended (it was
-            # restarted): leave the line alone.
-            return "kept"
+            # A claim stamped the number as wanted after this plan ended. Stripe
+            # just said no plan is live, so that claim was a late one (a slow
+            # provision), not a restart: release again from now. The next try
+            # re-checks Stripe first, so a real restart still keeps it.
+            mark({"status": "release_due", "number": str(line.get("number") or ""),
+                  "ended_at": time.time()})
+            return "due"
         if code in (200, 400):
             # A final answer (nothing held, the served business, a hand-made
             # line...): stop asking. The app shows the plan line. A 401/403

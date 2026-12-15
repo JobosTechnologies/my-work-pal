@@ -7635,7 +7635,8 @@ Sample Co</div>
       if (!iso) return '';
       var d = new Date(iso);
       if (isNaN(d.getTime())) return '';
-      return d.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+      // WP82c-3: UTC, like the phone-line hint, so one trial date shows.
+      return d.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' });
     }
     function makeButton(label, primary, onClick){
       var b = document.createElement('button');

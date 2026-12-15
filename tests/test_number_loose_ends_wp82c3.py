@@ -154,13 +154,44 @@ def test_a_second_ended_event_leaves_an_on_hold_line_alone(web):
     assert web.worker.calls_to("/internal/phone-line/release") == []
 
 
-def test_a_stale_answer_leaves_the_line_alone(web):
+def test_a_late_claim_never_keeps_a_cancelled_business_wired(web):
+    # Security review: a slow provision stamped "wanted" after the plan
+    # ended, so the worker answers "stale". Stripe says no plan is live, so
+    # the release is retried from now and the next try gives it back.
     _cookie, owner_id, business = _held_trial(web)
     _stripe(web, [])
+    business["phone_line"] = {"status": "release_due", "number": N1, "ended_at": 1.0}
+    web.service.store.save_business(owner_id, business)
     web.worker.release_result = (200, {"released": False, "reason": "stale"})
-    assert web.service.release_phone_line(owner_id, business["business_id"]) == "kept"
+    assert web.service.release_phone_line(owner_id, business["business_id"]) == "due"
     _owner, after = _ids_of(web)
-    assert after["phone_line"] == {"status": "held", "number": N1}
+    assert after["phone_line"]["status"] == "release_due"
+    assert after["phone_line"]["ended_at"] > 1.0
+    web.worker.release_result = (200, {"released": True, "number": N1,
+                                       "hold_until": "2027-03-14T00:00:00+00:00"})
+    web.service.sweep_phone_lines()
+    assert _ids_of(web)[1]["phone_line"]["status"] == "on_hold"
+
+
+def test_a_real_restart_keeps_the_number(web):
+    _cookie, owner_id, business = _held_trial(web)
+    business["phone_line"] = {"status": "release_due", "number": N1, "ended_at": 1.0}
+    web.service.store.save_business(owner_id, business)
+    _stripe(web, [{"id": "sub_B", "status": "active"}])
+    assert web.service.release_phone_line(owner_id, business["business_id"]) == "kept"
+    assert web.worker.calls_to("/internal/phone-line/release") == []
+
+
+def test_a_late_failed_payment_or_checkout_never_writes_back_an_old_phone_line(web):
+    _cookie, owner_id, business = _held_trial(web)
+    latest = web.service.store.business_by_id(owner_id, business["business_id"])
+    latest["phone_line"] = {"status": "on_hold", "number": N1}
+    web.service.store.save_business(owner_id, latest)
+    billing = web.service.billing
+    billing._find = lambda _c: (owner_id, dict(business))  # an old copy
+    billing._apply_payment_failed({"customer": "cus_1"})
+    billing._apply_checkout_completed({"customer": "cus_1"})
+    assert _ids_of(web)[1]["phone_line"]["status"] == "on_hold"
 
 
 def test_a_late_webhook_never_writes_back_an_old_phone_line(web):
@@ -224,3 +255,52 @@ def test_the_app_carries_the_new_lines(web):
             "Until it comes, call WorkPal from the app.") in text
     assert "Taking longer than usual." in text
     assert "While your plan runs, this number stays yours." in text
+
+
+def test_two_releases_at_once_end_on_hold_with_one_worker_call(web):
+    _cookie, owner_id, business = _held_trial(web)
+    _stripe(web, [])
+    gate = threading.Event()
+    entered = threading.Event()
+    inner = web.worker
+
+    def worker(method, url, token, body, timeout):
+        if url.endswith("/internal/phone-line/release"):
+            entered.set()
+            gate.wait(5)
+        return inner(method, url, token, body, timeout)
+    web.service._worker_http = worker
+    results = []
+    first = threading.Thread(target=lambda: results.append(
+        web.service.release_phone_line(owner_id, business["business_id"])))
+    first.start()
+    assert entered.wait(5)
+    # The sweep (or /api/me) asks while the first is still with the worker.
+    results.append(web.service.release_phone_line(owner_id, business["business_id"]))
+    gate.set()
+    first.join(5)
+    assert sorted(results) == ["due", "released"]
+    assert len(inner.calls_to("/internal/phone-line/release")) == 1
+    assert _ids_of(web)[1]["phone_line"]["status"] == "on_hold"
+
+
+def test_two_plan_end_events_at_once_make_one_release(web):
+    _cookie, owner_id, business = _held_trial(web)
+    _stripe(web, [])
+    gate = threading.Event()
+    entered = threading.Event()
+    inner = web.worker
+
+    def worker(method, url, token, body, timeout):
+        if url.endswith("/internal/phone-line/release"):
+            entered.set()
+            gate.wait(5)
+        return inner(method, url, token, body, timeout)
+    web.service._worker_http = worker
+    web.service.plan_ended(owner_id, business["business_id"], ended_at=10.0)
+    assert entered.wait(5)
+    web.service.plan_ended(owner_id, business["business_id"], ended_at=11.0)
+    gate.set()
+    assert _wait_for(lambda: _ids_of(web)[1]["phone_line"]["status"] == "on_hold")
+    threading.Event().wait(0.2)
+    assert len(inner.calls_to("/internal/phone-line/release")) == 1

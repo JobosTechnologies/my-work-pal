@@ -421,7 +421,7 @@ class BillingService:
             customer_id = created["id"]
             billing["stripe_customer_id"] = customer_id
             business["billing"] = billing
-            self._store.save_business(owner_id, business)
+            self._save_billing(owner_id, business)
         # WP82a-3b: check and mark the trial offer under one lock per
         # account, so two checkouts for two businesses at once can't both
         # include a trial. Marked even with one business, so a business
@@ -437,7 +437,7 @@ class BillingService:
                 # Which Checkout holds it is recorded once Stripe names it.
                 raw.pop("trial_offer_session", None)
                 business["billing"] = raw
-                self._store.save_business(owner_id, business)
+                self._save_billing(owner_id, business)
                 marked = True
         extra: dict = {}
         if offer:
@@ -479,7 +479,7 @@ class BillingService:
             raw = business.get("billing")
             if isinstance(raw, dict):
                 raw["trial_offer_session"] = str(session["id"])
-                self._store.save_business(owner_id, business)
+                self._save_billing(owner_id, business)
         return 200, {"url": session["url"]}
 
     def _clear_offer(self, owner_id: str, business: dict, marked: bool) -> None:
@@ -489,7 +489,7 @@ class BillingService:
         raw = business.get("billing")
         if isinstance(raw, dict) and raw.pop("trial_offered_at", None) is not None:
             raw.pop("trial_offer_session", None)
-            self._store.save_business(owner_id, business)
+            self._save_billing(owner_id, business)
 
     # -- the billing portal -------------------------------------------------
 
@@ -640,16 +640,7 @@ class BillingService:
         if ending and sub_id:
             billing["ended_subscription_ids"] = (ended_ids + [sub_id])[-10:]
         business["billing"] = billing
-        # WP82c-3: the release now runs beside later webhooks; write only the
-        # billing and plan keys, never a stale phone line.
-        keys = {"billing": billing}
-        if "plan" in business:
-            keys["plan"] = business["plan"]
-        updater = getattr(self._store, "update_business_keys", None)
-        if updater is not None and business.get("business_id"):
-            updater(owner_id, str(business["business_id"]), lambda _c: keys)
-        else:
-            self._store.save_business(owner_id, business)
+        self._save_billing(owner_id, business)
         if ending and self._on_ended is not None and business.get("business_id"):
             try:
                 self._on_ended(owner_id, str(business["business_id"]),
@@ -662,6 +653,19 @@ class BillingService:
                 self._on_live(owner_id, str(business["business_id"]))
             except Exception:  # noqa: BLE001 - never fail a webhook
                 pass
+
+    def _save_billing(self, owner_id: str, business: dict) -> None:
+        """WP82c-3: billing writes change only the billing and plan keys of
+        the latest record. A phone-line release runs beside later webhooks
+        and checkouts; a whole stale record written back would undo it."""
+        keys: dict = {"billing": business.get("billing")}
+        if "plan" in business:
+            keys["plan"] = business["plan"]
+        updater = getattr(self._store, "update_business_keys", None)
+        if updater is not None and business.get("business_id"):
+            updater(owner_id, str(business["business_id"]), lambda _c: keys)
+        else:
+            self._store.save_business(owner_id, business)
 
     def _apply_checkout_expired(self, session: dict) -> bool:
         """An abandoned Checkout frees the trial hold it placed (WP82a-3b)."""
@@ -677,7 +681,7 @@ class BillingService:
                 and session.get("id") and raw.get("trial_offer_session") == session.get("id")):
             raw.pop("trial_offered_at", None)
             raw.pop("trial_offer_session", None)
-            self._store.save_business(owner_id, business)
+            self._save_billing(owner_id, business)
         return True
 
     def _apply_checkout_completed(self, session: dict) -> bool:
@@ -692,7 +696,7 @@ class BillingService:
         if subscription_id:
             billing["stripe_subscription_id"] = subscription_id
         business["billing"] = billing
-        self._store.save_business(owner_id, business)
+        self._save_billing(owner_id, business)
         # The session alone does not carry the plan or the trial
         # dates — the subscription does. Fetch it back and apply it;
         # if the fetch fails, the subscription's own events (created
@@ -717,5 +721,5 @@ class BillingService:
         if billing.get("stripe_subscription_id"):
             billing["billing_status"] = "past_due"
             business["billing"] = billing
-            self._store.save_business(owner_id, business)
+            self._save_billing(owner_id, business)
         return True

@@ -3442,7 +3442,7 @@ Until then: built, not proven.
 | Registry writes across processes under one lock; LiveKit list pagination | WP82c-2 built 2026-12-14 | see WP82c-2 |
 | Numbers bought automatically instead of by the operator | WP82c-4 (renumbered from WP82c-3 on 2026-12-14; Telnyx paid account or a LiveKit purchase API; needs the owner's credentials) | target 2027-01-15 |
 | WorkPal calling the owner (scheduled brief call, urgent calls); MyCo does this today | WP82c-4 (same; RoseDen first checks whether LiveKit numbers can dial out) | target 2027-01-15, the owner to confirm the date |
-| The owner picks an area code | WP82c-4 | target 2027-01-31 |
+| The owner picks an area code | WP82c-6 (renumbered from WP82c-4 on 2026-12-14) | target 2027-01-31 |
 | What a number costs inside the flat price | pricing decision, no WP | before public launch |
 
 ### WP82c-2: a business number's whole life (built 2026-12-14, not proven)
@@ -3559,7 +3559,9 @@ Built on #74. Behind `MWP_NUMBER_POOL` and `MWP_MULTI_BUSINESS`; no new switch.
 4. **After a week of waiting** Settings says "Your number is taking longer than
    usual. Nothing to do on your side. Until it comes, call WorkPal from the
    app." Cards say "Taking longer than usual." The pill and sidebar keep "On
-   its way". The day the wait began survives retries.
+   its way". The day the wait began survives retries. Lines already waiting
+   at deploy have no start day yet; theirs starts at the next claim retry,
+   so the first notices come at least 7 days after deploy.
 5. **A trial ending within 3 days** with a number held: "Your trial ends March
    14. While your plan runs, this number stays yours." (product's line: true
    whether or not the owner already cancelled, which the web can't see). App
@@ -3579,8 +3581,11 @@ rollback a cooling number falls back to the account rule.
 
 **Proof (MetaMuse, staging, staging-only numbers).** Cancel a trial: Stripe's
 dashboard shows the webhook answered fast, and the number goes on hold within
-a minute. Kill the worker mid-release, restart the plan: the same number
-answers again; end the plan again: it releases cleanly. Two businesses on one
+a minute. With the worker stopped, end a plan: the webhook still answers 200
+at once, Settings shows the on-hold line pending, and the sweep releases the
+number once the worker is back. Set a business's pool entry to `releasing`
+by hand (a repeatable stand-in for a crash mid-release), restart the plan:
+the same number answers again; end the plan again: it releases cleanly. Two businesses on one
 account: cancel A, B signs up and gets a different number, A restarts and
 gets its old one. Set a pending line's `since` back 8 days: Settings shows the
 "taking longer" line. A trial ending within 3 days shows the heads-up. After
@@ -3592,6 +3597,9 @@ both deploys the pilot number still answers. Until then: built, not proven.
 |---|---|---|
 | Mention the trial end on the scheduled call, where the owner is | WP82c-4 (needs WorkPal calling the owner) | target 2027-01-15 |
 | Our own trial-ending email, if RoseDen can't confirm Stripe's is on | WP82c-5 | the week of 2027-01-04 |
+| A business refused at the account cap only because a sister business's number was cooling is not retried after the 90 days (the cap refusal is final today) | WP82c-5 | the week of 2027-01-04 |
+| The week-long wait clock restarts after a "live after all" bounce or a refused-to-pending change | WP82c-5 | the week of 2027-01-04 |
+| A trial set to cancel shows the same reassuring line (the web doesn't read Stripe's `cancel_at_period_end`); add a Needs you item "Your trial ends March 14 and your number goes on hold." with "Keep your plan" | WP82c-5 | the week of 2027-01-04 |
 
 ## Deliberately later
 
