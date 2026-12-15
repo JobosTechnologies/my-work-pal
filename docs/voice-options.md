@@ -24,7 +24,7 @@ default voice below is appended.
 
 **Default since WP85 (2026-12-15): Amanda** — `cartesia/sonic-3:b60048c2-abb5-43fa-b403-90dce232e55e`.
 The owner moved off Jacqueline. The app's menu is the catalogue in
-`voice/mwp_voice/voice_config.py` (`VOICES`): Amanda, Allie, Charlotte,
+`voice/mwp_voice/voice_config.py` (`VOICES`): Amanda, Allie, Blake, Charlotte,
 Alistair, Aarti, Krishna, Anele, Pieter. Jacqueline stays only for a
 business that already chose her. A Settings choice is stored as the bare
 voice id. `MWP_TTS_VOICE` / `MWP_TTS_MODEL` on the worker pin the
@@ -56,6 +56,7 @@ catalogue as mirrored by SLNG and SignalWire.
 | Jacqueline | `9626c31c-bec5-4cca-baa8-f8ba9e84c8bc` | American | Female | **Pilot default.** Confident, natural. |
 | Amanda — Warm Guide | `b60048c2-abb5-43fa-b403-90dce232e55e` | American | Female | Inviting, approachable; the warmest description in the catalogue. |
 | Allie — Natural Conversationalist | `2747b6cf-fa34-460c-97db-267566918881` | American | Female | Built for natural conversational support. |
+| Blake | `a167e0f3-df7e-4d52-a9c3-f949145efdab` | American | Male | "Energetic American adult male" in LiveKit's Cartesia page, as `cartesia/sonic-3:a167e0f3-df7e-4d52-a9c3-f949145efdab` (checked 2026-12-15). In the menu since WP85b. |
 | British Lady | `79a125e8-cd45-4c13-8a67-188112f4dd22` | British | Female | |
 | Charlotte — Heiress | `71a7ad14-091c-4e8e-a314-022ece01c121` | British | Female | Elegant, young adult. |
 | Confident British Man | `63ff761f-c1e8-414b-b969-d1833d1c870c` | British | Male | |

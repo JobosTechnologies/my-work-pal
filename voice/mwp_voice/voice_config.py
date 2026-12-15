@@ -158,12 +158,10 @@ _MODES = ("scripted", "free")
 # voices the app offers (its settings keys, or the wizard's labels for
 # the same four), a bare Cartesia voice id, or a full model string
 # ("cartesia/sonic-3:{id}", "deepgram/aura-2:{voice}", ...). The named
-# voices are the four the owner auditioned on 2026-11-29; their ids
-# are Cartesia's library ids as recorded in docs/voice-options.md.
-# "allen" (Male · American) is the one gap: its preview clip exists,
-# but the full Cartesia id was never recorded in this repo, so the
-# name resolves to no voice (a warning is logged) until the id is
-# added here — inventing an id would speak in a stranger's voice.
+# voices are the catalogue below (WP85); their ids are Cartesia's
+# library ids as recorded in docs/voice-options.md. Never invent an id:
+# it would speak in a stranger's voice. "allen" (Male · American) had no
+# id until WP85b; it now speaks Blake.
 
 DEFAULT_ASSISTANT_NAME = "Pal"
 
@@ -177,6 +175,10 @@ VOICES: tuple[dict[str, str], ...] = (
      "model": "cartesia/sonic-3", "id": DEFAULT_TTS_VOICE},
     {"key": "allie", "label": "Allie, female, American",
      "model": "cartesia/sonic-3", "id": "2747b6cf-fa34-460c-97db-267566918881"},
+    # WP85b: LiveKit's Cartesia page lists Blake ("Energetic American adult
+    # male", cartesia/sonic-3:a167e0f3-df7e-4d52-a9c3-f949145efdab), checked 2026-12-15.
+    {"key": "blake", "label": "Blake, male, American",
+     "model": "cartesia/sonic-3", "id": "a167e0f3-df7e-4d52-a9c3-f949145efdab"},
     {"key": "charlotte", "label": "Charlotte, female, British",
      "model": "cartesia/sonic-3", "id": "71a7ad14-091c-4e8e-a314-022ece01c121"},
     {"key": "alistair", "label": "Alistair, male, British",
@@ -199,8 +201,8 @@ _ALL_VOICES = VOICES + RETIRED_VOICES
 VOICE_BY_KEY: dict[str, dict[str, str]] = {v["key"]: v for v in _ALL_VOICES}
 
 # Choices stored before WP85 -> the voice they speak. "allen" / "Male ·
-# American" never had a voice id (there is no verified male American
-# voice yet, WP85b): they speak the default, and the app says so.
+# American" never had a voice id; since WP85b they speak Blake, the male
+# American voice, and the app says so once.
 # "female-nigerian" was always Anele (South African); Cartesia has no
 # Nigerian voice (WP85c).
 LEGACY_VOICE_KEYS: dict[str, str] = {
@@ -208,12 +210,12 @@ LEGACY_VOICE_KEYS: dict[str, str] = {
     "Male · British": "alistair",
     "female-nigerian": "anele",
     "Female · Nigerian": "anele",
-    "allen": "amanda",
-    "Male · American": "amanda",
+    "allen": "blake",
+    "Male · American": "blake",
 }
 # Legacy choice -> the note the app shows until the owner picks again.
 VOICE_NOTES: dict[str, str] = {
-    "allen": "no_male_american", "Male · American": "no_male_american",
+    "allen": "now_blake", "Male · American": "now_blake",
     "female-nigerian": "not_nigerian", "Female · Nigerian": "not_nigerian",
 }
 
@@ -308,7 +310,7 @@ def _tts_from_config_voice(raw: str) -> str | None:
     full model string is honoured in the env path's shape (a voice
     already attached is respected, a bare model gains the pilot
     default voice); a bare voice id rides the default model. Anything
-    else — an unrecorded named voice like "allen", a typo — resolves
+    else — an unrecorded named voice, a typo — resolves
     to None with a warning: the session then speaks with its standing
     default rather than a guessed voice.
     """

@@ -111,10 +111,8 @@ def test_tts_config_voice_speaks_when_the_environment_is_silent():
     )
     assert resolve_tts({}, cfg("deepgram/aura-2:thalia-en")) == "deepgram/aura-2:thalia-en"
     assert resolve_tts({}, cfg("deepgram/aura-2")) == f"deepgram/aura-2:{AMANDA}"
-    # "allen" is a named voice whose Cartesia id this repo never
-    # recorded: it resolves to no voice rather than an invented one.
-    # WP85: "allen" never had a voice; it speaks the default (Amanda) and the app says so.
-    assert resolve_tts({}, cfg("allen")) == f"cartesia/sonic-3:{AMANDA}"
+    # WP85b: "allen" (male American) now speaks Blake.
+    assert resolve_tts({}, cfg("allen")) == "cartesia/sonic-3:a167e0f3-df7e-4d52-a9c3-f949145efdab"
     assert resolve_tts({}, cfg("not a voice")) is None
     # The environment always wins over the config.
     assert (

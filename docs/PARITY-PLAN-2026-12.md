@@ -4084,8 +4084,29 @@ call speaks it, log line attached.
 
 | Gap | WP | Date |
 |---|---|---|
-| A male American voice (a verified Cartesia id) and preview clips for every voice in the menu; Lindy likely offers a bigger library with previews | WP85b | target 2026-12-22; the clips need a few dollars of Cartesia render credit, the owner to approve |
+| A male American voice (a Cartesia id listed by LiveKit) | WP85b | built 2026-12-15 (below): Blake; a listener confirms on staging |
+| Preview clips for every voice in the menu; Lindy likely offers a bigger library with previews | WP85b-2 | target 2026-12-22 once the owner approves a few dollars of Cartesia render credit; nothing recorded before his yes |
 | A Nigerian-accented voice: only ElevenLabs has one (ids in docs/voice-options.md), through LiveKit or our own ElevenLabs key; never promised on Cartesia | WP85c | owner's spend decision by 2027-01-05; no build or promise before his yes |
+
+### WP85b: a male American voice (built 2026-12-15, not proven)
+
+- Blake joins the menu after Allie: "Blake, male, American". His id comes
+  from LiveKit's own Cartesia page ("Energetic American adult male",
+  `cartesia/sonic-3:a167e0f3-df7e-4d52-a9c3-f949145efdab`), checked
+  2026-12-15; recorded in docs/voice-options.md.
+- Owners who picked "Allen, male, American" or setup's "Male · American"
+  asked for a man and, since WP85, heard Amanda. They now hear Blake, and
+  Settings says, until they pick again: "Your calls now use Blake, our
+  male American voice. Pick another voice any time."
+- Setup gets a Blake card (no clip yet; clips are WP85b-2).
+
+**Deploy:** after #83: worker, then web. Run the staging listen test before
+the pilot deploy. **Rollback:** revert; stored Blake ids still speak on the
+WP85 worker (a bare id), and an older worker too, but #83's Settings can't
+name him and shows Amanda while Blake speaks: tell those owners, or reset
+their choice. **Proof (MetaMuse, staging):** pick Blake; the worker log shows
+`cartesia/sonic-3:a167e0f3-…` on the next call and a listener confirms a
+male American voice. A stored "allen" shows the Blake note.
 
 ### WP82c-5: a plan set to cancel, and two retry fixes (built 2026-12-14, not proven)
 

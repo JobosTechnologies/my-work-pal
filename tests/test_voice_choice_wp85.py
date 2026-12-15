@@ -43,9 +43,9 @@ def cfg(voice):
 
 # -- the catalogue ------------------------------------------------------------------
 
-def test_eight_voices_amanda_first_and_every_id_is_documented():
+def test_nine_voices_amanda_first_and_every_id_is_documented():
     assert [v["key"] for v in VOICES] == [
-        "amanda", "allie", "charlotte", "alistair", "aarti", "krishna", "anele", "pieter"]
+        "amanda", "allie", "blake", "charlotte", "alistair", "aarti", "krishna", "anele", "pieter"]
     assert DEFAULT_TTS_VOICE == AMANDA
     for v in VOICES:
         assert f"`{v['id']}`" in DOC, v["key"]  # never an invented id
@@ -63,9 +63,10 @@ def test_old_choices_land_honestly():
     assert resolve_voice_choice({}, cfg("female-nigerian")) == "anele"
     assert resolve_voice_note(cfg("female-nigerian")) == "not_nigerian"
     for old in ("allen", "Male · American"):
-        assert resolve_tts({}, cfg(old)).endswith(AMANDA)  # never a silent guess
-        assert resolve_voice_choice({}, cfg(old)) == "amanda"
-        assert resolve_voice_note(cfg(old)) == "no_male_american"
+        # WP85b: a man was asked for; now a man speaks.
+        assert resolve_tts({}, cfg(old)) == "cartesia/sonic-3:a167e0f3-df7e-4d52-a9c3-f949145efdab"
+        assert resolve_voice_choice({}, cfg(old)) == "blake"
+        assert resolve_voice_note(cfg(old)) == "now_blake"
     assert resolve_voice_note(cfg(AMANDA)) == ""
 
 
@@ -151,7 +152,8 @@ def test_no_page_promises_a_nigerian_voice():
 def test_the_app_builds_its_menu_from_the_worker_and_says_why():
     assert "Array.isArray(s.voices)" in APP
     assert "WorkPal support set this voice for you. Ask us to change it." in APP
-    assert "We don't have a male American voice yet. Your calls use Amanda." in APP
+    assert "Your calls now use Blake, our male American voice." in APP
+    assert "male American voice yet" not in APP
     assert "This voice is Anele, from South Africa. We don't offer a Nigerian voice." in APP
     assert "voice: changed === 'voice' && !voicePinned ? fieldValue('voice') : undefined" in APP
     assert "voiceNote('Saved. Your next call uses ' + voiceLabel() + '.')" in APP
@@ -160,7 +162,8 @@ def test_the_app_builds_its_menu_from_the_worker_and_says_why():
 
 def test_the_wizard_offers_amanda_first_with_real_clips_only():
     cards = re.findall(r'name="wz-voice" value="([^"]+)"', LANDING)
-    assert cards[:3] == [AMANDA, voice_to_store("alistair"), voice_to_store("anele")]
+    assert cards[:4] == [AMANDA, voice_to_store("blake"), voice_to_store("alistair"),
+                         voice_to_store("anele")]
     for clip in re.findall(r'data-play-voice="(assets/[^"]+)"', LANDING):
         assert (ROOT / "ui" / "landing" / clip).is_file()
     assert "voice-female-nigerian.mp3" not in LANDING

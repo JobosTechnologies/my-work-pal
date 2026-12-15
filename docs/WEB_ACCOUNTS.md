@@ -326,11 +326,9 @@ Two routes join the WP30 internal API, same Bearer token:
   be a named voice from the app (`jacqueline`, `alistair`,
   `female-nigerian`) or the wizard (`Female · American`,
   `Female · Nigerian`, `Male · British`, `Male · American`), a bare
-  Cartesia voice id, or a full model string. One honest gap: the
-  app's "Allen" choice has no Cartesia voice id recorded anywhere
-  in the product, so choosing it stores and reports the choice but
-  the worker keeps speaking in the standing default and logs a
-  warning, rather than inventing an id.
+  Cartesia voice id, or a full model string. Since WP85b an old
+  "Allen" / "Male · American" choice speaks Blake, the catalogued male
+  American voice (docs/voice-options.md).
 
 ### What the app does with it
 
