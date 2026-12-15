@@ -637,6 +637,8 @@ class BillingService:
         # WP82c-5: Stripe can deliver two updates of one subscription out of
         # order (cancel, then renew a minute later). An update made before
         # the last one applied changes nothing. A delete always applies.
+        # Stripe's `created` is whole seconds: two updates in the same
+        # second fall back to arrival order (a known edge, in the doc).
         stamp = event_at if isinstance(event_at, (int, float)) and not isinstance(
             event_at, bool) else None
         last = billing.get("sub_event_at")

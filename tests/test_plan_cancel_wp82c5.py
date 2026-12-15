@@ -194,3 +194,76 @@ def test_the_wait_clock_survives_pending_refused_pending(web):
     web.service.retry_phone_line(owner_id, business["business_id"])
     line = _ids_of(web)[1]["phone_line"]
     assert line["status"] == "pending" and line["since"] == 1000.0
+
+
+def test_the_api_me_refresh_retries_only_a_due_cap_refusal(web):
+    started = []
+    web.service.retry_phone_line = lambda o, b: started.append(b)
+    web.service._refreshed.clear()
+    now = time.time()
+    for line, expect in (
+            ({"status": "refused", "reason": "pool_unreadable"}, False),
+            ({"status": "refused", "reason": "account_cap", "at": now}, False),
+            ({"status": "refused", "reason": "account_cap", "at": now - 2 * 86400}, True)):
+        started.clear()
+        web.service._refreshed.clear()
+        business = {"business_id": "biz-x", "billing": {"billing_status": "trialing"},
+                    "phone_line": line}
+        web.service.refresh_phone_line("owner-x", business)
+        import threading
+        for _ in range(50):
+            if started:
+                break
+            threading.Event().wait(0.01)
+        assert bool(started) is expect, line
+
+
+# -- the real webhook path (security review) --------------------------------
+
+def _post(web, event):
+    import hashlib
+    import hmac
+    import json as _json
+    billing = web.service.billing
+    billing._webhook_secret = "whsec_" + "test"
+    body = _json.dumps(event).encode("utf-8")
+    t = str(int(time.time()))
+    sig = hmac.new(billing._webhook_secret.encode(), f"{t}.".encode() + body,
+                   hashlib.sha256).hexdigest()
+    return billing.handle_webhook(body, f"t={t},v1={sig}")
+
+
+def _updated(created, **sub):
+    return {"type": "customer.subscription.updated", "created": created,
+            "data": {"object": _sub(**sub)}}
+
+
+def test_through_the_webhook_a_late_cancel_never_beats_a_renew(web):
+    _cookie, owner_id, business = _held_trial(web)
+    assert _post(web, _updated(200, cancel_at_period_end=False))[0] == 200  # renew first
+    assert _post(web, _updated(100, cancel_at_period_end=True))[0] == 200   # the late cancel
+    assert _ids_of(web)[1]["billing"]["cancel_at_period_end"] is False
+
+
+def test_through_the_webhook_an_older_delete_still_applies(web):
+    _cookie, owner_id, business = _held_trial(web)
+    _post(web, _updated(200, cancel_at_period_end=True))
+    _post(web, {"type": "customer.subscription.deleted", "created": 100,
+                "data": {"object": _sub(status="canceled")}})
+    billing = _ids_of(web)[1]["billing"]
+    assert billing["billing_status"] == "none" and billing["cancel_at_period_end"] is False
+
+
+def test_a_past_due_plan_set_to_cancel_shows_the_past_due_words_not_the_warning():
+    business = {"billing": {"billing_status": "past_due", "cancel_at_period_end": True},
+                "phone_line": {"status": "held", "number": N1}}
+    assert "plan_ending" not in web_auth.public_phone_line(business)
+
+
+def test_the_sweep_leaves_a_fresh_cap_refusal_alone(web):
+    _cookie, owner_id, business = _held_trial(web)
+    business["phone_line"] = {"status": "refused", "reason": "account_cap", "at": time.time()}
+    web.service.store.save_business(owner_id, business)
+    before = len(web.worker.calls_to("/internal/provision"))
+    web.service.sweep_phone_lines()
+    assert len(web.worker.calls_to("/internal/provision")) == before

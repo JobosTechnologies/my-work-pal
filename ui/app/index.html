@@ -1744,12 +1744,12 @@ body[data-view="customize"] .customview { display: block; }
    for a signed-in owner with a step genuinely unfinished. The
    logged-out preview never sees either. */
 .needs-you-section { margin-bottom: var(--space-6); }
+.needs-you-section[hidden] { display: none; }
 .plan-ending { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3);
   margin-bottom: var(--space-6); padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--line, #e5e7eb); border-radius: var(--radius-md, 12px); }
+  border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-200); }
 .plan-ending[hidden] { display: none; }
 .plan-ending__text { margin: 0; flex: 1 1 16rem; font: var(--text-body-sm); color: var(--ink); }
-.needs-you-section[hidden] { display: none; }
 .needs-you-line { margin: 0; color: var(--ink-muted); font: var(--text-body-sm); }
 .finish-setup-card { margin-top: 0; margin-bottom: var(--space-6); }
 .finish-setup-card[hidden] { display: none; }
@@ -1961,10 +1961,10 @@ body[data-view="customize"] .customview { display: block; }
         <!-- WP82c-5: shown only while the plan is set to cancel. Plain, no
              dismiss; the button only opens Settings > Plan (Stripe's portal
              is there). Nothing changes from Home. -->
-        <div class="plan-ending" id="plan-ending" role="status" hidden>
+        <section class="plan-ending" id="plan-ending" aria-labelledby="plan-ending-text" hidden>
           <p class="plan-ending__text" id="plan-ending-text"></p>
           <button class="mwp-btn mwp-btn--secondary" type="button" id="plan-ending-keep">Keep your plan</button>
-        </div>
+        </section>
         <section class="home-section needs-you-section" id="needs-you-section" aria-label="Needs you" hidden>
           <h2 class="mwp-section-title mwp-section-title--tight">
             <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
@@ -2500,7 +2500,7 @@ Sample Co</div>
         </section>
 
         <section class="settings-section" aria-label="Plan">
-          <h2 class="settings-h2">Plan</h2>
+          <h2 class="settings-h2" id="plan-heading" tabindex="-1">Plan</h2>
           <p class="settings-note" id="billing-note">Your plan.</p>
           <div class="settings-row"><span class="settings-row__label">Current plan</span><span class="settings-row__value" id="billing-plan">Free</span></div>
           <div class="settings-row" id="billing-state-row" hidden><span class="settings-row__label" id="billing-state-label">Trial ends</span><span class="settings-row__value" id="billing-state-value"></span></div>
@@ -7699,8 +7699,10 @@ Sample Co</div>
         // WP82c-5: the owner set the plan to cancel in Stripe's portal.
         var endWords = b.ends ? dateWords(b.ends) : '';
         var trial = b.billing_status === 'trialing';
-        if (noteEl) noteEl.textContent = (trial ? 'Your trial ends' : 'Your plan ends') +
-          (endWords ? ' ' + endWords : ' at the end of this period') +
+        // Plan keeps the year (dateWords); Home and the hint use month-day.
+        if (noteEl) noteEl.textContent = (endWords
+          ? (trial ? 'Your trial ends ' : 'Your plan ends ') + endWords
+          : (trial ? 'Your trial is set to end' : 'Your plan is set to end')) +
           (trial ? ". You won't be charged." : ". You won't be charged again.");
         showState('Ends', b.ends);
         actionsEl.appendChild(makeButton('Keep your plan', true, function(){
@@ -7967,9 +7969,14 @@ Sample Co</div>
       // there; nothing is posted from here.
       keep.addEventListener('click', function(){
         document.body.dataset.view = 'settings';
-        var target = document.getElementById('billing-actions');
-        if (target && target.scrollIntoView) target.scrollIntoView({ block: 'center' });
-        else window.scrollTo(0, 0);
+        document.querySelectorAll('.tab[data-set-view]').forEach(function(t){
+          t.classList.remove('active');
+        });
+        var target = document.getElementById('plan-heading');
+        if (target && target.scrollIntoView) {
+          target.scrollIntoView({ block: 'start' });
+          target.focus({ preventScroll: true });  // keyboard users keep their place
+        } else window.scrollTo(0, 0);
       });
     })();
     function apply(line){

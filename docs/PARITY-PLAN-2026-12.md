@@ -3596,7 +3596,7 @@ both deploys the pilot number still answers. Until then: built, not proven.
 | Gap | WP | Date |
 |---|---|---|
 | Mention the trial end on the scheduled call, where the owner is | WP82c-4 (needs WorkPal calling the owner) | target 2027-01-15 |
-| Our own trial-ending email | Cut in WP82c-5: Stripe's own reminder covers it; stays open until RoseDen confirms it is on in live mode and the portal allows Renew | RoseDen pre-check (WP82c-5 PR) |
+| Our own trial-ending email | Cut in WP82c-5: Stripe's own reminder covers it; stays open until RoseDen confirms it is on in live mode and the portal allows Renew | RoseDen pre-check, by 2027-01-04 |
 | A cap refusal that lifts once a sister business's held number frees up | WP82c-5 built 2026-12-14 | see WP82c-5 |
 | The week-long wait clock restarts after a refused-to-pending change | WP82c-5 built 2026-12-14 (a "live after all" bounce from a released line starts a new wait, which is correct) | see WP82c-5 |
 | A plan set to cancel shows the reassuring line | WP82c-5 built 2026-12-14 (a Home line and the Settings hint, not a Needs you item) | see WP82c-5 |
@@ -3639,7 +3639,10 @@ subscription event.
 portal (set to cancel at the period end): the Home line appears, the button
 opens Settings > Plan, and the Plan row reads "Ends <date>". Renew in the
 portal: the line is gone. Advance a Stripe test clock past the trial end: the
-number shows on hold. Items 3 and 4 can't be shown on real data within a week;
+number shows on hold (create the staging customer on a Stripe test clock
+first, or the clock can't be advanced). Known edge: a cancel and a renew
+stamped in the same second and delivered in reverse leave the wrong state
+until the next event. Items 3 and 4 can't be shown on real data within a week;
 they are proven by tests only. Until then: built, not proven.
 
 

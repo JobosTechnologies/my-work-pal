@@ -2354,8 +2354,9 @@ class AuthService:
             return
         if status != "release_due" and not _number_wanted(business):
             return
-        if status == "refused" and not _phone_line_due(business):
-            return  # WP82c-5: a cap refusal is retried once a day
+        if status == "refused" and (line.get("reason") != "account_cap"
+                                    or not _phone_line_due(business)):
+            return  # WP82c-5: only a cap refusal, once a day; others as before
         now = time.monotonic()
         with self._refresh_lock:
             last = self._refreshed.get(business_id)
@@ -3699,7 +3700,8 @@ def public_phone_line(business: dict) -> dict:
     if status == "held" and line.get("number"):
         out = {"status": "ready", "number": str(line["number"])}
         billing = business.get("billing") if isinstance(business.get("billing"), dict) else {}
-        if plan_set_to_cancel(billing):
+        if plan_set_to_cancel(billing) and billing.get("billing_status") in ("trialing", "active"):
+            # (A past-due plan shows the past-due words in Plan instead.)
             # WP82c-5: the owner set the plan to cancel: the number goes on
             # hold when it ends (shown with or without a date).
             out["plan_ending"] = True
