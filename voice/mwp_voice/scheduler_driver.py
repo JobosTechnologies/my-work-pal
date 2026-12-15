@@ -107,6 +107,7 @@ import logging
 import os
 import sys
 import threading
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping
@@ -141,6 +142,109 @@ from .voice_config import (
 )
 
 logger = logging.getLogger("mwp_voice.scheduler_driver")
+
+# WP82c-4b: the number WorkPal calls owners from when a business's own
+# number can't dial out (a pool number: LiveKit numbers are inbound
+# only). A Telnyx number of its own, never the pilot's business line:
+# an owner who calls it back hears the calling-line message, not
+# another business's assistant.
+CALLING_LINE_ENV = "MWP_CALLING_LINE_NUMBER"
+# How often the worker looks for businesses added since it started.
+RESCAN_SECONDS = 300.0
+_WARNED_SAME_LINE = False
+
+
+def _digits(number: str | None) -> str:
+    # The last ten digits: US numbers in any written form compare equal.
+    # Two non-US numbers sharing their last ten digits would too; the
+    # pool and the calling line are US-only (LiveKit numbers are).
+    return "".join(ch for ch in str(number or "") if ch.isdigit())[-10:]
+
+
+def calling_line_number(env: Mapping[str, str] | None = None) -> str:
+    """The calling line, or "" when unset or set to the pilot's own
+    outbound number (MWP_CALLER_ID), which would send owners' callbacks
+    to the pilot's business."""
+    env = os.environ if env is None else env
+    line = str(env.get(CALLING_LINE_ENV, "") or "").strip()
+    if not line:
+        return ""
+    pilot = str(env.get("MWP_CALLER_ID", "") or "").strip()
+    if pilot and _digits(pilot) == _digits(line):
+        global _WARNED_SAME_LINE
+        if not _WARNED_SAME_LINE:
+            _WARNED_SAME_LINE = True
+            logger.warning("%s is the same as MWP_CALLER_ID (the pilot's line); "
+                           "ignoring it", CALLING_LINE_ENV)
+        return ""
+    return line
+
+
+def is_served_business(record: Any, env: Mapping[str, str] | None = None) -> bool:
+    """This deployment's own business (the pilot), the one record allowed
+    to call from the trunk's number (MWP_CALLER_ID). Matched on the
+    workspace dir first, then MWP_PILOT_BUSINESS_ID, as call_env_for
+    does. With neither set, every record is the served one, as before
+    WP82c-4b, but only on a one-business deployment: with multi-business
+    or the pool on, no record is (fail closed), so a new signup never
+    calls from the pilot's line because of a missing variable."""
+    env = os.environ if env is None else env
+    own_dir = str(env.get("MWP_WORKSPACE_DIR", "") or "").strip()
+    served = str(env.get("MWP_PILOT_BUSINESS_ID", "") or "").strip()
+    root = str(getattr(record, "workspace_root", "") or "").strip()
+    if own_dir and root:
+        try:
+            if Path(root).resolve() == Path(own_dir).resolve():
+                return True
+        except OSError:
+            pass
+    if served:
+        return str(getattr(record, "business_id", "") or "") == served
+    if own_dir:
+        return False
+    from .business_services import flag_on
+
+    return not (flag_on(env) or str(env.get("MWP_NUMBER_POOL", "") or "").strip())
+
+
+def outbound_caller_id(record: Any, env: Mapping[str, str] | None = None) -> tuple[str | None, str]:
+    """The from-number for a business's calls to its owner (WP82c-4b).
+
+    Returns (caller_id, why):
+    - "own": the business's own number, which can dial out;
+    - "trunk" (caller_id None): the trunk's number, MWP_CALLER_ID, only
+      for this deployment's own business (the pilot);
+    - "calling_line": MWP_CALLING_LINE_NUMBER, for a business whose
+      number is a pool number (LiveKit numbers can't dial out; Telnyx
+      doesn't own them), whose pool can't be read, or that has no
+      number yet or any more;
+    - "skip": one of those with no calling line set. Never the pool
+      number and never the pilot's line for another business, so an
+      owner's callback can't reach someone else's assistant.
+    """
+    explicit = str(getattr(record, "caller_id", "") or "").strip()
+    number = str(getattr(record, "number", "") or "").strip()
+    # The caller ID on record wins (an operator may set a dial-out number by
+    # hand), unless it is itself a pool number: confirm() writes the pool
+    # number into caller_id too.
+    first = explicit or number
+    if first:
+        from .number_pool import pool_number_status
+
+        status = pool_number_status(first, env)
+        if status == "not_pool":
+            return first, "own"
+        why = "pool unreadable" if status == "unknown" else "pool number"
+    elif is_served_business(record, env):
+        return None, "trunk"
+    else:
+        why = "no number"
+    line = calling_line_number(env)
+    if line:
+        return line, "calling_line"
+    logger.warning("business %s can't be called: %s and %s is not set",
+                   getattr(record, "business_id", ""), why, CALLING_LINE_ENV)
+    return None, "skip"
 
 # The dial seam: an async callable that rings one number and returns
 # when the callee answers (or raises when they do not). Tests inject a
@@ -963,6 +1067,7 @@ def build_drivers_from_registry(
     dial: DialCallable | None = None,
     outbound_config: OutboundConfig | None = None,
     env: Mapping[str, str] | None = None,
+    skip_ids: set[str] | None = None,
 ) -> list[SchedulerDriver]:
     """One driver per registered business, or [] when drivers are off.
 
@@ -987,32 +1092,49 @@ def build_drivers_from_registry(
     for record in registry.all():
         if not record.owner_phone:
             continue  # a business with no owner phone has nobody to ring
-        record_rules = resolve_call_rules(record.call_rules_section())
-        settings = CallSettings(
-            owner_name=record.owner_name or "the owner",
-            business_name=record.business_name,
-            assistant_name=record.assistant_name or "Pal",
-            timezone=record.timezone or "America/New_York",
-            **record_rules.settings_kwargs(),
-        )
-        # The call log lives in the business's own workspace: one
-        # business's calling history is that business's data.
-        call_log = CallLog(Path(record.workspace_root) / "call-log.jsonl")
-        planner = OutboundPlanner(settings, call_log)
-        drivers.append(
-            SchedulerDriver(
-                planner,
-                owner_phone=record.owner_phone,
-                bridge=bridge_for(record) if bridge_for is not None else None,
-                dial=dial,
-                outbound_config=outbound,
-                tick_seconds=driver_settings.tick_seconds,
-                caller_id=record.effective_caller_id or None,
-                business_id=record.business_id,
-                brain_rules=lambda rules=record_rules: rules,
-            )
-        )
+        if skip_ids and record.business_id in skip_ids:
+            continue  # WP82c-4b: already running; never re-open its bridge
+        try:
+            caller_id, why = outbound_caller_id(record, env)
+            if why == "skip":
+                continue
+            drivers.append(_driver_for_record(
+                record, caller_id, bridge_for=bridge_for, dial=dial,
+                outbound=outbound, driver_settings=driver_settings))
+        except Exception:  # noqa: BLE001
+            # One half-set-up business never stops the others' drivers.
+            logger.warning("scheduler driver for business %s failed to build",
+                           record.business_id, exc_info=True)
     return drivers
+
+
+def _driver_for_record(record: Any, caller_id: str | None, *, bridge_for, dial,
+                       outbound, driver_settings) -> SchedulerDriver:
+    """One business's driver (WP82c-4b: built per record, so one
+    failure is that business's alone)."""
+    record_rules = resolve_call_rules(record.call_rules_section())
+    settings = CallSettings(
+        owner_name=record.owner_name or "the owner",
+        business_name=record.business_name,
+        assistant_name=record.assistant_name or "Pal",
+        timezone=record.timezone or "America/New_York",
+        **record_rules.settings_kwargs(),
+    )
+    # The call log lives in the business's own workspace: one
+    # business's calling history is that business's data.
+    call_log = CallLog(Path(record.workspace_root) / "call-log.jsonl")
+    planner = OutboundPlanner(settings, call_log)
+    return SchedulerDriver(
+        planner,
+        owner_phone=record.owner_phone,
+        bridge=bridge_for(record) if bridge_for is not None else None,
+        dial=dial,
+        outbound_config=outbound,
+        tick_seconds=driver_settings.tick_seconds,
+        caller_id=caller_id,
+        business_id=record.business_id,
+        brain_rules=lambda rules=record_rules: rules,
+    )
 
 
 def start_drivers_in_background(
@@ -1020,6 +1142,7 @@ def start_drivers_in_background(
     registry: Any,
     bridge_for: Callable[[Any], Any] | None = None,
     env: Mapping[str, str] | None = None,
+    rescan_seconds: float = RESCAN_SECONDS,
 ) -> list[threading.Thread]:
     """Start every business's driver, each on its own thread and loop.
 
@@ -1027,30 +1150,69 @@ def start_drivers_in_background(
     driver that fails to build or start is logged and skipped while
     the others — and the worker's live calls — carry on.
     """
+    started: set[str] = set()
+    threads = start_new_drivers(registry, started, bridge_for=bridge_for, env=env)
+    if rescan_seconds and rescan_seconds > 0:
+        # WP82c-4b: a business that signs up after the worker started
+        # gets its driver at the next rescan, not at the next restart.
+        def _watch() -> None:
+            while True:
+                time.sleep(rescan_seconds)
+                try:
+                    start_new_drivers(registry, started, bridge_for=bridge_for, env=env)
+                except Exception:  # noqa: BLE001
+                    logger.warning("scheduler driver rescan failed", exc_info=True)
+
+        threading.Thread(target=_watch, name="mwp-scheduler-rescan", daemon=True).start()
+    return threads
+
+
+def _start_driver_thread(driver: SchedulerDriver) -> threading.Thread:
+    def _run() -> None:
+        try:
+            asyncio.run(driver.run())
+        except Exception:
+            logger.exception(
+                "scheduler driver for business %s stopped unexpectedly",
+                driver.business_id,
+            )
+
+    thread = threading.Thread(
+        target=_run,
+        name=f"mwp-scheduler-driver-{driver.business_id}",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
+def start_new_drivers(
+    registry: Any,
+    started: set[str],
+    *,
+    bridge_for: Callable[[Any], Any] | None = None,
+    env: Mapping[str, str] | None = None,
+    start: Callable[[SchedulerDriver], threading.Thread] = _start_driver_thread,
+) -> list[threading.Thread]:
+    """Start a driver for each business that has none yet (WP82c-4b).
+
+    ``started`` holds the business ids already running and is updated in
+    place. A business whose driver was skipped (no owner phone, no
+    honest caller ID) is looked at again at the next rescan. Drivers
+    already running keep the settings they started with; picking up a
+    changed owner phone or a removed business is a gap (WP82c-4c).
+    """
     threads: list[threading.Thread] = []
     try:
         drivers = build_drivers_from_registry(
-            registry, bridge_for=bridge_for, env=env
+            registry, bridge_for=bridge_for, env=env, skip_ids=set(started)
         )
     except Exception:
         logger.exception("scheduler drivers failed to build; worker continues without them")
         return threads
     for driver in drivers:
-
-        def _run(driver: SchedulerDriver = driver) -> None:
-            try:
-                asyncio.run(driver.run())
-            except Exception:
-                logger.exception(
-                    "scheduler driver for business %s stopped unexpectedly",
-                    driver.business_id,
-                )
-
-        thread = threading.Thread(
-            target=_run,
-            name=f"mwp-scheduler-driver-{driver.business_id}",
-            daemon=True,
-        )
-        thread.start()
-        threads.append(thread)
+        if driver.business_id in started:
+            continue
+        threads.append(start(driver))
+        started.add(driver.business_id)
     return threads

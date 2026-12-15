@@ -476,6 +476,21 @@ def pool_number_not_held_by(number: str, business_id: str, env: Any = None) -> b
     return False
 
 
+def pool_number_status(number: str, env: Any = None) -> str:
+    """WP82c-4b: "pool" when ``number`` is in the pool (any state),
+    "not_pool" when it isn't or no pool is configured, "unknown" when
+    the pool can't be read. Pool numbers are LiveKit numbers, which
+    take calls in but can't dial out."""
+    pool = pool_from_env(env)
+    if pool is None or not number:
+        return "not_pool"
+    try:
+        entries = pool.entries()
+    except PoolUnreadable:
+        return "unknown"
+    return "pool" if any(numbers_match(p, number) for p in entries) else "not_pool"
+
+
 def pool_from_env(env: Any = None) -> NumberPool | None:
     env = os.environ if env is None else env
     path = str(env.get(ENV, "") or "").strip()

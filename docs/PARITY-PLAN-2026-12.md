@@ -3440,8 +3440,8 @@ Until then: built, not proven.
 | Release a number on cancel or when a trial ends unpaid (a secured worker release route) | WP82c-2 built 2026-12-14 | see WP82c-2 |
 | Owner email "Your WorkPal number is ready" when a waiting number arrives; retry when the pool is refilled, not only at sign-in | WP82c-2 built 2026-12-14 | see WP82c-2 |
 | Registry writes across processes under one lock; LiveKit list pagination | WP82c-2 built 2026-12-14 | see WP82c-2 |
-| Numbers bought automatically instead of by the operator | WP82c-4 (renumbered from WP82c-3 on 2026-12-14; Telnyx paid account or a LiveKit purchase API; needs the owner's credentials) | target 2027-01-15 |
-| WorkPal calling the owner (scheduled brief call, urgent calls); MyCo does this today | WP82c-4 (same; RoseDen first checks whether LiveKit numbers can dial out) | target 2027-01-15, the owner to confirm the date |
+| Numbers bought automatically instead of by the operator | WP82c-4a (split on 2026-12-14; LiveKit's PhoneNumberService with the existing LiveKit key; total cap 0 until RoseDen gives price and quota) | target 2027-01-15, the owner to confirm the date |
+| WorkPal calling the owner (scheduled brief call, urgent calls); MyCo does this today | WP82c-4b built (calling line, rescan); live after the Telnyx upgrade (owner, by ~2026-12-29) and the 4b proof | target 2027-01-15, the owner to confirm the date |
 | The owner picks an area code | WP82c-6 (renumbered from WP82c-4 on 2026-12-14) | target 2027-01-31 |
 | What a number costs inside the flat price | pricing decision, no WP | before public launch |
 
@@ -3595,11 +3595,89 @@ both deploys the pilot number still answers. Until then: built, not proven.
 
 | Gap | WP | Date |
 |---|---|---|
-| Mention the trial end on the scheduled call, where the owner is | WP82c-4 (needs WorkPal calling the owner) | target 2027-01-15 |
+| Mention the trial end on the scheduled call, where the owner is | WP82c-4c (moved from WP82c-4 on 2026-12-14; needs the 4b proof) | target 2027-01-22, the owner to confirm the 2027-01-15 base date |
 | Our own trial-ending email | Cut in WP82c-5: Stripe's own reminder covers it; stays open until RoseDen confirms it is on in live mode and the portal allows Renew | RoseDen pre-check, by 2027-01-04 |
 | A cap refusal that lifts once a sister business's held number frees up | WP82c-5 built 2026-12-14 | see WP82c-5 |
 | The week-long wait clock restarts after a refused-to-pending change | WP82c-5 built 2026-12-14 (a "live after all" bounce from a released line starts a new wait, which is correct) | see WP82c-5 |
 | A plan set to cancel shows the reassuring line | WP82c-5 built 2026-12-14 (a Home line and the Settings hint, not a Needs you item) | see WP82c-5 |
+
+### WP82c-4b: WorkPal calls the owner from a number that can dial out (built 2026-12-14, not proven)
+
+WP82c-4 was split on 2026-12-14 after the plan reviews: 4b (this) first,
+because the Telnyx upgrade has a deadline; 4a (buying numbers
+automatically) next, with security's two plan blockers designed in.
+
+**Why:** pool numbers are LiveKit numbers. They take calls in but can't
+dial out, and Telnyx won't send from a number it doesn't own. Before
+4b, a pool business would have called its owner from its pool number
+(confirm() writes it into caller_id), and a business with no number yet
+would have called from the pilot's line, so a callback reached the
+pilot's business.
+
+**What it does (worker only, no switch, no UI):**
+- The from-number for a business's calls (scheduler_driver.outbound_caller_id):
+  the caller ID on record unless it is a pool number; else the business's
+  own non-pool number; else, for this deployment's own business only (the
+  pilot, matched on MWP_WORKSPACE_DIR or MWP_PILOT_BUSINESS_ID), the trunk's
+  number; else the calling line, `MWP_CALLING_LINE_NUMBER`, a dedicated
+  Telnyx number. With no calling line, that business isn't called, and the
+  log names the business id only. A calling line equal to MWP_CALLER_ID is
+  ignored with a warning.
+- The same rule applies to every outbound call that names a business
+  (dial.py --business-id, urgent and batch calls), not only the scheduler.
+- Businesses added after the worker started get their driver within 5
+  minutes (a rescan). A running driver's workspace isn't reopened, and one
+  half-set-up business never stops the others' drivers.
+- Calling the calling line back: "This is WorkPal's calling line. To talk
+  to your assistant, call your business number." No business opens,
+  whatever dispatch rule the call came in on; the routing log keeps the
+  caller's last two digits only.
+- Every rescan reads the whole registry; fine at pilot scale.
+
+**Deploy (railway-worker only; the old code ignores the new variable):**
+1. RoseDen buys a dedicated Telnyx number for the calling line, on the
+   outbound trunk's SIP connection (and on the trunk's allowed numbers if
+   it lists them).
+2. RoseDen creates a LiveKit inbound trunk and dispatch rule for that
+   number, with no business_id metadata, to the worker's agent.
+3. Set `MWP_CALLING_LINE_NUMBER` on the worker (not equal to
+   `MWP_CALLER_ID`). Check `MWP_OUTBOUND_TRUNK_ID` or the `MWP_SIP_*` set,
+   `MWP_OWNER_PHONE`, that `MWP_PILOT_BUSINESS_ID` (or `MWP_WORKSPACE_DIR`) is set
+   (without either, with multi-business on, no business calls from the trunk
+   number, the pilot included), and that
+   `MWP_SCHEDULER_DRIVER` is not off.
+4. Deploy; check "Scheduler drivers: running for N" and no "can't be
+   called" warning for the pilot.
+5. Before ~2026-12-29: the owner upgrades Telnyx; RoseDen confirms the
+   account allows the second number, sending from it, and the destination
+   countries on the outbound voice profile.
+
+**Rollback:** redeploy the previous worker commit. Not
+`MWP_SCHEDULER_DRIVER=off`, which also stops the pilot's calls.
+
+**Proof (MetaMuse, staging, test numbers only):**
+1. Sign up a test business that gets a pool number; without a restart, its
+   driver starts within 5 minutes.
+2. At its set call time the owner phone rings and shows the calling line.
+3. On the call, say no to one item and approve another by voice with the
+   PIN: the approved item clears in the app, the declined one stays, and
+   nothing else went out (check Sent mail).
+4. Call the calling line back: the calling-line message, no business opens;
+   the routing log shows calling_line with the last two digits only.
+5. The pilot's own line and its scheduled call still work.
+
+Until then: built, not proven.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| A running driver doesn't notice a changed owner phone or a removed business | WP82c-4c | target 2027-01-22, the owner to confirm the 2027-01-15 base date |
+| A business whose plan ended still gets a driver (no plan-status gate in the worker); check before the 4b proof | WP82c-4c | check before the 4b proof; fix by 2027-01-22 |
+| A bridge opened before a workspace finished setting up is cached for the worker's life | WP82c-4c | target 2027-01-22 |
+| Save-contact button, the "calls you from" line on the Phone card, and lifting "Coming" off the call-me switch after the proof | WP82c-4c | target 2027-01-22 |
+| Caller ID is the shared calling line, not the business's own number | WP82c-8 (once LiveKit numbers dial out, or numbers move to Telnyx; RoseDen checks LiveKit's outbound status monthly) | target 2027-02-28 |
+| Buying numbers automatically | WP82c-4a | target 2027-01-15, the owner to confirm the date |
 
 ### WP82c-5: a plan set to cancel, and two retry fixes (built 2026-12-14, not proven)
 

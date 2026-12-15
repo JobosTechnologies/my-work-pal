@@ -500,7 +500,26 @@ def _route_inbound(
     business's own rule names its business directly. The dialled
     number is the primary mechanism and the fallback — it is what a
     call is routed by when the metadata carries nothing.
+
+    WP82c-4b: a call to the calling line opens no business, whatever
+    rule it arrived on or whatever business its metadata names.
     """
+    from .scheduler_driver import _digits, calling_line_number
+
+    line = calling_line_number()
+    if line:
+        dialed_now = inbound_dialed_number(participants, metadata)
+        if dialed_now and _digits(dialed_now) == _digits(line):
+            path = getattr(registry, "path", None)
+            if path is not None:
+                try:
+                    routing_log_for(path).append(
+                        "routing", "calling_line",
+                        "call to the calling line; no workspace opened",
+                        caller=_last_two(caller_number))
+                except Exception:
+                    pass
+            return None
     if metadata:
         try:
             meta = json.loads(metadata)
@@ -563,9 +582,14 @@ class _NotInServiceAgent:
     """Factory for the one-line agent that answers an unknown number."""
 
     LINE = "This number is not in service."
+    # WP82c-4b: an owner calling back the number WorkPal called them
+    # from. No business is opened, nothing private is said, and no
+    # business is guessed from caller ID.
+    CALLING_LINE = ("This is WorkPal's calling line. To talk to your "
+                    "assistant, call your business number.")
 
     @staticmethod
-    def build() -> Any:
+    def build(line: str | None = None) -> Any:
         from livekit.agents import Agent
 
         class NotInServiceAgent(Agent):
@@ -582,13 +606,25 @@ class _NotInServiceAgent:
 
             async def on_enter(self) -> None:
                 await self.session.say(
-                    _NotInServiceAgent.LINE, allow_interruptions=False
+                    line or _NotInServiceAgent.LINE, allow_interruptions=False
                 )
 
         return NotInServiceAgent()
 
 
-async def _speak_not_in_service(ctx: Any, session: Any) -> None:
+def unrouted_line(dialed_number: str | None, env: Any = None) -> str:
+    """What a call that opened no business hears (WP82c-4b): the
+    calling-line message when the calling line was dialled, else the
+    neutral not-in-service line."""
+    from .scheduler_driver import _digits, calling_line_number
+
+    line = calling_line_number(os.environ if env is None else env)
+    if line and dialed_number and _digits(line) == _digits(dialed_number):
+        return _NotInServiceAgent.CALLING_LINE
+    return _NotInServiceAgent.LINE
+
+
+async def _speak_not_in_service(ctx: Any, session: Any, line: str | None = None) -> None:
     """Answer with the neutral line, then end the call.
 
     No workspace was opened and no business data exists in this call;
@@ -596,7 +632,7 @@ async def _speak_not_in_service(ctx: Any, session: Any) -> None:
     for everyone; if that fails, the caller has still heard the line
     and the agent has nothing more to say.
     """
-    await session.start(_NotInServiceAgent.build(), room=ctx.room)
+    await session.start(_NotInServiceAgent.build(line), room=ctx.room)
     try:
         from livekit import api
 
@@ -1731,7 +1767,9 @@ async def _entrypoint(ctx: Any) -> None:
                 if app_meta is not None:
                     await _hang_up(ctx)
                     return
-                await _speak_not_in_service(ctx, session)
+                await _speak_not_in_service(
+                    ctx, session,
+                    unrouted_line(inbound_dialed_number(room_participants, job_metadata)))
                 return
     # WP61: an app call is accepted only when it was minted for the
     # workspace this worker opens for it, and the room's owner is the
@@ -2294,6 +2332,20 @@ async def place_outbound_call_async(
                "registry_unreadable": "the business registry can't be read",
                "business_mismatch": "that number isn't this business's owner phone",
                }.get(refusal, "this phone belongs to more than one business; name the business"))
+    # WP82c-4b: a call for a named business goes out from that business's
+    # honest number (its own, the calling line, or, for this deployment's
+    # own business, the trunk's), whatever the caller passed: never a pool
+    # number Telnyx doesn't own, never the pilot's line for another business.
+    registry = _business_registry()
+    record = registry.by_id(business_id) if (registry is not None and business_id) else None
+    if record is not None:
+        from .scheduler_driver import outbound_caller_id
+
+        caller_id, why = outbound_caller_id(record)
+        if why == "skip":
+            raise OutboundRefused(
+                "outbound call refused before dialling: this business has no "
+                "number that can dial out and no calling line is set")
     if caller_id:
         config = replace(config, caller_id=caller_id)
     from livekit import api
