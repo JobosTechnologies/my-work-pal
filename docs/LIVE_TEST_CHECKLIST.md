@@ -198,6 +198,12 @@ CHIEF_OF_STAFF_AUTO_APPROVE=1 python skills/document-preparer/scripts/document_a
 
 Expected: draft lands in the delegate's Drafts folder; result includes message `id`.
 
+**Without a service-account key (WP84h):** leave `google.service_account_path`
+and `google.delegate_email` unset, sign in with Google (a gmail.com account is
+fine) so the token carries `gmail.compose`, and run the same command. Expected:
+the draft lands in the signed-in account's own Drafts; the result includes
+`via: sign_in`. With `delegate_email` set but no key, it refuses instead.
+
 ### 6. Summary Mode
 
 ```bash

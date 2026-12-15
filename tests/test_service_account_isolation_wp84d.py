@@ -75,19 +75,40 @@ def test_another_business_may_use_a_key_in_its_own_workspace_only(worker):
         _cfg(other, service_account_path=str(key)))[0] == ""
 
 
-def test_another_business_draft_is_refused_not_sent_through_the_pilot(worker, monkeypatch):
-    _, other, _ = worker
+def test_another_business_draft_uses_only_its_own_sign_in(worker, monkeypatch):
+    pilot, other, _ = worker
     import providers.google_workspace as gw
     import workspace_guardrails
 
-    called = []
+    called, runs = [], []
     monkeypatch.setattr(gw, "_gmail_draft_via_service_account", lambda **kw: called.append(kw))
-    # The owner's yes is given (as in an approved action); the key is still refused.
+    # The owner's yes is given (as in an approved action); the worker's key is still refused.
     monkeypatch.setattr(workspace_guardrails, "confirm_action", lambda *a, **k: True)
-    result = GoogleWorkspaceClient(_cfg(other)).gmail_create_draft("a@example.com", "s", "b")
-    # WP84f: the refusal tells support how to give this business its own key.
-    assert result["success"] is False and "business_sa_key install" in str(result["error"])
+    monkeypatch.setenv("MWP_GOOGLE_TOKEN_PATH", str(pilot / "google-token.json"))
+    cfg = {"paths": {"project_root": str(other)}, "google": {}}
+    client = GoogleWorkspaceClient(cfg)
+    monkeypatch.setattr(client, "_run", lambda cmd, timeout=45: runs.append(cmd) or (1, "", "NOT_AUTHENTICATED"))
+    result = client.gmail_create_draft("a@example.com", "s", "b")
+    # WP84h: with no key of its own it drafts under its OWN sign-in (here
+    # none exists, so it fails as not signed in), never the pilot's key or token.
+    assert result["success"] is False and "NOT_AUTHENTICATED" in str(result["error"])
     assert not called
+    token = runs[0][runs[0].index("--token-path") + 1]
+    assert Path(token).resolve().is_relative_to(other.resolve())
+    assert not Path(token).resolve().is_relative_to(pilot.resolve())
+
+
+def test_another_business_set_up_for_a_key_is_refused_without_one(worker, monkeypatch):
+    _, other, _ = worker
+    import workspace_guardrails
+
+    monkeypatch.setattr(workspace_guardrails, "confirm_action", lambda *a, **k: True)
+    client = GoogleWorkspaceClient(_cfg(other))  # delegate_email set, no usable key
+    runs = []
+    monkeypatch.setattr(client, "_run", lambda cmd, timeout=45: runs.append(cmd) or (0, "{}", ""))
+    result = client.gmail_create_draft("a@example.com", "s", "b")
+    assert result["success"] is False and "business_sa_key install" in str(result["error"])
+    assert not runs
 
 
 def test_without_multi_business_nothing_changes(worker, monkeypatch):

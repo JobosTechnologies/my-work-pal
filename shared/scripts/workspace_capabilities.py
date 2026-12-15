@@ -53,7 +53,7 @@ CAPABILITIES: dict[str, dict[str, bool]] = {
         "files.upload": True,
         "files.download": True,
         "files.trash": True,        # via drive delete (default is trash, reversible)
-        "files.untrash": True,      # Drive REST files.update trashed=False (SA) — mirrors soft-delete restore
+        "files.untrash": True,      # SA: Drive REST trashed=False; no key: google_api.py drive untrash (WP84h)
         # Contacts — list via google_api.py. Writes are True in this table but
         # depend on the install: People API with a service account, else a
         # google_api.py that has the subcommand (the shipped skill has only

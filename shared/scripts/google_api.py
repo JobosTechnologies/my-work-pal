@@ -118,6 +118,10 @@ SCOPE_SPREADSHEETS_READONLY = "https://www.googleapis.com/auth/spreadsheets.read
 SCOPE_SPREADSHEETS = "https://www.googleapis.com/auth/spreadsheets"
 SCOPE_DOCUMENTS_READONLY = "https://www.googleapis.com/auth/documents.readonly"
 SCOPE_DOCUMENTS = "https://www.googleapis.com/auth/documents"
+# WP84h: a draft needs compose (or a broader Gmail write scope).
+SCOPE_GMAIL_COMPOSE = "https://www.googleapis.com/auth/gmail.compose"
+SCOPE_GMAIL_MODIFY = "https://www.googleapis.com/auth/gmail.modify"
+SCOPE_GMAIL_FULL = "https://mail.google.com/"
 
 # (service, command) -> acceptable scopes, most specific first.
 TOOL_SCOPES: dict[tuple[str, str], tuple[str, ...]] = {
@@ -126,6 +130,8 @@ TOOL_SCOPES: dict[tuple[str, str], tuple[str, ...]] = {
     ("drive", "download"): (SCOPE_DRIVE_READONLY, SCOPE_DRIVE),
     ("drive", "upload"): (SCOPE_DRIVE,),
     ("drive", "delete"): (SCOPE_DRIVE,),
+    ("drive", "untrash"): (SCOPE_DRIVE,),
+    ("gmail", "draft"): (SCOPE_GMAIL_COMPOSE, SCOPE_GMAIL_MODIFY, SCOPE_GMAIL_FULL),
     ("drive", "create-folder"): (SCOPE_DRIVE,),
     ("drive", "share"): (SCOPE_DRIVE,),
     ("contacts", "list"): (SCOPE_CONTACTS_READONLY, SCOPE_CONTACTS),
@@ -785,6 +791,7 @@ def cmd_gmail_send(api: GoogleApi, args: argparse.Namespace) -> dict[str, Any]:
 
 
 def cmd_gmail_draft(api: GoogleApi, args: argparse.Namespace) -> dict[str, Any]:
+    api.require_scopes("gmail", "draft")
     created = api.request(
         "POST", f"{GMAIL_API}/drafts",
         json_body={"message": {"raw": _mime_raw(args.to, args.subject, args.body, args.cc)}},
@@ -1064,6 +1071,17 @@ def cmd_drive_delete(api: GoogleApi, args: argparse.Namespace) -> dict[str, Any]
         json_body={"trashed": True},
     )
     return {"id": updated.get("id") or args.file_id, "trashed": True, "reversible": True}
+
+
+def cmd_drive_untrash(api: GoogleApi, args: argparse.Namespace) -> dict[str, Any]:
+    """WP84h: restore a trashed file under the owner's own sign-in."""
+    api.require_scopes("drive", "untrash")
+    updated = api.request(
+        "PATCH", f"{DRIVE_API}/files/{args.file_id}",
+        params={"fields": "id,name,trashed"},
+        json_body={"trashed": False},
+    )
+    return {"id": updated.get("id") or args.file_id, "trashed": False, "reversible": True}
 
 
 def cmd_drive_create_folder(api: GoogleApi, args: argparse.Namespace) -> dict[str, Any]:
@@ -1402,6 +1420,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=cmd_drive_download)
     p = d.add_parser("delete"); p.add_argument("file_id")
     p.set_defaults(fn=cmd_drive_delete)
+    p = d.add_parser("untrash"); p.add_argument("file_id")
+    p.set_defaults(fn=cmd_drive_untrash)
     p = d.add_parser("create-folder"); p.add_argument("name"); p.add_argument("--parent")
     p.set_defaults(fn=cmd_drive_create_folder)
     p = d.add_parser("share")

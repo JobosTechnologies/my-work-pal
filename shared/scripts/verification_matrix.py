@@ -61,6 +61,8 @@ _CONTACTS = ("google_api.py contacts subcommands against a Google Workspace acco
 
 EVIDENCE: dict[str, dict[str, dict[str, str]]] = {
     "google_api": {
+        # Proven via the service account only. The sign-in route used without
+        # a key (WP84h) is unproven until MetaMuse's WP84h proof runs.
         "mail.draft": _live("2026-07-16", "Gmail users.drafts.create via the service account; "
                                           "the draft landed in the delegate's Drafts (v0.3.15)"),
         "contacts.list": _live("2026-09-25", _CONTACTS),

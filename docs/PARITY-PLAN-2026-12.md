@@ -4260,7 +4260,7 @@ Until these run: built, not proven.
 
 **What this means for multi-business.** With WP84b, WP84c and WP84d deployed and proven, the Google rows that block `MWP_MULTI_BUSINESS` are closed. Still open before it goes on: WP82c-carrier, WP82a-3b, WP82d, WP82b, and WP84b's pilot-brief and `project_root` checks.
 
-After WP84b/c/d, another business can't make Gmail drafts or restore Drive files until WP84f (its own key) or WP84h (drafts through its own sign-in) lands. That's a parity gap, not a safety blocker: WP84d already fails safe.
+After WP84b/c/d, another business couldn't make Gmail drafts or restore Drive files. WP84f (its own key) and WP84h (drafts and restore through its own sign-in, when no delegate is set) close that; WP84d's refusal still applies to a business set up for a key that it doesn't have.
 
 **Gaps.**
 
@@ -4283,17 +4283,17 @@ After WP84b/c/d, another business can't make Gmail drafts or restore Drive files
   - Remove clears the config first, then deletes only the fixed key file (never a path read from config) and leftover temp files. It says plainly that this doesn't revoke the key: the business's admin must delete it or revoke delegation in Google.
 - **Checked on every use, not only at install:** another business's key counts only if it's the fixed file, readable, not any of the worker's keys (so a later rotation can't reopen the hole), and delegated outside the served business's domains. Its key settings are read from its `company.yaml` on disk each time, so an install or remove takes effect without restarting the worker.
 - Under Hermes the served business still prefers the secret; this voice-worker step has no reliable "running under Hermes" signal, and `MWP_MULTI_BUSINESS` exists only on the voice worker, so no Hermes refusal was added.
-- **Refusal text:** for another business, drafts, Drive restore and contacts now say "no service-account key for this business: support installs one with python -m mwp_voice.business_sa_key install". The served business keeps today's text.
+- **Refusal text:** for another business, drafts, Drive restore and contacts now say "no service-account key for this business: support installs one with python -m mwp_voice.business_sa_key install". The served business keeps today's text. (WP84h then sends drafts and Drive restore through the business's own sign-in when it has no key, so only contacts keep this text.)
 - **Data sync never commits a key:** `secrets/` is in the data repo's ignore list, and `sync push` refuses if a key is already tracked.
 
 **Deploy.** Worker only, after #90; no new variables. RoseDen confirms business workspaces are on a persistent volume (or installed keys vanish on redeploy), that approved actions run on the worker, and that a key can be piped to the command's stdin over Railway's shell. If it can't, the key file lands on the container: delete it right after the install. Rollback: redeploy the last good `railway-worker` commit, run `remove` for each installed business, and delete the admin's source key file from wherever it was staged.
 
 **Proof (MetaMuse, staging, `MWP_MULTI_BUSINESS=1`, dummy business B with its own test Workspace domain and admin).**
-1. `status` for B: not installed. A draft for B (after the owner's yes) fails, and its card and audit show the new text.
+1. `status` for B: not installed. With B's `delegate_email` set, a draft for B (after the owner's yes) fails, and its card and audit show the new text. (Without a delegate, WP84h sends it through B's own sign-in instead; check contacts, which keep this text.)
 2. `install` B's test key and delegate (key on stdin). `status`: installed; file 0600 inside B's workspace.
 3. A draft for B (after yes) lands in B's domain mailbox, never the pilot's; calendar and contacts for B go through B's key.
 4. Installing the pilot's key for B, and a pilot-domain delegate, are both refused.
-5. `remove`: B is back to the refusal.
+5. `remove`: B is back to the refusal (a contact for B, or a draft while B's delegate is still set).
 6. Worker logs hold no `private_key`.
 Without a second Workspace domain, steps 2, 3 and 5 stay "built, not proven"; unit tests don't count as proof.
 
@@ -4301,10 +4301,44 @@ Without a second Workspace domain, steps 2, 3 and 5 stay "built, not proven"; un
 
 | Gap | WP | Date |
 |---|---|---|
-| Most small businesses have no Workspace admin (many use gmail.com) and can never make a delegation key. Gmail drafts and Drive restore for another business should go through its own Google sign-in (the `gmail.compose` scope is already granted), as calendar and contacts already do | WP84h | target 2027-02-01 |
+| Most small businesses have no Workspace admin (many use gmail.com) and can never make a delegation key. Gmail drafts and Drive restore for another business should go through its own Google sign-in (the `gmail.compose` scope is already granted), as calendar and contacts already do | WP84h | built 2026-12-15, not proven (see the WP84h section) |
 | Owners can't upload their own key in the app; it's support-run | WP84i | target 2027-04-01 |
 | The key-reuse check across businesses runs at install only (two installs at the same moment can both pass it); at use time only the worker's keys are checked | WP84i | target 2027-04-01 |
 | Owner Settings saves rewrite `company.yaml` without the lock the key install takes, so a save at the same moment as an install could undo it | WP84i | target 2027-04-01 |
+
+### WP84h: drafts and Drive restore through the owner's own Google sign-in (built 2026-12-15)
+
+**Why.** Most small businesses have no Google Workspace admin (many use gmail.com), so they can never make the service-account key WP84f installs. Their drafts and Drive restores failed. Lindy drafts through the user's own sign-in, and our calendar invites already fall back that way.
+
+**What changed (worker only, no switch).**
+- **With no service-account key, a Gmail draft goes through the business's own Google sign-in** (`google_api.py gmail draft`, which now checks for `gmail.compose`, `gmail.modify` or full mail) and lands in the owner's own Drafts. With a key (the pilot today), the service-account path is unchanged.
+- **Drive restore the same way:** a new `google_api.py drive untrash` (needs the `drive` scope, already asked for at sign-in).
+- **Still only after the owner's yes:** both run inside the existing guarded actions; nothing new is guarded or unguarded.
+- **Another business uses only its own sign-in,** never the served business's token (WP84b) or key (WP84d).
+- **When the sign-in route is never used** (it refuses instead, and nothing is created):
+  - a delegate is configured (`google.delegate_email`) but the key is missing. The sign-in may be a different mailbox from the one approved, so the pilot never switches route silently if its key goes missing; it gets today's error plus a warning. Another business set up for a key gets WP84f's "support installs one" text.
+  - `MWP_MULTI_BUSINESS` is on and the worker can't tell which business's folder this is (no project root, or no `MWP_WORKSPACE_DIR`).
+- **Failures say why:** a missing scope gives `SCOPE_NOT_GRANTED` (which the reconnect check already reads); an older external `google_api.py` without the command says so plainly; an unreadable reply says the draft may have been made and to check Google before retrying.
+- Drive file ids go after `--`, so an id starting with a dash can't be read as an option.
+- The result carries `via: sign_in`, so the audit shows which route ran.
+
+**Deploy.** Worker only, after #91; no new variables. RoseDen first confirms the pilot's service-account key is set on the worker (so the pilot keeps its route) and `MWP_MULTI_BUSINESS` is off in production. Rollback: redeploy the last good `railway-worker` commit (drafts for a business without a key fail again, as before).
+
+**Proof (MetaMuse, staging).**
+1. A dummy business on a gmail.com sign-in, no key and no delegate: approve a draft. It appears in the Drafts of the account that signed in; the audit shows `via: sign_in`.
+2. Trash a test file in that account's Drive, approve the restore: it's back.
+3. With `MWP_MULTI_BUSINESS=1` and that business not the served one: the draft lands in its own Drafts, never the pilot's.
+4. The pilot's draft still goes through its service account (audit shows no `via: sign_in`).
+5. Reconnect the dummy business with Gmail drafts and Drive unticked, approve a draft: it fails with the reconnect reason (`SCOPE_NOT_GRANTED`), not a raw error dump, and Home asks for a reconnect.
+6. On staging only, unset the pilot's key: a pilot draft is refused with the delegate error and nothing lands anywhere. Restore the key.
+Until these run: built, not proven.
+
+**Gaps.**
+
+| Gap | WP | Date |
+|---|---|---|
+| `gmail.compose` and `drive` are restricted Google scopes. Before many outside owners sign in, Google must verify the WorkPal OAuth app (a security assessment); until then sign-in is capped at 100 test users and shows an "unverified app" screen | WP84j (RoseDen and the owner) | target 2027-03-01 |
+| Restoring a file from a shared drive through the owner's sign-in doesn't pass `supportsAllDrives`, so shared-drive files can't be restored that way (My Drive works) | WP84j | target 2027-03-01 |
 
 ### WP84e: Google connected but can't read mail gets one plain row and an honest line (built 2026-12-15)
 

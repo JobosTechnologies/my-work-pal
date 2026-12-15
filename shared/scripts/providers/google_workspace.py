@@ -54,8 +54,9 @@ _GMAIL_SEND_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
 # (google_api.py's calendar create CLI has no conferenceData support).
 _CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar"
 _CALENDAR_EVENTS_URL = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
-# Drive untrash uses the same SA + delegate pattern as draft: google_api.py has
-# no drive-untrash CLI, so we PATCH files.update with trashed=False over REST.
+# Drive untrash with a key uses the same SA + delegate pattern as draft (PATCH
+# files.update trashed=False over REST); without a key, google_api.py's
+# `drive untrash` under the business's own sign-in (WP84h).
 _DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
 _DRIVE_FILES_URL = "https://www.googleapis.com/drive/v3/files"
 
@@ -168,8 +169,10 @@ def _gmail_draft_via_service_account(
 ) -> dict[str, Any]:
     """Create a Gmail draft via REST using domain-wide delegation.
 
-    ``google_api.py`` has no draft subcommand; this path uses the same SA +
+    Used when a service-account key is set; this path uses the same SA +
     delegate identity already configured for the google_api provider.
+    Without a key, drafts go through google_api.py's ``gmail draft`` under
+    the business's own sign-in (WP84h).
     """
     import requests
 
@@ -815,8 +818,9 @@ class GoogleWorkspaceClient(WorkspaceClient):
                           cc: str | None = None) -> dict[str, Any]:
         """Create a mail draft.
 
-        ``google_api.py`` has no draft CLI; drafts are created via the Gmail
-        REST API using the configured service-account + ``delegate_email``.
+        With a service-account key, drafts are created via the Gmail REST API
+        as ``delegate_email``; without one (WP84h), through ``google_api.py
+        gmail draft`` under the business's own Google sign-in.
         Surfaces the underlying message id as ``id`` (keeps ``draft_id``),
         matching the shared provider contract.
         """
@@ -834,14 +838,11 @@ class GoogleWorkspaceClient(WorkspaceClient):
             google_cfg.get("delegate_email") or ""
         ).strip())
         if not sa_path:
-            from providers.workspace_scope import NO_OWN_KEY, other_business
-
-            if other_business(self.config):
-                raise RuntimeError(f"gmail.draft cannot run: {NO_OWN_KEY}")
-            raise RuntimeError(
-                "gmail.draft requires google.service_account_path (or "
-                "GOOGLE_SERVICE_ACCOUNT_PATH) — google_api.py has no draft CLI"
-            )
+            # WP84h: no service-account key (most small businesses have no
+            # Workspace admin to make one): draft under the owner's own Google
+            # sign-in, into their own Drafts, as calendar invites already do.
+            self._refuse_sign_in_fallback("gmail.draft", delegate)
+            return self._draft_via_sign_in(to=to, subject=subject, body=body, cc=cc)
         return _gmail_draft_via_service_account(
             service_account_path=sa_path,
             delegate_email=delegate,
@@ -850,6 +851,94 @@ class GoogleWorkspaceClient(WorkspaceClient):
             body=body,
             cc=cc,
         )
+
+    def _refuse_sign_in_fallback(self, what: str, delegate: str) -> None:
+        """WP84h: when the sign-in route must not stand in for a key.
+
+        - Several businesses on this worker, but which one this is (or which
+          one the worker serves) can't be told: the sign-in flag could fall
+          back to the served business's token, so refuse (as WP84d does).
+        - A delegate is configured: this business drafts as that account
+          through a key. If the key is missing or refused, the sign-in may be
+          a different mailbox from the one approved, so fail loudly instead
+          of quietly drafting elsewhere.
+        """
+        from providers.workspace_scope import (
+            NO_OWN_KEY, multi_business_on, other_business, served_dir, workspace_root,
+        )
+
+        if multi_business_on() and (workspace_root(self.config) is None or served_dir() is None):
+            raise RuntimeError(
+                f"{what} cannot run: this worker serves several businesses and can't tell "
+                "which one this is, so it won't use any Google sign-in"
+            )
+        if delegate:
+            if other_business(self.config):
+                raise RuntimeError(f"{what} cannot run: {NO_OWN_KEY}")
+            warnings.warn(
+                f"{what}: delegate_email is set but no usable service-account key was found; "
+                "not falling back to the sign-in, which may be a different mailbox"
+            )
+            raise RuntimeError(
+                f"{what} requires google.service_account_path (or "
+                "GOOGLE_SERVICE_ACCOUNT_PATH) for the configured delegate_email; "
+                "the key is missing, so nothing was created"
+            )
+
+    def _draft_via_sign_in(self, *, to: str, subject: str, body: str,
+                           cc: str | None = None) -> dict[str, Any]:
+        """WP84h: gmail.draft under the owner's own OAuth sign-in.
+
+        Not separately guarded: it runs only inside the guarded
+        mail_create_draft, after the owner's yes. --flag=value keeps a
+        subject or body that starts with "-" from being read as a flag.
+        """
+        cmd = self._build_cmd("gmail", "draft", f"--to={to}", f"--subject={subject}",
+                              f"--body={body}")
+        if cc:
+            cmd.append(f"--cc={cc}")
+        rc, out, err = self._run(cmd)
+        if rc != 0:
+            raise RuntimeError(self._sign_in_failure("gmail.draft", err, out))
+        data = self._sign_in_output("gmail.draft", out)
+        msg_id = str(data.get("message_id") or data.get("id") or "")
+        draft_id = str(data.get("draft_id") or "")
+        result: dict[str, Any] = {"id": msg_id or draft_id, "draft_id": draft_id or msg_id,
+                                  "via": "sign_in"}
+        if msg_id:
+            result["message_id"] = msg_id
+        return result
+
+    def _untrash_via_sign_in(self, file_id: str) -> dict[str, Any]:
+        """WP84h: files.untrash under the owner's own OAuth sign-in."""
+        # "--" so a Drive id that starts with "-" is read as the id, not a flag.
+        rc, out, err = self._run(self._build_cmd("drive", "untrash", "--", file_id))
+        if rc != 0:
+            raise RuntimeError(self._sign_in_failure("files.untrash", err, out))
+        data = self._sign_in_output("files.untrash", out)
+        return {"id": str(data.get("id") or file_id), "trashed": False,
+                "reversible": True, "via": "sign_in"}
+
+    @staticmethod
+    def _sign_in_output(what: str, out: str) -> dict[str, Any]:
+        try:
+            data = json.loads(out or "{}")
+        except (json.JSONDecodeError, TypeError):
+            # The helper exited cleanly but its reply can't be read: the
+            # change may already have happened, so report it as unknown.
+            raise RuntimeError(f"{what} may have run, but google_api.py's reply couldn't be "
+                               "read; check Google before trying again") from None
+        return data if isinstance(data, dict) else {}
+
+    @staticmethod
+    def _sign_in_failure(what: str, err: str, out: str) -> str:
+        text = (err.strip() or out.strip())
+        if "invalid choice" in text:
+            # An older external google_api.py without the command.
+            return (f"{what} cannot run: the installed google_api.py has no "
+                    f"{'gmail draft' if what == 'gmail.draft' else 'drive untrash'} command "
+                    "and no service-account key is set")
+        return text or f"{what} failed under the owner's Google sign-in"
 
     @_calendar_create_contract
     @guarded("calendar.create", target_arg="title", audit_provider="google_api")
@@ -1042,8 +1131,9 @@ class GoogleWorkspaceClient(WorkspaceClient):
     def files_untrash(self, file_id: str) -> dict[str, Any]:
         """Restore a trashed Drive file (files.update trashed=False via SA REST).
 
-        ``google_api.py`` has no drive-untrash CLI; this mirrors the
-        ``mail_create_draft`` SA REST path.
+        With a service-account key, via Drive REST as ``delegate_email``;
+        without one (WP84h), through ``google_api.py drive untrash`` under the
+        business's own Google sign-in. Mirrors ``mail_create_draft``.
         """
         google_cfg = (
             self.config.get("google", {})
@@ -1059,14 +1149,10 @@ class GoogleWorkspaceClient(WorkspaceClient):
             google_cfg.get("delegate_email") or ""
         ).strip())
         if not sa_path:
-            from providers.workspace_scope import NO_OWN_KEY, other_business
-
-            if other_business(self.config):
-                raise RuntimeError(f"files.untrash cannot run: {NO_OWN_KEY}")
-            raise RuntimeError(
-                "files.untrash requires google.service_account_path (or "
-                "GOOGLE_SERVICE_ACCOUNT_PATH) — google_api.py has no untrash CLI"
-            )
+            # WP84h: no service-account key: restore under the owner's own
+            # Google sign-in (the drive scope is already granted).
+            self._refuse_sign_in_fallback("files.untrash", delegate)
+            return self._untrash_via_sign_in(file_id)
         return _drive_untrash_via_service_account(
             service_account_path=sa_path,
             delegate_email=delegate,
