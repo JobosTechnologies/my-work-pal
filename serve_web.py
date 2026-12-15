@@ -664,6 +664,23 @@ class Handler(SimpleHTTPRequestHandler):
             return
         self._send_json(status, body)
 
+    def _api_own_number_post(self) -> None:
+        """WP82c-8: the owner's own number as the number WorkPal calls from."""
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        payload, error = self._read_json_body("the request")
+        if error is not None:
+            self._send_json(error[0], error[1])
+            return
+        try:
+            status, body = self._auth.own_number_for(owner_id, payload)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, body)
+
     def _api_meeting_ask(self) -> None:
         owner_id = self._session_owner_id()
         if owner_id is None:
@@ -1259,6 +1276,9 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if parts.path == "/api/routines/approve-run":
             self._api_routines_post(approve_run=True)
+            return
+        if parts.path == "/api/phone/own-number":
+            self._api_own_number_post()
             return
         if parts.path == "/api/support/reconnect":
             self._api_support_reconnect()

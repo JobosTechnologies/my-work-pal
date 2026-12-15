@@ -251,6 +251,9 @@ class WebAuthConfig:
     # WP79e-1: routines (scheduled drafts). On only with MWP_ROUTINES=1
     # here and on the worker.
     routines: bool = False
+    # WP82c-8: the owner's own number as the number WorkPal calls from.
+    # On only with MWP_OWN_CALLER_ID=1 here and on the worker.
+    own_caller_id: bool = False
     # WP71: the meeting bot's chat webhook token (a secret: env only).
     recall_webhook_token: str = ""
     # WP82a-3: one account, several businesses. On only with
@@ -292,6 +295,7 @@ class WebAuthConfig:
             slack_signing_secret=env.get("MWP_SLACK_SIGNING_SECRET", ""),
             brief_questions=str(env.get("MWP_BRIEF_QUESTIONS", "")).strip() == "1",
             routines=str(env.get("MWP_ROUTINES", "")).strip() == "1",
+            own_caller_id=str(env.get("MWP_OWN_CALLER_ID", "")).strip() == "1",
             recall_webhook_token=env.get("MWP_RECALL_WEBHOOK_TOKEN", ""),
             multi_business=str(env.get("MWP_MULTI_BUSINESS", "")).strip() == "1",
             shared_line_pin=str(env.get("MWP_SHARED_LINE_PIN", "")).strip() == "1",
@@ -563,6 +567,10 @@ class WorkerApiClient:
         """WP44: register + create this business on the worker."""
         return self._call("POST", "/internal/provision", payload,
                           timeout=WORKER_PROVISION_TIMEOUT_SECONDS)
+
+    def own_number(self, action: str, body: dict) -> tuple[int, dict]:
+        """WP82c-8: the owner's own number (status, start, verify, remove)."""
+        return self._call("POST", f"/internal/own-number/{action}", body)
 
     def calls_gate(self, body: dict) -> tuple[int, dict]:
         """WP82c-4c: a plan went live (calls on) or ended (calls off)."""
@@ -3579,6 +3587,54 @@ class AuthService:
     # read-back and does every check. Off (404) here unless MWP_ROUTINES=1.
 
     _ROUTINE_ACTIONS = ("preview", "create", "pause", "resume", "remove")
+
+    _OWN_NUMBER_ACTIONS = ("status", "start", "verify", "remove")
+
+    def own_number_for(self, owner_id: str, payload: object) -> tuple[int, dict]:
+        """(status, payload) for POST /api/phone/own-number (WP82c-8).
+
+        The worker holds the carrier key and records "verified" only after
+        its own check of the code; this relays, bound to the request's
+        business and the account tag. Trial and paid plans only."""
+        if not self.config.own_caller_id:
+            return 404, {"error": "not found"}
+        if not isinstance(payload, dict) or payload.get("action") not in self._OWN_NUMBER_ACTIONS:
+            return 400, {"error": "bad_action"}
+        action = payload["action"]
+        business = self._business_or_raise(owner_id)
+        if not _number_wanted(business) and action != "remove":
+            # Removing stays open whatever the plan: an owner can always
+            # withdraw their own number.
+            if action == "status":
+                return 200, {"available": False, "reason": "plan_needed"}
+            return 200, {"status": "plan_needed"}
+        business_id = str(business.get("business_id") or "")
+        body: dict = {"business_id": business_id, "account": _account_tag(owner_id)}
+        if action == "start":
+            number, method = payload.get("number"), payload.get("method", "call")
+            if not isinstance(number, str) or not isinstance(method, str):
+                return 400, {"error": "number_required"}
+            body.update(number=number[:40], method="sms" if method == "sms" else "call")
+        if action == "verify":
+            code = payload.get("code")
+            if not isinstance(code, str):
+                return 400, {"error": "code_required"}
+            body["code"] = code.strip()[:8]
+        client = self._deployment_worker(business_id)
+        if client is None:
+            return 409, {"wired": False, "error": "not_wired"}
+        try:
+            status, answer = client.own_number(action, body)
+        except WorkerApiUnreachable:
+            return self._unreachable("workspace_not_reachable")
+        if status in (403, 404, 409):
+            # Off, not allowlisted, another account, or the pilot: one answer.
+            if action == "status":
+                return 200, {"available": False, "reason": "not_available"}
+            return 200, {"status": "not_available"}
+        if status != 200 or not isinstance(answer, dict):
+            return self._unreachable("workspace_api_error")
+        return 200, answer
 
     def routines_for(self, owner_id: str) -> tuple[int, dict]:
         """(status, payload) for GET /api/routines."""

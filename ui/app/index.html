@@ -919,6 +919,13 @@ body.is-live .call-thread { max-height: 40vh; overflow-y: auto; }
 body[data-auth="pending"] [data-call-sample] { visibility: hidden; }
 body[data-auth="pending"] [data-phone-sample] { visibility: hidden; }
 #phone-line-row { flex-wrap: wrap; }
+/* WP82c-8: tokens only, like the rest of Settings. */
+.own-number { margin-top: var(--space-3); }
+.own-number .settings-h3 { margin: 0 0 var(--space-1); font: 600 15px/22px var(--font-sans); color: var(--ink); }
+.own-number__choices { display: flex; flex-direction: column; gap: var(--space-1); margin: var(--space-1) 0; }
+.own-number__choice { display: flex; align-items: center; gap: var(--space-2); min-height: 44px; }
+.own-number__choice--off { color: var(--ink-muted); }
+@media (max-width: 760px) { .own-number .settings-control { flex: 1 1 100%; min-height: 44px; font-size: 16px; } }
 #phone-line-row .settings-note { flex-basis: 100%; margin: var(--space-1) 0 0; }
 
 .call-meta { margin: var(--space-8) auto 0; max-width: 520px; display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-1) var(--space-3); font: var(--text-caption); color: var(--ink-muted); }
@@ -2495,6 +2502,27 @@ Sample Co</div>
           <div class="settings-row"><span class="settings-row__label">Business name</span><span class="settings-row__value">Sample Co</span></div>
           <div class="settings-row"><span class="settings-row__label">Name on documents</span><span class="settings-row__value">Sample Co</span></div>
           <div class="settings-row" id="phone-line-row"><span class="settings-row__label">Phone line</span><span class="settings-row__value" data-phone-sample>+1 609 555 0148</span><p class="settings-note" id="phone-line-hint" hidden></p></div>
+          <div class="own-number" id="own-number" hidden>
+            <h3 class="settings-h3" id="own-number-h">WorkPal calls you from</h3>
+            <div role="radiogroup" aria-labelledby="own-number-h" aria-describedby="own-number-caveat" class="own-number__choices">
+              <label class="own-number__choice"><input type="radio" name="own-number-choice" value="line" id="own-choice-line"> <span id="own-choice-line-label">WorkPal's line</span></label>
+              <label class="own-number__choice" id="own-choice-own-row"><input type="radio" name="own-number-choice" value="own" id="own-choice-own"> <span id="own-choice-own-label">Your business number</span></label>
+              <label class="own-number__choice own-number__choice--off"><input type="radio" name="own-number-choice" value="port" disabled> <span>Move your number to WorkPal</span> <span class="mwp-badge">Coming</span></label>
+            </div>
+            <p class="settings-note" id="own-number-caveat">Only changes the number WorkPal calls you from. Customers who call it still reach you as today.</p>
+            <p class="settings-note" id="own-number-plan" hidden>Your own number comes with the trial and paid plans.</p>
+            <div id="own-number-start" hidden>
+              <div class="settings-row"><label class="settings-row__label" for="own-number-input">Your business number</label><input class="settings-control" id="own-number-input" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" placeholder="(555) 010-0123" aria-describedby="own-number-msg"></div>
+              <p class="settings-note" id="own-number-method">We'll call that number with a 6-digit code.</p>
+              <div class="account-actions"><button class="mwp-btn mwp-btn--primary" type="button" id="own-number-send">Send code</button> <button class="mwp-btn mwp-btn--secondary" type="button" id="own-number-sms" hidden>Text me instead</button></div>
+            </div>
+            <div id="own-number-code" hidden>
+              <div class="settings-row"><label class="settings-row__label" for="own-number-code-input">Code</label><input class="settings-control" id="own-number-code-input" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="\d{6}" aria-describedby="own-number-msg"></div>
+              <div class="account-actions"><button class="mwp-btn mwp-btn--primary" type="button" id="own-number-confirm">Confirm</button> <button class="mwp-btn mwp-btn--secondary" type="button" id="own-number-new">Send a new code</button></div>
+            </div>
+            <div class="account-actions" id="own-number-again" hidden><button class="mwp-btn mwp-btn--secondary" type="button" id="own-number-reverify">Verify again</button></div>
+            <p class="settings-saved" id="own-number-msg" role="status" aria-live="polite" tabindex="-1"></p>
+          </div>
           <div class="settings-row" id="call-pin-card" hidden><p class="settings-note" id="call-pin-text"></p><a class="mwp-btn mwp-btn--secondary" id="call-pin-go" href="#pin-section">Set call PIN</a></div>
           <div class="account-actions" id="biz-add-settings-row" hidden><button class="mwp-btn mwp-btn--secondary" type="button" id="biz-add-settings" aria-haspopup="dialog" aria-controls="biz-dialog">+ Add another business</button></div>
         </section>
@@ -8106,6 +8134,184 @@ Sample Co</div>
       if (!me || !me.email) return; // signed out: the preview stands
       apply(me.phone_line || { status: 'off' });
     }).catch(function(){});
+  })();
+</script>
+<script>
+  // WP82c-8: the owner's own number as the number WorkPal calls from.
+  // Hidden unless the server has it on and the business may use it. The
+  // worker sends the code and records "verified" itself; this page only
+  // asks. Free plans see why it's greyed.
+  (function(){
+    var box = document.getElementById('own-number');
+    if (!box || !window.fetch) return;
+    var msg = document.getElementById('own-number-msg');
+    var start = document.getElementById('own-number-start');
+    var codeBox = document.getElementById('own-number-code');
+    var again = document.getElementById('own-number-again');
+    var lineChoice = document.getElementById('own-choice-line');
+    var ownChoice = document.getElementById('own-choice-own');
+    var lineLabel = document.getElementById('own-choice-line-label');
+    var ownLabel = document.getElementById('own-choice-own-label');
+    var busy = false, state = null;
+    function pretty(n){
+      var d = String(n || '').replace(/\D/g, '').slice(-10);
+      return d.length === 10 ? '(' + d.slice(0,3) + ') ' + d.slice(3,6) + '-' + d.slice(6) : '';
+    }
+    function clock(ts){
+      try { return new Date(ts * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).toLowerCase(); }
+      catch (e) { return ''; }
+    }
+    function say(t, bad){
+      msg.textContent = '';
+      msg.classList.toggle('settings-saved--error', !!bad);
+      if (t) setTimeout(function(){ msg.textContent = t; }, 30); // re-announced each time
+    }
+    function invalid(el, on){ if (el) { if (on) el.setAttribute('aria-invalid', 'true'); else el.removeAttribute('aria-invalid'); } }
+    function working(btn, on){ if (btn) { btn.disabled = !!on; if (on) btn.setAttribute('aria-busy', 'true'); else btn.removeAttribute('aria-busy'); } }
+    function heldLine(until){ return 'Too many tries. To keep your number safe, try again after ' + clock(until) + '.'; }
+    function call(body){
+      return fetch('/api/phone/own-number', { method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+        .then(function(r){ return r.ok ? r.json() : { status: 'error' }; })
+        .catch(function(){ return { status: 'error' }; });
+    }
+    function line(){ return state && state.calling_line ? ' ' + pretty(state.calling_line) : ''; }
+    function render(){
+      if (!state) return;
+      var planNote = document.getElementById('own-number-plan');
+      var ownRow = document.getElementById('own-choice-own-row');
+      if (state.reason === 'plan_needed') {
+        box.hidden = false; planNote.hidden = false;
+        lineChoice.checked = true; ownChoice.disabled = true;
+        ownRow.classList.add('own-number__choice--off');
+        ownLabel.textContent = 'Your business number';
+        start.hidden = true; codeBox.hidden = true; again.hidden = true;
+        return;
+      }
+      if (!state.available) { box.hidden = true; return; }
+      box.hidden = false; ownChoice.disabled = false; planNote.hidden = true;
+      ownRow.classList.remove('own-number__choice--off');
+      lineLabel.textContent = "WorkPal's line" + line();
+      document.getElementById('own-number-sms').hidden = !state.text_allowed;
+      var verified = state.verified_number && state.in_use;
+      ownLabel.textContent = verified ? 'Your business number ' + pretty(state.verified_number) : 'Your business number';
+      (verified ? ownChoice : lineChoice).checked = true;
+      start.hidden = true; codeBox.hidden = !state.pending_number; again.hidden = true;
+      if (state.held_until && state.held_until * 1000 > Date.now()) {
+        codeBox.hidden = true;
+        say(heldLine(state.held_until), true);
+      } else if (state.pending_number) {
+        say('Type the code we ' + (state.pending_method === 'sms' ? 'texted' : 'called') + ' to ' + pretty(state.pending_number) + '.');
+      } else if ((state.verified_number && !state.in_use) || (state.lapsed_at && !state.verified_number)) {
+        say('Your number needs checking again. Until then, WorkPal calls you from' + (line() || " WorkPal's line") + '.', true);
+        again.hidden = false;
+      } else {
+        say('');
+      }
+    }
+    function load(){
+      call({ action: 'status' }).then(function(r){
+        state = r && typeof r === 'object' && 'available' in r ? r : null;
+        render();
+      });
+    }
+    ownChoice.addEventListener('change', function(){
+      if (!ownChoice.checked) return;
+      if (state && state.verified_number && state.in_use) return;
+      start.hidden = false; codeBox.hidden = true;
+      document.getElementById('own-number-input').focus();
+    });
+    lineChoice.addEventListener('change', function(){
+      if (!lineChoice.checked || busy) return;
+      start.hidden = true; codeBox.hidden = true;
+      if (!(state && (state.verified_number || state.pending_number))) return;
+      busy = true;
+      call({ action: 'remove' }).then(function(r){
+        busy = false;
+        if (r && r.status === 'removed') {
+          say("Done. WorkPal will call you from its own line" + line() + ".");
+          load();
+        } else {
+          ownChoice.checked = true;
+          say("Something went wrong. Nothing changed. Try again in a moment.", true);
+        }
+      });
+    });
+    function send(method){
+      if (busy) return;
+      var input = document.getElementById('own-number-input');
+      var number = input.value;
+      if (number.replace(/\D/g, '').length < 10) {
+        invalid(input, true);
+        say('Type your 10-digit business number.', true);
+        input.focus();
+        return;
+      }
+      invalid(input, false);
+      var btn = document.getElementById(method === 'sms' ? 'own-number-sms' : 'own-number-send');
+      busy = true; working(btn, true); say('');
+      call({ action: 'start', number: number, method: method }).then(function(r){
+        busy = false; working(btn, false);
+        var s = r && r.status;
+        if (s === 'code_sent') {
+          start.hidden = true; codeBox.hidden = false;
+          say((r.method === 'sms' ? 'Texting ' : 'Calling ') + pretty(r.number) + ' now. ' + (r.method === 'sms' ? 'Type the code we sent.' : 'Type the code you hear.'));
+          document.getElementById('own-number-code-input').focus();
+        } else if (s === 'held') {
+          say(heldLine(r.until), true); msg.focus();
+        } else if (s === 'limit') {
+          say("We've sent several codes. Try again later.", true);
+        } else if (s === 'plan_needed') {
+          say('Your own number comes with the trial and paid plans.', true);
+        } else if (s === 'cant_use' || s === 'send_failed' || s === 'not_available') {
+          invalid(input, true);
+          say("We can't use this number. Choose another, or contact support.", true);
+        } else {
+          say("Something went wrong. Nothing changed. Try again in a moment.", true);
+        }
+      });
+    }
+    document.getElementById('own-number-new').addEventListener('click', function(){
+      codeBox.hidden = true; start.hidden = false;
+      document.getElementById('own-number-input').focus();
+    });
+    document.getElementById('own-number-send').addEventListener('click', function(){ send('call'); });
+    document.getElementById('own-number-sms').addEventListener('click', function(){ send('sms'); });
+    document.getElementById('own-number-reverify').addEventListener('click', function(){
+      again.hidden = true; ownChoice.checked = true; start.hidden = false;
+      var n = state && (state.verified_number || '');
+      if (n) document.getElementById('own-number-input').value = pretty(n);
+    });
+    document.getElementById('own-number-confirm').addEventListener('click', function(){
+      if (busy) return;
+      var codeInput = document.getElementById('own-number-code-input');
+      var code = codeInput.value.replace(/\D/g, '');
+      var btn = document.getElementById('own-number-confirm');
+      busy = true; working(btn, true);
+      call({ action: 'verify', code: code }).then(function(r){
+        busy = false; working(btn, false);
+        var s = r && r.status;
+        invalid(codeInput, s === 'wrong_code');
+        if (s === 'verified') {
+          codeBox.hidden = true;
+          say('Done. WorkPal will call you from ' + pretty(r.number) + '.');
+          msg.focus();
+          load();
+        } else if (s === 'wrong_code') {
+          say("That code didn't match. Check it and try again.", true);
+          codeInput.focus();
+        } else if (s === 'held') {
+          codeBox.hidden = true;
+          say(heldLine(r.until), true); msg.focus();
+        } else if (s === 'expired') {
+          codeBox.hidden = true; start.hidden = false;
+          say('That code has expired. Ask for a new one.', true); msg.focus();
+        } else {
+          say("Something went wrong. Nothing changed. Try again in a moment.", true);
+        }
+      });
+    });
+    window.mwpMe && window.mwpMe().then(function(m){ if (m && m.email) load(); });
   })();
 </script>
 <script>

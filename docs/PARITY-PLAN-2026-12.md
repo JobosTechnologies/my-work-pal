@@ -3676,7 +3676,7 @@ Until then: built, not proven.
 | A business whose plan ended still gets a driver (no plan-status gate in the worker); check before the 4b proof | WP82c-4c-1, built 2026-12-14 | check before the 4b proof; fix by 2027-01-22 |
 | A bridge opened before a workspace finished setting up is cached for the worker's life | WP82c-4c-1, built 2026-12-14 (dropped on removal or a moved workspace; config edits already reach it) | target 2027-01-22 |
 | Save-contact button, the "calls you from" line on the Phone card, and lifting "Coming" off the call-me switch after the proof | WP82c-4c-2 | target 2027-01-22, the owner to confirm the 2027-01-15 base date |
-| Caller ID is the shared calling line, not the business's own number | WP82c-8 (once LiveKit numbers dial out, or numbers move to Telnyx; RoseDen checks LiveKit's outbound status monthly) | target 2027-02-28 |
+| Caller ID is the shared calling line, not the business's own number | WP82c-8: the owner's own number, verified by code (built 2026-12-15; owner decision of that day) | target ~2027-01-29, the owner to confirm the 2027-01-15 base date |
 | Buying numbers automatically | WP82c-4a, built, not proven | target 2027-01-15, the owner to confirm the date |
 
 ### WP82c-4a: buying pool numbers automatically (built 2026-12-14, dark, not proven)
@@ -3850,6 +3850,93 @@ stay off. Roll back web and worker together, or the worker only. Don't use
 | Save contact, the "calls you from" line, the plan-stop lines, lifting "Coming" (dark until the proof) | WP82c-4c-2 | target 2027-01-22, the owner to confirm the 2027-01-15 base date |
 | An urgent call actually rings, proven before "Coming" is lifted | WP82c-4c-2 proof | after the Telnyx upgrade (owner, by ~2026-12-29) |
 | Whether the owner's own "call me now" requests also follow the gate (product decision) | WP82c-4c-2 | decide by 2027-01-08 |
+
+### WP82c-8: the owner's own number as the number WorkPal calls from (built 2026-12-15, not proven)
+
+Owner decision, 2026-12-15: "Any business owner can use their number." Built
+on #79, dark behind `MWP_OWN_CALLER_ID`.
+
+**What the owner gets** (Settings > Business, trial and paid plans):
+"WorkPal calls you from" with three choices: WorkPal's line (default), your
+business number, and "Move your number to WorkPal — Coming". Choosing your
+business number: WorkPal calls that number with a code (text only once
+`MWP_OWN_CALLER_ID_SMS=1`), the owner types it in, and from then on WorkPal
+calls them from it. The page says plainly that customers who call that number
+still reach the owner as today. Free plans see "Your own number comes with the
+trial and paid plans."
+
+**How it stays honest:**
+- The worker holds `TELNYX_API_KEY` and alone records "verified", only after its
+  own successful check of the code for the number this business started. Never
+  from the request, never from "Telnyx says verified" (verified numbers belong
+  to the whole shared Telnyx account).
+- The number is stored in its own field (`own_caller_id`), never in
+  `caller_id`, and used only while checked at Telnyx within 36 hours (re-read
+  every 12 hours), with the switch on and the business on
+  `MWP_OWN_CALLER_ID_BUSINESSES` (comma ids, or `*`). Otherwise the calling line,
+  or no call (as #77). The pilot never changes: it keeps the trunk's number.
+- Refused before any send, with one generic answer: numbers outside the US
+  mainland (Canada, the Caribbean, territories), toll-free, 900, N11, the 976
+  exchange; the pilot's line; the calling line; any pool number; the owner's own
+  phone; numbers the Telnyx account owns; another account's number.
+- Limits, kept in a file beside the registry: 3 sends an hour and 10 a day per
+  business, 5 a day per number, 15 a day per account, `MWP_OWN_CALLER_ID_DAILY_MAX`
+  a day overall (default 20; support is emailed once, then sends stop); 5 wrong
+  codes per business or per number hold it for an hour; a code lasts 15 minutes.
+- Removed, or the plan ended: the number is dropped and forgotten at Telnyx
+  unless another business on the account uses it.
+- The shared outbound trunk is only ever created with the deployment's own
+  number, never one business's caller ID. This applies with the switch off
+  too; it only matters when the trunk is first created.
+- No lock is held across a Telnyx call, and the pool is never read under the
+  registry lock. Every send attempt counts toward the caps, refusals
+  included. A code counts only when Telnyx answers with a verified time; a bad
+  key or a Telnyx error is never booked as the owner's wrong code. A limits
+  file that can't be read stops sends (fails closed). Removing works on any
+  plan.
+- Logs carry the last two digits only; codes are never stored or logged.
+
+**Deploy:** worker first, then web, both with the switch off. RoseDen sets
+`TELNYX_API_KEY` on the worker only. After the paid Telnyx upgrade, RoseDen makes
+one manual call through the same LiveKit outbound trunk, with a verified (not
+owned) number as caller ID, and checks it rings and how it shows on the phone.
+Whether LiveKit and Telnyx accept a caller ID outside the trunk's number list
+is unproven until then. Only then: `MWP_OWN_CALLER_ID=1` on both (the worker
+restarts to start the twice-daily recheck; a Railway variable change redeploys),
+with `MWP_OWN_CALLER_ID_BUSINESSES` naming staging test businesses. Until the
+upgrade, keep the allowlist empty: a trial allows one verified number and 15
+attempts in its lifetime.
+
+**Rollback:** unset `MWP_OWN_CALLER_ID` on the worker: every business calls from
+the calling line at once. Unset it on the web to hide the choice. Full undo:
+redeploy the previous commits. Older worker code drops `own_caller_id` the next
+time a record is saved, so owners verify again after a roll-forward. Numbers
+verified at Telnyx stay on the shared account; if the feature is abandoned,
+RoseDen deletes them in the Telnyx portal. The about $0.03 per verification is absorbed; no
+per-use charge to the owner.
+
+**Proof (MetaMuse, staging, test numbers, after the upgrade):**
+1. Verify a test number in the app; the next scheduled call rings showing that number.
+2. A number started but never verified still calls from the calling line.
+3. Calling that number back reaches its own carrier, not WorkPal.
+4. Remove the verification at Telnyx; after the next recheck the app shows
+   "needs checking again" and calls come from the calling line.
+5. The pilot's scheduled call is unchanged throughout, including right after
+   the worker deploy (the trunk change).
+6. Unset `MWP_OWN_CALLER_ID` on the worker only: the next call comes from the
+   calling line.
+7. A Free staging account sees "Your own number comes with the trial and paid
+   plans." and the worker gets no request.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| Move your number to WorkPal (port in), or forward it, so WorkPal answers it | WP82c-9 | target 2027-02-28, the owner to confirm the 2027-01-15 base date |
+| One email to the owner when their number lapses (the app shows it today) | WP82c-8b | target 2027-01-29, the owner to confirm the 2027-01-15 base date |
+| Re-verify yearly, and when the owner's phone changes | WP82c-8b | target 2027-01-29, the owner to confirm the 2027-01-15 base date |
+| Text-message codes (needs US texting registration confirmed by RoseDen) | WP82c-8b | when RoseDen confirms registration |
+| The owner's number for calls to their customers (not only to the owner) | owner decision pending | ask with WP82c-8's PR |
 
 ### WP82c-5: a plan set to cancel, and two retry fixes (built 2026-12-14, not proven)
 
