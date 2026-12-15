@@ -3167,16 +3167,69 @@ one-business account's morning line is word for word as today. It stays
 
 | Gap | WP | Date |
 |---|---|---|
-| Calling in on a shared line still trusts caller ID; the keypad PIN before anything private comes with picking a business on a call (`MWP_SHARED_LINE_PIN`, own security review) | WP82b-2 | the week of 2027-01-18 |
-| Picking or switching business on a call ("switch to Bella Salon") | WP82b-2 | the week of 2027-01-18 |
-| Caller ID still counts as sign-in on one-business accounts, the pilot included (the owner brief says it never should) | owner's answer asked by 2026-12-21, then WP82b-2 | the week of 2027-01-18 |
+| Calling in on a shared line still trusts caller ID; the keypad PIN before anything private (`MWP_SHARED_LINE_PIN`, own security review) | WP82b-2b | the week of 2027-01-18 |
+| Picking or switching business on a call ("switch to Bella Salon") | WP82b-3 | the week of 2027-01-25 |
+| Caller ID still counts as sign-in on one-business accounts, the pilot included (the owner brief says it never should) | owner's answer asked by 2026-12-21; WP82b-2b sets `SHARED_LINE_SCOPE` | the week of 2027-01-18 |
 | An added business has no phone line of its own; its calls show the pilot's number, so a callback reaches the pilot | WP82c-carrier | target the week of 2027-02-01, confirm with RoseDen |
-| A second business's calls speak in the deployment's voice (`MWP_TTS_VOICE`), not its own choice | WP82b-2 | the week of 2027-01-18 |
+| A second business's calls speak in the deployment's voice (`MWP_TTS_VOICE`), not its own choice | WP82b-2a (built 2026-12-14, not proven) | the week of 2027-01-18 |
 | With the flag off, an outbound job with no business id still takes the first business that matches the phone | WP82b-2 (production switch-on, RoseDen) | the week of 2027-01-18 |
 | Routing-log lines written before WP82b-1 still hold full phone numbers | RoseDen purge on the volume | the week of 2026-12-21 |
 | The in-app voice rate limit is per owner, across all their businesses | WP82e | the week of 2027-02-01 |
-| An outbound job that names no single business rings the owner, then hangs up (only a manual dispatch can; the scheduler always names its business). Refusing before dialling | WP82b-2 | the week of 2027-01-18 |
-| An inbound call whose dispatch names an unknown business still routes by the dialled number (the phone system's own signal) | WP82b-2 | the week of 2027-01-18 |
+| An outbound job that names no single business rings the owner, then hangs up (only a manual dispatch can; the scheduler always names its business). Refusing before dialling | WP82b-2a (built 2026-12-14, not proven) | the week of 2027-01-18 |
+| An inbound call whose dispatch names an unknown business still routes by the dialled number (the phone system's own signal) | WP82b-2a (built 2026-12-14, not proven) | the week of 2027-01-18 |
+
+### WP82b-2a: a second business's own voice; calls that don't add up are refused (built 2026-12-14)
+
+**Owner outcome:** a call for Tony's Plumbing speaks in Tony's Plumbing's
+chosen voice, never the pilot's. A call that doesn't name exactly one business
+is refused before the owner's phone rings, and an incoming call whose details
+disagree opens nothing.
+
+**Flag:** `MWP_MULTI_BUSINESS` (worker), off by default. Off: exactly as
+today. No new variables.
+
+**What changed (worker only):**
+- **Each business's own call voice.** The session's voice is chosen from the
+  deployment's environment before a call is routed. A business other than
+  this deployment's own now passes its own voice to the call's agent: its
+  configured `assistant.voice`, else the product default, never the pilot's
+  `MWP_TTS_VOICE` or a voice carried in `MWP_TTS_MODEL`. A voice setting that can't be resolved falls back to the product default
+  rather than ending the call. The pilot's
+  voice is unchanged.
+- **Refused before dialling.** With a registry, an outbound call with no
+  business id to a phone two or more businesses share, a business id that
+  names no business, or a registry that can't be read is refused before
+  anything reaches LiveKit, so nothing rings. The worker's hang-up from
+  WP82b-1 stays as the backstop.
+- **Inbound dispatches that don't add up open nothing:** a business id that
+  names no business (not re-routed by the dialled number), or one that names
+  a different business than the dialled number. Both are logged without a
+  number.
+
+**Tests:** 10 new (the suite goes from 5577 to 5587).
+
+**Deploy:** the worker only, after #69 is merged and deployed. The switch
+stays off in production.
+
+**Rollback:** unset `MWP_MULTI_BUSINESS` (which also turns off WP82b-1), or
+redeploy the previous `railway-worker` commit. Nothing is stored.
+
+**Proof (staging, dummy businesses, fictional numbers):** an in-app call for
+B speaks in B's voice, with `MWP_TTS_MODEL` set as on `railway-worker` (RoseDen confirms whether it is set); `dial.py` to the phone both share is refused and
+LiveKit shows no outbound SIP call; the pilot-style business sounds exactly
+as today (same voice id in the LiveKit session log before and after). The two inbound checks need a staging SIP number (Telnyx parked),
+so they stay "built, not proven" until then.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| Calling in on a shared line still trusts caller ID; the keypad unlock (`MWP_SHARED_LINE_PIN`) has its own security review | WP82b-2b | the week of 2027-01-18 |
+| A business with no call PIN can't call in on a shared line once the unlock is on (the app card ships with it) | WP82b-2b | the week of 2027-01-18 |
+| A stranger with a spoofed caller ID could pause calling in for a while (bounded by the security review's ceiling) | WP82b-2b | the week of 2027-01-18 |
+| Keypad unlock and the inbound checks can't be proven on a real call until there's a staging number | WP82c-carrier / RoseDen staging number | the week of 2027-02-01, confirm with RoseDen |
+| With the switch on, an operator can't place a manual `dial.py` call to a phone two businesses share (no `--business-id` option yet) | WP82b-2b | the week of 2027-01-18 |
+| A scheduled call refused before dialling is logged as `dial_failed` and retried each window instead of `dial_refused` once | WP82b-2b | the week of 2027-01-18 |
 
 ## Deliberately later
 

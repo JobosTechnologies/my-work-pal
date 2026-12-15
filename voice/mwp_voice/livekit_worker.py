@@ -150,6 +150,8 @@ from .free_conversation import FreeCallState, build_instructions
 from .pin_gate import DtmfPinBuffer
 from .voice_config import (
     DEFAULT_OPENING_STYLE,
+    DEFAULT_TTS_MODEL,
+    DEFAULT_TTS_VOICE,
     OUTBOUND_TRUNK_NAME,
     morning_greeting,
     OutboundConfig,
@@ -374,7 +376,7 @@ def route_call(
                     pass
         return record
     return _route_inbound(registry, participants=participants, metadata=metadata,
-                          caller_number=caller_number)
+                          caller_number=caller_number, strict=strict)
 
 
 def call_env_for(business: BusinessRecord | None,
@@ -407,6 +409,59 @@ def call_env_for(business: BusinessRecord | None,
     return env
 
 
+def call_tts_for(business: BusinessRecord | None, config: Any, *, strict: bool,
+                 session_tts: Any = None, env: Any = None) -> Any:
+    """The voice for this call's agent, or None to keep the session's.
+
+    WP82b-2a: only another business (multi-business on) gets its own:
+    its configured voice, never this deployment's ``MWP_TTS_VOICE``. With
+    no voice of its own, the product default rather than the pilot's.
+    The deployment's own business always keeps today's voice.
+    """
+    env = os.environ if env is None else env
+    if not strict or business is None:
+        return None
+    other = call_env_for(business, env, strict=True)
+    if other is env:
+        return None
+    # The deployment's TTS model may carry the pilot's voice
+    # ("model:voice"), and any env setting beats the config voice: drop it.
+    other = {k: v for k, v in other.items() if k != "MWP_TTS_MODEL"}
+    default = f"{DEFAULT_TTS_MODEL}:{DEFAULT_TTS_VOICE}"
+    try:
+        voice = resolve_tts(env=other, config=config)
+        if voice is None and session_tts is not None:
+            voice = default
+    except Exception:  # noqa: BLE001 - a bad voice setting never ends the call
+        logger.warning("call voice for another business could not be resolved")
+        return default if session_tts is not None else None
+    return voice
+
+
+class OutboundRefused(RuntimeError):
+    """An outbound call refused before dialling (WP82b-2a)."""
+
+
+def outbound_refusal(to_number: str, business_id: str | None, *,
+                     registry: FileBusinessRegistry | None, strict: bool) -> str | None:
+    """Why an outbound call must not be placed, or None (WP82b-2a).
+
+    Multi-business on, with a registry: a business id that names no
+    business, or no id to a phone two or more businesses share. Refused
+    before anything rings; the answering worker's hang-up is the backstop.
+    """
+    if not strict or registry is None:
+        return None
+    try:
+        if business_id:
+            return None if registry.by_id(business_id) is not None else "unknown_business"
+        if len(registry.owners_sharing(to_number)) > 1:
+            return "shared_phone"
+    except Exception:  # noqa: BLE001 - an unreadable registry can't vouch for anyone
+        return "registry_unreadable"
+    return None
+
+
 def shared_owner_phone(registry: FileBusinessRegistry | None,
                        business: BusinessRecord | None) -> bool:
     """True when this business's owner phone carries two or more
@@ -422,6 +477,7 @@ def _route_inbound(
     participants: Any,
     metadata: str | None,
     caller_number: str | None,
+    strict: bool = False,
 ) -> BusinessRecord | None:
     """Route an inbound job: dispatch-metadata business id, else dialled number.
 
@@ -438,8 +494,34 @@ def _route_inbound(
             meta = None
         if isinstance(meta, dict) and meta.get("business_id"):
             record = registry.by_id(str(meta["business_id"]))
+            if record is not None and strict:
+                # WP82b-2a: the dispatch and the dialled number must agree.
+                dialed = inbound_dialed_number(participants, metadata)
+                by_number = registry.by_number(dialed) if dialed else None
+                if by_number is not None and by_number.business_id != record.business_id:
+                    path = getattr(registry, "path", None)
+                    if path is not None:
+                        try:
+                            routing_log_for(path).append(
+                                "routing", "business_mismatch",
+                                "inbound dispatch and dialled number name different businesses; nothing opened")
+                        except Exception:
+                            pass
+                    return None
             if record is not None:
                 return record
+            if strict:
+                # WP82b-2a: a dispatch naming a business that doesn't
+                # exist opens nothing; it is not re-routed by number.
+                path = getattr(registry, "path", None)
+                if path is not None:
+                    try:
+                        routing_log_for(path).append(
+                            "routing", "unknown_business",
+                            "inbound dispatch named no registered business; nothing opened")
+                    except Exception:
+                        pass
+                return None
     dialed = inbound_dialed_number(participants, metadata)
     return resolve_inbound_route(
         registry, dialed_number=dialed, caller_number=caller_number
@@ -498,7 +580,7 @@ class _EngineAgent:
     """Factory kept separate so the module imports without livekit present."""
 
     @staticmethod
-    def build(bridge: VoiceBridge, engine: ConversationEngine) -> Any:
+    def build(bridge: VoiceBridge, engine: ConversationEngine, tts: Any = None) -> Any:
         from livekit.agents import Agent, llm
 
         class EngineLLM(llm.LLM):
@@ -550,6 +632,8 @@ class _EngineAgent:
                         "action, a figure, or an approval."
                     ),
                     llm=EngineLLM(),
+                    # WP82b-2a: a second business speaks in its own voice.
+                    **({"tts": tts} if tts is not None else {}),
                 )
                 self._mwp_engine = engine
                 self._mwp_bridge = bridge
@@ -608,6 +692,7 @@ class _FreeAgent:
         opening_style: str = DEFAULT_OPENING_STYLE,
         end_call: Any = None,
         name_business: bool = False,
+        tts: Any = None,
     ) -> Any:
         from livekit.agents import Agent, function_tool
 
@@ -638,6 +723,8 @@ class _FreeAgent:
                         name_business=name_business,
                     ),
                     llm=llm,
+                    # WP82b-2a: a second business speaks in its own voice.
+                    **({"tts": tts} if tts is not None else {}),
                 )
                 self._mwp_state = state
 
@@ -1648,6 +1735,11 @@ async def _entrypoint(ctx: Any) -> None:
     # WP82b: with two or more businesses on the owner's phone, the
     # call says which business it is for.
     name_business = strict and shared_owner_phone(registry, business)
+    # WP82b-2a: the session's voice was chosen from this deployment's
+    # environment before the call was routed; another business speaks
+    # in its own.
+    agent_tts = call_tts_for(business, bridge.config, strict=strict,
+                             session_tts=session_kwargs.get("tts"))
     # The caller check (WP22): outbound jobs ring the owner ourselves
     # (verified by construction); inbound jobs are verified only when
     # the SIP caller's number matches the owner number — in registry
@@ -1708,6 +1800,7 @@ async def _entrypoint(ctx: Any) -> None:
             opening_style=opening_style,
             end_call=lambda: _request_end(),
             name_business=name_business,
+            tts=agent_tts,
         )
     else:
         engine = ConversationEngine(
@@ -1725,7 +1818,7 @@ async def _entrypoint(ctx: Any) -> None:
             name_business=name_business,
         )
         delivery_sink = engine
-        agent = _EngineAgent.build(bridge, engine)
+        agent = _EngineAgent.build(bridge, engine, tts=agent_tts)
 
     def _on_conversation_item(event: Any) -> None:
         # The delivery signal for the read-back gate: an assistant chat
@@ -2058,6 +2151,14 @@ async def place_outbound_call_async(
     config = resolve_outbound_config() if config is None else config
     if not config.provisioned:
         raise RuntimeError(NOT_PROVISIONED_MESSAGE)
+    refusal = outbound_refusal(to_number, business_id, registry=_business_registry(),
+                               strict=_multi_business_on())
+    if refusal is not None:
+        raise OutboundRefused(
+            "outbound call refused before dialling: "
+            + {"unknown_business": "the business id names no business",
+               "registry_unreadable": "the business registry can't be read",
+               }.get(refusal, "this phone belongs to more than one business; name the business"))
     if caller_id:
         config = replace(config, caller_id=caller_id)
     from livekit import api
