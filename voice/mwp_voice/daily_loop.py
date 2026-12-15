@@ -371,7 +371,10 @@ def _record_connection_health(
             alerted = list(reader(root))
         except Exception:
             alerted = []
-    reconnect = [k for k in ("email", "calendar") if problems.get(k) == "reconnect"]
+    # WP84e: a Google grant that never allowed the read needs support's
+    # reconnect too, so it alerts the same way.
+    reconnect = [k for k in ("email", "calendar")
+                 if problems.get(k) in ("reconnect", "no_access")]
     alerted = [k for k in alerted if k in reconnect]
     new = [k for k in reconnect if k not in alerted]
     alert = getattr(core, "send_reconnect_alert", None)

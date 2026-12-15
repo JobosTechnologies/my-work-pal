@@ -4237,8 +4237,8 @@ Until these run: built, not proven.
 
 | Gap | WP | Date |
 |---|---|---|
-| A send-only Google grant shows a "Connect your email" row while the Google section and Gmail card still say Connected. Needs one "connected but can't read mail" flag and a "Let WorkPal read your email" row (Reconnect for Composio, Email support for the owner's own sign-in) | WP84e | target 2027-01-12 |
-| On the call, a grant that never had mail access hears "The connection has stopped working". Accurate in what to do, loose in why | WP84e | target 2027-01-12 |
+| A send-only Google grant shows a "Connect your email" row while the Google section and Gmail card still say Connected. Needs one "connected but can't read mail" flag and a "Let WorkPal read your email" row (Reconnect for Composio, Email support for the owner's own sign-in) | WP84e | built 2026-12-15 (see the WP84e section) |
+| On the call, a grant that never had mail access hears "The connection has stopped working". Accurate in what to do, loose in why | WP84e | built 2026-12-15 (see the WP84e section) |
 
 ### WP84d: another business never writes through the served business's Google service account (built 2026-12-15)
 
@@ -4266,6 +4266,29 @@ Until these run: built, not proven.
 |---|---|---|
 | Another business can't create Gmail drafts or untrash Drive files until it has its own key; per-business keys need a provisioning step | WP84f | target 2027-02-01 |
 | For another business, the draft and untrash refusal text still tells the operator to set `GOOGLE_SERVICE_ACCOUNT_PATH`, which can't help it | WP84f | target 2027-02-01 |
+
+### WP84e: Google connected but can't read mail gets one plain row and an honest line (built 2026-12-15)
+
+**What changed (worker and web app, no switch).**
+- **Settings sends `email_read_missing`:** true only when the workspace holds a live Google connection whose reported scopes are known and include no mail-read scope (a send-only grant). Unknown scopes or no connection give false, so nothing shows on a guess.
+- **Home's setup card shows one row instead of "Connect your email"** beside a Google card that says Connected. The card title becomes "Needs your attention". The row: **"Let WorkPal read your email"** (or "email or calendar"), "Google is connected, but WorkPal can't read your inbox, so your brief leaves it out."
+  - With the Composio bridge: "Tap Reconnect and tick every box Google shows." and **Reconnect**.
+  - On the owner's own sign-in: "Email support@jobos.us and we'll reconnect it within one business day." and **Email support**. The ask is recorded in the workspace for the operator (the support route accepts this case).
+  - Once support has been told, the row reads "We're letting WorkPal read your email".
+- **The brief and the call say why:** a Google read refused with `SCOPE_NOT_GRANTED` is a new state, `no_access`, not "reconnect".
+  - Spoken: "WorkPal doesn't have permission to read your email yet, so I've left it out. Open the app to let me in." The in-call line points to "the first item on Home". It's never "The connection has stopped working".
+  - Support gets the same once-only alert as for a reconnect, so a send-only grant on the owner's own sign-in is never left waiting.
+  - Google only: a Microsoft 365 permission gap stays "reconnect" (it's an admin-consent problem, and the row speaks of Google). A revoked or expired Google sign-in still says reconnect.
+
+**Deploy.** Worker first, then web, after #88. No new variables. Rollback: redeploy the last good `railway-web` and `railway-worker` commits; an older app ignores the new field.
+
+**Proof (MetaMuse, staging).**
+- Connect a dummy business through our own Google sign-in with "read your email" unticked. Home shows "Let WorkPal read your email" and no "Connect your email" row; Email support records the ask in the workspace.
+- That business's next brief, on the call, says WorkPal doesn't have permission to read email yet, and never "stopped working".
+- Reconnect with it ticked: the row is gone and the next brief reads the inbox.
+Until these run: built, not proven.
+
+**Gaps left (WP84g, target 2027-01-19).** With a send-only grant, Settings' Google section and the Gmail and Calendar tiles still say Connected; they should say "can't read your inbox" to match Home. The reconnect card's own wording ("needs reconnecting") is unchanged for this case.
 
 ## Deliberately later
 

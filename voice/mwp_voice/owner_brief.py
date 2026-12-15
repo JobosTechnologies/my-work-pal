@@ -256,7 +256,11 @@ def connection_problems(briefing: Mapping[str, Any]) -> dict[str, str]:
     for name, label in (("gmail", "email"), ("calendar", "calendar")):
         src = sources.get(name)
         status = src.get("status") if isinstance(src, Mapping) else None
-        if status == "unavailable":
+        err = str((src.get("error") if isinstance(src, Mapping) else "") or "")
+        if status == "unavailable" and "SCOPE_NOT_GRANTED" in err and "Google" in err:
+            # WP84e: never granted, not "stopped working".
+            out[label] = "no_access"
+        elif status == "unavailable":
             out[label] = "reconnect"
         elif status == "failed":
             out[label] = "retry"
@@ -719,7 +723,16 @@ def spoken_connection_line(
     reconnect = [k for k in ("email", "calendar") if problems.get(k) == "reconnect"]
     retry = [k for k in ("email", "calendar") if problems.get(k) == "retry"]
     partial = [k for k in ("email", "calendar") if problems.get(k) == "partial"]
+    no_access = [k for k in ("email", "calendar") if problems.get(k) == "no_access"]
     parts: list[str] = []
+    if no_access:
+        them = "them" if len(no_access) > 1 else "it"
+        told = all(k in alerted for k in no_access)
+        parts.append(
+            f"WorkPal doesn't have permission to read your {' or '.join(no_access)} "
+            f"yet, so I've left {them} out. "
+            + ("Our support team has been told." if told else "Open the app to let me in.")
+        )
     if reconnect:
         what = " or ".join(reconnect)
         told = all(k in alerted for k in reconnect)

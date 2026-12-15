@@ -1526,6 +1526,7 @@ class VoiceBridge:
             status_of = {
                 core_five.RECONNECT: {"status": "unavailable"},
                 core_five.RETRY: {"status": "failed"},
+                core_five.NO_ACCESS: {"status": "unavailable", "error": "SCOPE_NOT_GRANTED: Google"},
                 core_five.PARTIAL: {"status": "ok", "partial_failure": True},
             }
             sources: dict[str, Any] = {}

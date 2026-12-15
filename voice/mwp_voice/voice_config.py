@@ -1211,6 +1211,47 @@ def resolve_email_connected(
         return False
 
 
+def resolve_email_read_missing(
+    config: Mapping[str, Any] | None,
+    root: Any,
+    env: Mapping[str, str] | None = None,
+) -> bool:
+    """WP84e: Google is connected, but its grant can't read mail.
+
+    True only when the workspace holds a live Google connection whose
+    reported scopes are known and lack every mail-read scope (e.g. a
+    send-only grant). Unknown scopes, no connection, or a grant that can
+    read all give False, so the app never shows this on a guess.
+    """
+    import json
+
+    env = os.environ if env is None else env
+    try:
+        path = _google_token_path(config, root, env)
+        if path is None or not path.is_file():
+            return False
+        record = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(record, Mapping):
+            return False
+        scope = record.get("scope")
+        if not scope or _scope_names(scope) is None:
+            return False
+        if record.get("kind") == "composio":
+            live = (
+                str(env.get("MWP_COMPOSIO_GOOGLE", "")).strip() == "1"
+                and bool(str(env.get("COMPOSIO_API_KEY", "")).strip())
+                and bool(str(record.get("connected_account_id") or "").strip())
+            )
+        else:
+            live = bool(
+                str(record.get("refresh_token") or "").strip()
+                or str(record.get("access_token") or "").strip()
+            )
+        return live and not gmail_read_granted(scope)
+    except Exception:
+        return False
+
+
 def resolve_calendar_connected(
     config: Mapping[str, Any] | None,
     root: Any,

@@ -228,6 +228,7 @@ from .voice_config import (
     resolve_daily_jobs,
     resolve_effective_pin_hash,
     resolve_email_connected,
+    resolve_email_read_missing,
     resolve_opening_style,
     resolve_voice_choice,
     resolve_voice_note,
@@ -819,7 +820,18 @@ class WorkspaceApiService:
 
         health = core_five.read_connection_health(self._bridge.root)
         problems = health.get("problems") if isinstance(health, Mapping) else None
-        if not isinstance(problems, Mapping) or problems.get(what) != core_five.RECONNECT:
+        # WP84e: a grant that never allowed the read is backed too: by
+        # the health record, or (email) by the token's own scopes.
+        backed = isinstance(problems, Mapping) and problems.get(what) in (
+            core_five.RECONNECT, core_five.NO_ACCESS
+        )
+        if not backed and what == "email":
+            config = self._bridge.config if hasattr(self._bridge, "config") else None
+            backed = resolve_email_read_missing(
+                config if isinstance(config, Mapping) else None,
+                self._bridge.root, self._env,
+            )
+        if not backed:
             return 409, {"error": "not_recorded"}
         told = what in core_five.recorded_support_alerts(self._bridge.root)
         notice = connect_cards.add_notice(
@@ -958,6 +970,13 @@ class WorkspaceApiService:
             # the environment it names) — never from the wizard's
             # recorded preference.
             "email_connected": resolve_email_connected(
+                config if isinstance(config, Mapping) else None,
+                self._bridge.root,
+                self._env,
+            ),
+            # WP84e: Google is connected but can't read mail (a
+            # send-only grant): the app says so in one plain row.
+            "email_read_missing": resolve_email_read_missing(
                 config if isinstance(config, Mapping) else None,
                 self._bridge.root,
                 self._env,

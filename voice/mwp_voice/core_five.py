@@ -851,6 +851,7 @@ _CONNECTION_SOURCES = (("gmail", "email"), ("calendar", "calendar"))
 RECONNECT = "reconnect"
 RETRY = "retry"
 PARTIAL = "partial"  # WP84: some of the source's reads failed
+NO_ACCESS = "no_access"  # WP84e: the grant never allowed this read
 
 
 def connection_problems(payload: Mapping[str, Any] | None) -> dict[str, str]:
@@ -870,7 +871,12 @@ def connection_problems(payload: Mapping[str, Any] | None) -> dict[str, str]:
         if not isinstance(src, Mapping):
             continue
         status = src.get("status")
-        if status == "unavailable":
+        err = str(src.get("error") or "")
+        # WP84e: Google only (Microsoft 365 permission gaps stay "reconnect":
+        # an admin-consent problem, and the app's row speaks of Google).
+        if status == "unavailable" and "SCOPE_NOT_GRANTED" in err and "Google" in err:
+            out[label] = NO_ACCESS
+        elif status == "unavailable":
             out[label] = RECONNECT
         elif status == "failed":
             out[label] = RETRY
@@ -893,7 +899,22 @@ def connection_alert_line(
     reconnect = [k for k in ("email", "calendar") if problems.get(k) == RECONNECT]
     retry = [k for k in ("email", "calendar") if problems.get(k) == RETRY]
     partial = [k for k in ("email", "calendar") if problems.get(k) == PARTIAL]
+    no_access = [k for k in ("email", "calendar") if problems.get(k) == NO_ACCESS]
     parts: list[str] = []
+    if no_access:
+        them = "them" if len(no_access) > 1 else "it"
+        if all(k in alerted for k in no_access):
+            parts.append(
+                f"WorkPal doesn't have permission to read your {' or '.join(no_access)} "
+                f"yet, so I've left {them} out. Our support team has been told and "
+                "will fix it within one business day."
+            )
+        else:
+            parts.append(
+                f"WorkPal doesn't have permission to read your {' or '.join(no_access)} "
+                f"yet, so I've left {them} out. Open the app and tap the first item "
+                "on Home to let me in."
+            )
     if reconnect:
         # There is no self-serve reconnect yet: support re-imports the
         # account's access, so the line says who fixes it. Once WP58
@@ -1017,13 +1038,13 @@ def read_connection_health(root: str | Path) -> dict[str, Any] | None:
     clean = {
         str(k): str(v)
         for k, v in problems.items()
-        if k in ("email", "calendar") and v in (RECONNECT, RETRY, PARTIAL)
+        if k in ("email", "calendar") and v in (RECONNECT, RETRY, PARTIAL, NO_ACCESS)
     }
     raw_alerted = record.get("support_alerted")
     alerted = sorted(
         str(k)
         for k in (raw_alerted if isinstance(raw_alerted, list) else [])
-        if clean.get(str(k)) == RECONNECT
+        if clean.get(str(k)) in (RECONNECT, NO_ACCESS)
     )
     return {
         "checked_at": record.get("checked_at"),

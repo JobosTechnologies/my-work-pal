@@ -8994,7 +8994,66 @@ Sample Co</div>
             if (title) title.textContent = 'Needs your attention';
             card.setAttribute('aria-label', 'Needs your attention');
           }
-          if (!reconnect.length && emailState(settings, scan) === 'missing'){
+          // WP84e: Google is connected, but the grant can't read mail
+          // (or the last brief found a read it was never allowed). One
+          // plain row with the one step back, never "Connect your email"
+          // beside a Google card that says Connected.
+          var noAccess = ['email', 'calendar'].filter(function(k){
+            return conn[k] === 'no_access' || (k === 'email' && settings.email_read_missing === true);
+          });
+          // A mixed case (email needs a reconnect, calendar was never
+          // allowed) shows only the reconnect row above: reconnecting
+          // fixes both.
+          if (!reconnect.length && noAccess.length){
+            var naWhat = noAccess.join(' or ');
+            var naThem = noAccess.length > 1 ? 'them' : 'it';
+            var naInbox = naWhat === 'email' ? 'inbox' : naWhat;
+            var naAlerted = (scanPayload && scanPayload.connections && scanPayload.connections.support_alerted) || [];
+            var naTold = noAccess.every(function(k){ return naAlerted.indexOf(k) !== -1; });
+            var naBridge = !!(window.mwpGoogleConnectAvailable && window.mwpGoogleConnectAvailable());
+            var naRow;
+            if (naTold){
+              naRow = row(
+                'We’re letting WorkPal read your ' + naWhat,
+                'Google is connected, but WorkPal can’t read your ' + naInbox + ' yet. Our support team has been told and will fix ' + naThem + ' within one business day. Nothing to do on your side.',
+                'Email support',
+                null
+              );
+            } else {
+              naRow = row(
+                'Let WorkPal read your ' + naWhat,
+                'Google is connected, but WorkPal can’t read your ' + naInbox + ', so your brief leaves ' + naThem + ' out. ' +
+                  (naBridge ? 'Tap Reconnect and tick every box Google shows.'
+                            : 'Email support@jobos.us and we’ll reconnect ' + naThem + ' within one business day.'),
+                naBridge ? 'Reconnect' : 'Email support',
+                // The connect dialog (not a straight link as in the
+                // reconnect row above): it can explain "tick every box".
+                naBridge ? function(){
+                  if (window.mwpGoogleConnect && window.mwpGoogleConnect()) return;
+                  openApps();
+                } : null
+              );
+              if (naBridge) naRow.querySelector('button').setAttribute('aria-label', 'Reconnect Google so WorkPal can read your ' + naWhat);
+            }
+            if (naTold || !naBridge){
+              var naOld = naRow.querySelector('button');
+              var naLink = make('a', naOld.className, 'Email support');
+              naLink.href = 'mailto:support@jobos.us?subject=' +
+                encodeURIComponent('Let WorkPal read my ' + naWhat + ' - WorkPal') +
+                '&body=' + encodeURIComponent('Please reconnect Google so WorkPal can read my ' + naWhat + '. My sign-in: ' + me.email);
+              naLink.setAttribute('aria-label', 'Email support to let WorkPal read your ' + naWhat);
+              naLink.addEventListener('click', function(){
+                if (!window.mwpSupportReconnect) return;
+                noAccess.forEach(function(k){ window.mwpSupportReconnect(k); });
+              });
+              naRow.replaceChild(naLink, naOld);
+            }
+            rows.unshift(naRow);
+            var naTitle = card.querySelector('.mwp-card__title');
+            if (naTitle) naTitle.textContent = 'Needs your attention';
+            card.setAttribute('aria-label', 'Needs your attention');
+          }
+          if (!reconnect.length && !noAccess.length && emailState(settings, scan) === 'missing'){
             rows.push(row(
               'Connect your email',
               'WorkPal reads your inbox to write your brief and draft your replies. Nothing sends without your yes.',
