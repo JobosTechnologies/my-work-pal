@@ -270,9 +270,9 @@ def build_owner_number_message(*, kind: str, to: str, number: str, hold_until: s
                 "answers. Save it in your phone as WorkPal.")
     elif kind == "on_hold":
         subject = "Your WorkPal number is on hold"
-        text = (f"Your plan ended, so your WorkPal number {shown} is on hold. We'll keep "
-                f"it for you until {hold_until}. Restart your plan before then and the "
-                "same number comes back. You can still call WorkPal from the app.")
+        text = (f"Your plan ended. We're holding {shown} for you until {hold_until}. "
+                "Restart your plan and it's yours again. You can still call WorkPal "
+                "from the app.")
     else:
         raise ValueError("unknown notice")
     return {"from": sender, "to": [to.strip()], "subject": subject, "text": text}
@@ -291,6 +291,25 @@ def send_owner_number_email(*, kind: str, to: str, number: str, hold_until: str 
         kind=kind, to=to, number=number, hold_until=hold_until,
         sender=(env.get("MWP_ALERT_FROM") or "").strip() or DEFAULT_FROM)
     return _post(message, key, opener, what=f"owner number notice ({kind})")
+
+
+def send_long_wait_alert(*, waiting: int, env: Mapping[str, str] | None = None,
+                         opener: Opener | None = None) -> bool:
+    """WP82c-2: support hears once per business that a business on a plan
+    has waited 30 days for a number. Counts only."""
+    env = os.environ if env is None else env
+    key = (env.get("RESEND_API_KEY") or "").strip()
+    if not key:
+        return False
+    message = {
+        "from": (env.get("MWP_ALERT_FROM") or "").strip() or DEFAULT_FROM,
+        "to": [(env.get("MWP_SUPPORT_EMAIL") or "").strip() or DEFAULT_SUPPORT],
+        "subject": "A paying business has waited 30 days for a number",
+        "text": (f"{int(waiting)} business(es) on a trial or paid plan have waited 30 days "
+                 "for a WorkPal number. Add numbers to the pool: "
+                 "python -m mwp_voice.number_pool add <number> ..."),
+    }
+    return _post(message, key, opener, what="long wait for a number")
 
 
 def _post(message: Mapping[str, Any], key: str, opener: Opener | None, *, what: str) -> bool:

@@ -69,6 +69,7 @@ for the environment the auth routes need.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import sys
@@ -429,8 +430,9 @@ class Handler(SimpleHTTPRequestHandler):
         # background (at most every 5 minutes per business).
         try:
             self._auth.refresh_phone_line(owner["id"], business)
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logging.getLogger("serve_web").warning(
+                "phone line refresh failed (%s)", type(exc).__name__)
         if self._multi_business_on():
             me["businesses"] = self._auth.businesses_view(owner["id"])["businesses"]
             me["call_pin_needed"] = self._auth.call_pin_needed(owner["id"], business)
@@ -1420,8 +1422,9 @@ def start_phone_line_sweep(auth_service: AuthService, interval: float = PHONE_SW
         while not stop.wait(interval):
             try:
                 auth_service.sweep_phone_lines()
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logging.getLogger("serve_web").warning(
+                    "phone line sweep failed (%s)", type(exc).__name__)
 
     threading.Thread(target=loop, name="phone-line-sweep", daemon=True).start()
     return stop

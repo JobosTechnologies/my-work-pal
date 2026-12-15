@@ -128,6 +128,19 @@ class NumberPool:
             if waiting.pop(business_id, None) is not None:
                 self._write(numbers, waiting)
 
+    def mark_long_wait(self, business_id: str) -> bool:
+        """True the first time only: support hears once per waiting business."""
+        with _locked(self.path):
+            numbers = self._read()
+            waiting = self._read_waiting()
+            entry = waiting.get(business_id)
+            if entry is None or entry.get("long_wait_alerted"):
+                return False
+            entry["long_wait_alerted"] = True
+            waiting[business_id] = entry
+            self._write(numbers, waiting)
+            return True
+
     def mark_ready_emailed(self, number: str) -> bool:
         """True the first time only: one "number ready" email per claim."""
         with _locked(self.path):
@@ -341,9 +354,11 @@ def fill_waiting(pool: NumberPool, registry: Any, carrier_factory: Callable[[], 
     """WP82c-2: numbers arrived; give them to waiting businesses, oldest
     first, and email each owner once that their number is ready. Runs in the
     worker only (one process wires LiveKit). Returns how many were filled."""
-    from .support_alert import send_owner_number_email
+    from .support_alert import send_long_wait_alert, send_owner_number_email
 
     filled = 0
+    long_waits = 0
+    result_pending_seen = False
     try:
         queue = pool.waiting()
     except PoolUnreadable:
@@ -351,18 +366,23 @@ def fill_waiting(pool: NumberPool, registry: Any, carrier_factory: Callable[[], 
     now = pool._clock()
     for business_id, entry in queue:
         if now - float(entry.get("since") or now) > WAITING_DAYS * 86400:
-            pool.drop_waiting(business_id)  # a plan that never came back
-            continue
+            # Product decision: a business on a plan keeps waiting until we
+            # supply a number; support hears once. (A plan that ends leaves
+            # the list through the release.)
+            if pool.mark_long_wait(business_id):
+                long_waits += 1
         record = registry.by_id(business_id)
         if record is None:
             pool.drop_waiting(business_id)
+            continue
+        if result_pending_seen:
             continue
         result = assign(pool, registry, carrier_factory, record,
                         low_pool_alert=low_pool_alert,
                         owner_email=str(entry.get("owner_email") or ""))
         if result.get("status") != "held":
-            if result.get("status") == "pending":
-                break  # the pool is empty again
+            if result.get("status") == "pending" and not result.get("retry"):
+                result_pending_seen = True  # the pool is empty again
             continue
         filled += 1
         to = str(entry.get("owner_email") or "")
@@ -372,6 +392,11 @@ def fill_waiting(pool: NumberPool, registry: Any, carrier_factory: Callable[[], 
                                         env=env, opener=opener)
         except Exception:  # noqa: BLE001 - a failed email never undoes the fill
             logger.warning("number pool: ready email for %s failed", business_id)
+    if long_waits:
+        try:
+            send_long_wait_alert(waiting=long_waits, env=env, opener=opener)
+        except Exception:  # noqa: BLE001
+            logger.warning("number pool: long-wait alert failed")
     return filled
 
 
@@ -470,7 +495,7 @@ def _assign_locked(pool: NumberPool, registry: FileBusinessRegistry,
         logger.exception("number pool: reserve failed for %s", record.business_id)
         return {"status": "pending"}
     if state == "busy":
-        return {"status": "pending"}  # being released right now: try again later
+        return {"status": "pending", "retry": True}  # being released right now
     if state == "refused":
         logger.warning("number pool: %s refused (%s)", record.business_id, value)
         return {"status": "refused", "reason": value}
@@ -480,10 +505,8 @@ def _assign_locked(pool: NumberPool, registry: FileBusinessRegistry,
             _alert(pool, low_pool_alert, 0)
         return {"status": "pending"}
     number = str(value)
-    if state == "held":
-        current = registry.by_id(record.business_id)
-        if current is not None and current.number and numbers_match(current.number, number):
-            return {"status": "held", "number": number}
+    # A held number is claimed again too: the claim replaces, never adds, so
+    # it re-wires a line a half-done release left broken.
     try:
         _run(_claim(carrier_factory, record.business_id, number))
         pool.confirm(record, number, registry)
@@ -491,7 +514,7 @@ def _assign_locked(pool: NumberPool, registry: FileBusinessRegistry,
         # The error's type only: its text could carry the full number.
         logger.warning("number pool: claim for %s (%s) failed (%s); will retry",
                        record.business_id, last_two(number), type(exc).__name__)
-        return {"status": "pending"}
+        return {"status": "pending", "retry": True}
     logger.info("number pool: %s holds %s", record.business_id, last_two(number))
     if low_pool_alert is not None:
         try:

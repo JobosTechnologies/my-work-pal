@@ -105,6 +105,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -112,6 +113,8 @@ import sqlite3
 import threading
 import time
 import urllib.error
+
+_log = logging.getLogger("web_auth")
 import urllib.parse
 import urllib.request
 import uuid
@@ -2100,6 +2103,7 @@ class AuthService:
         status = "pending"
         error: str | None = None
         line: dict | None = None
+        asked_for_number = _number_wanted(business)
         client = self._deployment_worker(business.get("business_id"))
         if client is None:
             error = "worker_not_configured"
@@ -2127,10 +2131,11 @@ class AuthService:
         def merge(latest: dict) -> dict:
             changes: dict = {"provisioning": provisioning}
             if line is not None:
-                was = str((latest.get("phone_line") or {}).get("status") or "")
-                if (line.get("status") == "held" and not _number_wanted(latest)
-                        and was in ("on_hold", "release_due")):
-                    # The plan ended while this claim ran: give it back.
+                if (asked_for_number and not _number_wanted(latest)
+                        and line.get("status") in ("held", "pending", "refused")):
+                    # The plan ended while this claim ran (whatever the line
+                    # said meanwhile): give the number back, and drop any
+                    # waiting-list entry, through a due release.
                     changes["phone_line"] = {"status": "release_due",
                                              "number": line.get("number", ""),
                                              "ended_at": time.time()}
@@ -2158,7 +2163,9 @@ class AuthService:
         if business is None or owner is None:
             return "final"
         line = business.get("phone_line") or {}
-        if str(line.get("status") or "") not in ("held", "pending", "release_due"):
+        # "refused" (the pool was unreadable) may still sit on the waiting
+        # list: the worker's release drops that entry too.
+        if str(line.get("status") or "") not in ("held", "pending", "release_due", "refused"):
             return "final"
         ended = float(ended_at if ended_at is not None
                       else line.get("ended_at") or time.time())
@@ -2172,7 +2179,12 @@ class AuthService:
         except Exception:
             live = None
         if live is True:
-            mark({**line, "status": "held"} if line.get("number") else {"status": "pending"})
+            # The plan is live after all. The number may be half-released,
+            # so re-claim it (the claim re-wires the same number), in the
+            # background so a webhook never waits on it.
+            mark({"status": "pending"})
+            threading.Thread(target=self._quiet_retry, args=(owner_id, business_id),
+                             name="phone-line-reclaim", daemon=True).start()
             return "kept"
         due = {"status": "release_due", "number": str(line.get("number") or ""),
                "ended_at": ended}
@@ -2197,13 +2209,27 @@ class AuthService:
             mark({"status": "on_hold", "number": str(payload.get("number") or "")[:32],
                   "hold_until": str(payload.get("hold_until") or "")[:40]})
             return "released"
-        if code == 200 or code in (400, 401, 403):
+        if code in (200, 400):
             # A final answer (nothing held, the served business, a hand-made
-            # line...): stop asking. The app shows the plan line.
-            mark({"status": "not_eligible"})
+            # line...): stop asking. The app shows the plan line. A 401/403
+            # (a web/worker token mismatch) stays due and is retried. A
+            # concurrent release that already put it on hold keeps its words.
+            self.store.update_business_keys(
+                owner_id, business_id,
+                lambda c: {} if (c.get("phone_line") or {}).get("status") == "on_hold"
+                else {"phone_line": {"status": "not_eligible"}})
             return "final"
+        _log.warning("phone line release for %s: worker answered %s; will retry",
+                     business_id, code)
         mark(due)
         return "due"
+
+    def _quiet_retry(self, owner_id: str, business_id: str) -> None:
+        try:
+            self.retry_phone_line(owner_id, business_id)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("phone line re-claim for %s failed (%s)",
+                         business_id, type(exc).__name__)
 
     def retry_releases(self, owner_id: str) -> None:
         """Every business of this account whose release is still due."""
@@ -2212,15 +2238,17 @@ class AuthService:
             if line.get("status") == "release_due" and business.get("business_id"):
                 try:
                     self.release_phone_line(owner_id, business["business_id"])
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning("phone line release retry for %s failed (%s)",
+                                 business["business_id"], type(exc).__name__)
 
     def sweep_phone_lines(self) -> None:
         """WP82c-2: an owner who cancelled may never sign in again; retry
         due releases for every account (serve_web runs this on a timer)."""
         try:
             owner_ids = self.store.all_owner_ids()
-        except Exception:
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("phone line sweep could not list accounts (%s)", type(exc).__name__)
             return
         for owner_id in owner_ids:
             self.retry_releases(owner_id)

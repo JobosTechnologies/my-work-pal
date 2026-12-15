@@ -441,9 +441,9 @@ class WorkspaceProvisioner:
         if not isinstance(ended_at, (int, float)) or isinstance(ended_at, bool):
             return 400, {"error": "ended_at_required"}
         if self._number_pool is None or self._carrier_factory is None:
-            return 200, {"released": False, "reason": "pool_off"}
+            return 503, {"error": "pool_off"}  # a config gap: the web retries
         if not self._served_business_id:
-            return 200, {"released": False, "reason": "not_configured"}
+            return 503, {"error": "not_configured"}
         if business_id == self._served_business_id:
             return 200, {"released": False, "reason": "served_business"}
         if self._registry.by_id(business_id) is None:
@@ -476,7 +476,7 @@ class WorkspaceProvisioner:
             except Exception:  # noqa: BLE001 - a failed email never undoes the release
                 logger.warning("number pool: on-hold email for %s failed", business_id)
         return 200, {"released": True, "number": result["number"],
-                     "hold_until": hold.isoformat()}
+                     "hold_until": hold.replace(microsecond=0).isoformat()}
 
     def fill_waiting(self, *, env: Any = None, opener: Any = None) -> int:
         """WP82c-2: give newly added numbers to waiting businesses."""
@@ -505,9 +505,11 @@ class WorkspaceProvisioner:
             return {"status": "not_eligible"}
         from .number_pool import assign
 
-        return assign(self._number_pool, self._registry, self._carrier_factory,
-                      record, low_pool_alert=self._low_pool_alert,
-                      owner_email=owner_email)
+        result = assign(self._number_pool, self._registry, self._carrier_factory,
+                        record, low_pool_alert=self._low_pool_alert,
+                        owner_email=owner_email)
+        result.pop("retry", None)  # internal to the waiting-list fill
+        return result
 
     def _register(
         self,

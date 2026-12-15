@@ -3464,8 +3464,11 @@ Built on #73, in three commits that can be reverted from the top down.
      releases the worker's own business, a line set up by hand, another
      account's number, or a release older than the plan's last ask. A claim
      and a release of one business never run at once.
-   - The owner sees "Your plan ended. Your number … is held for you until
-     March 14. Restart your plan and it's yours again." and gets one email,
+   - The owner sees "Your plan ended. We're holding … for you until
+     March 14. Restart your plan and it's yours again. You can still call
+     WorkPal from the app." (cards show the short "Held for you until
+     March 14. Restart your plan to keep it.", with a Restart your plan
+     button), and gets one email with the same words,
      "Your WorkPal number is on hold". Restarting the plan within 90 days
      brings the same number back.
    - A release that can't reach the worker is retried at sign-in, on the
@@ -3500,8 +3503,12 @@ the web keeps it due and retries). Then web. Keep `MWP_NUMBER_POOL` unset in
 production until the WP82c-carrier proof passes.
 
 **Rollback.** Revert the web first (stops new releases), then the worker,
-newest commit first. Numbers already released stay held for their accounts
-and come back when the plan restarts.
+newest commit first, on the deploy branch. The old web never re-claims a
+number for a business marked `on_hold` and never retries one marked
+`release_due`, so before reverting RoseDen lists those business records,
+runs the operator `release` for each one still due, and after the revert
+re-claims a number by hand for any plan that restarts. Numbers already
+released stay held for their accounts until then.
 
 **Proof (MetaMuse, staging, staging-only numbers).** Cancel a trial in the
 Stripe portal: the old number stops answering, Settings shows the on-hold
@@ -3509,7 +3516,11 @@ line with a date, and one on-hold email arrives. Restart within the hold:
 the same number comes back. With an empty pool, sign up on a trial, then
 `add` a number: within 5 minutes the app shows it and exactly one "ready"
 email arrives. A Stripe test clock with a declining card ends with the
-number on hold. Releasing the pilot is refused and the pilot still answers.
+number on hold. Stripe's dashboard shows a 2xx answer for
+`customer.subscription.deleted`. Restart the worker in the middle of a
+release, then restart the plan, and note what happens (see the gap row).
+Releasing the pilot is refused, and after both production deploys MetaMuse
+calls the pilot number and it still answers.
 Logs show only the last two digits. Until then: built, not proven.
 
 **Gaps (match-or-beat).**
@@ -3519,6 +3530,10 @@ Logs show only the last two digits. Until then: built, not proven.
 | A heads-up before a trial ends that mentions the number ("Your WorkPal number stays yours while your plan is active") | WP82c-3 | the week of 2026-12-28 |
 | Release after a long past-due, if Stripe can't be set to cancel | WP82c-3 | the week of 2026-12-28 |
 | Removing a business gives its number back | WP82e (removing a business) | 2027-02-01 |
+| Owner told when a number is taking longer than a week ("Your number is taking longer than usual. You can still call WorkPal from the app.") | WP82c-3 | the week of 2026-12-28 |
+| A worker crash during a release leaves the number mid-release, so a restarted plan waits; needs a `doctor` check or an operator fix | WP82c-3 | the week of 2026-12-28 |
+| "The same number comes back" matches by account, not business, so a business on a multi-business account can get its sister business's held number | WP82c-3 | the week of 2026-12-28 |
+| Move the release off the Stripe webhook path into the background (today the webhook waits up to 30 seconds on the worker) | WP82c-3 | the week of 2026-12-28 |
 
 ## Deliberately later
 

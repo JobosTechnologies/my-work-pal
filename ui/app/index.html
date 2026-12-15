@@ -7904,16 +7904,19 @@ Sample Co</div>
     }
 
     // WP82c-2: the plan ended; the number waits for them until a date.
+    function holdUntil(line){
+      if (!line.hold_until) return '';
+      var d = new Date(line.hold_until);
+      if (isNaN(d.getTime())) return '';
+      return ' until ' + d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' });
+    }
     function holdLine(line){
-      var until = '';
-      if (line.hold_until) {
-        var d = new Date(line.hold_until);
-        if (!isNaN(d.getTime())) {
-          until = ' until ' + d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' });
-        }
-      }
-      return 'Your plan ended. Your number ' + pretty(line.number) + ' is held for you' + until +
-        ". Restart your plan and it's yours again. You can call WorkPal from the app any time.";
+      return "Your plan ended. We're holding " + pretty(line.number).replace(/ /g, '\u00a0') +
+        ' for you' + holdUntil(line) +
+        ". Restart your plan and it's yours again. You can still call WorkPal from the app.";
+    }
+    function holdShort(line){
+      return 'Held for you' + holdUntil(line) + '. Restart your plan to keep it.';
     }
 
     function apply(line){
@@ -7953,7 +7956,19 @@ Sample Co</div>
         var status = card.querySelector('.app-status');
         if (status) {
           status.lastChild.textContent = pill;
-          if (!ready) status.classList.remove('app-status--live');
+          if (!ready) {
+            status.classList.remove('app-status--live');
+            status.classList.toggle('app-status--warn', line.status === 'on_hold');
+            status.classList.toggle('app-status--off',
+              line.status !== 'on_hold' && line.status !== 'on_its_way');
+          }
+        }
+        if (card.getAttribute('aria-label') === 'Phone line details' && !ready) {
+          card.setAttribute('aria-label', 'Phone line, ' + pill + ', details');
+        }
+        var sub = card.querySelector('.app-card__sub[data-phone-sample]');
+        if (sub && line.status === 'on_hold' && line.number) {
+          sub.textContent = pretty(line.number) + ' \u00b7 on hold';
         }
         if (ready) card.setAttribute('data-app-connected', 'Live');
         else card.removeAttribute('data-app-connected');
@@ -7961,7 +7976,7 @@ Sample Co</div>
         if (use) use.textContent = ready
           ? 'WorkPal answers this number: ' + pretty(line.number) + '. Call it any time.'
           : line.status === 'on_its_way' ? 'Your number is on its way.'
-            : line.status === 'on_hold' ? holdLine(line)
+            : line.status === 'on_hold' ? holdShort(line)
             : 'Your own number comes with a trial or a paid plan.';
         var guard = card.querySelector('.app-card__guard');
         if (guard) guard.hidden = true;
@@ -7984,8 +7999,17 @@ Sample Co</div>
           var meta = big ? big.nextElementSibling : null;
           if (meta && meta.classList.contains('mwp-meta')) {
             meta.textContent = line.status === 'on_its_way' ? 'Your number is on its way.'
-              : line.status === 'on_hold' ? holdLine(line)
+              : line.status === 'on_hold' ? holdShort(line)
               : 'Your own number comes with a trial or a paid plan.';
+          }
+          var foot = wrap.querySelector('.mwp-panel__foot');
+          if (foot && line.status === 'on_hold' && !foot.querySelector('[data-restart-plan]')) {
+            var restart = document.createElement('a');
+            restart.className = 'mwp-btn mwp-btn--primary';
+            restart.href = '#billing-actions';
+            restart.setAttribute('data-restart-plan', '');
+            restart.textContent = 'Restart your plan';
+            foot.insertBefore(restart, foot.firstChild);
           }
         }
       }

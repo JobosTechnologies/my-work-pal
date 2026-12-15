@@ -96,6 +96,16 @@ _STATUS_MAP = {
 }
 
 
+
+def _keep_memory(business: dict, billing: dict) -> dict:
+    """WP82c-2: a rebuilt billing record keeps the trial-used mark and the
+    ended-subscription memory (billing_of drops keys it does not know)."""
+    raw = business.get("billing") if isinstance(business.get("billing"), dict) else {}
+    for key in ("trial_used", "ended_subscription_ids"):
+        if key in raw:
+            billing[key] = raw[key]
+    return billing
+
 class BillingError(Exception):
     """A billing request failed validation; nothing was stored."""
 
@@ -305,7 +315,7 @@ class BillingService:
             return None
         try:
             status, payload = self._call("GET", "/v1/subscriptions",
-                                         {"customer": customer, "status": "all", "limit": "20"})
+                                         {"customer": customer, "status": "all", "limit": "100"})
         except StripeUnreachable:
             return None
         if status != 200 or not isinstance(payload.get("data"), list):
@@ -666,7 +676,7 @@ class BillingService:
         if found is None:
             return False
         owner_id, business = found
-        billing = billing_of(business)
+        billing = _keep_memory(business, billing_of(business))
         if session.get("customer"):
             billing["stripe_customer_id"] = session["customer"]
         subscription_id = session.get("subscription")
@@ -694,7 +704,7 @@ class BillingService:
         if found is None:
             return False
         owner_id, business = found
-        billing = billing_of(business)
+        billing = _keep_memory(business, billing_of(business))
         if billing.get("stripe_subscription_id"):
             billing["billing_status"] = "past_due"
             business["billing"] = billing
