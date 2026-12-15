@@ -139,6 +139,15 @@ SCOPES = "openid email profile"
 _REPO_ROOT = Path(__file__).resolve().parent
 
 
+# WP84c: mirrors voice_config.GMAIL_READ_SCOPES (the web never imports the
+# worker package): scopes that let the brief read the inbox.
+_GMAIL_READ_SCOPES = frozenset({
+    "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/gmail.modify",
+    "https://mail.google.com/",
+})
+
+
 class AuthError(Exception):
     """A sign-in step failed in a way the user can be told about."""
 
@@ -3286,8 +3295,11 @@ class AuthService:
         if status != 200 or not result.get("connected"):
             return "failed"
         scopes = result.get("scopes")
+        # WP84c: Gmail counts only when the grant can read the inbox.
         if isinstance(scopes, list) and not any(
-            "gmail" in str(s) or str(s) == "https://mail.google.com/" for s in scopes
+            (str(s).strip() if "://" in str(s) else
+             "https://www.googleapis.com/auth/" + str(s).strip()) in _GMAIL_READ_SCOPES
+            for s in scopes
         ):
             return "partial"
         return "connected"

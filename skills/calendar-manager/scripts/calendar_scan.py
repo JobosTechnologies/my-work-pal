@@ -99,10 +99,19 @@ def scan(args: argparse.Namespace) -> list[dict[str, Any]]:
     end = (day + timedelta(days=1)).isoformat()
     delegate = str(cfg.get("google", {}).get("delegate_email", ""))
     cmd = [sys.executable, str(script)]
+    # WP84c: the workspace's own sign-in, by the same rule as the brief.
+    from providers.google_workspace import GoogleWorkspaceClient
+
+    client = GoogleWorkspaceClient(cfg)
+    token = client._token_path_flag()
+    if token:
+        cmd.extend(["--token-path", token])
     if delegate:
         cmd.extend(["--as", delegate])
     cmd.extend(["calendar", "list", "--start", start, "--end", end])
-    proc = subprocess.run(cmd, text=True, capture_output=True, timeout=45)
+    proc = subprocess.run(
+        cmd, text=True, capture_output=True, timeout=45, env=client._child_env()
+    )
     if proc.returncode != 0:
         raise RuntimeError(proc.stderr.strip() or proc.stdout.strip() or f"google_api.py exited {proc.returncode}")
     loaded = json.loads(proc.stdout or "[]")

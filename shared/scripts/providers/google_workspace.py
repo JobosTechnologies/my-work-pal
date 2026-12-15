@@ -614,10 +614,13 @@ class GoogleWorkspaceClient(WorkspaceClient):
 
     def _child_env(self) -> dict[str, str] | None:
         """Another business's child process never inherits the served
-        business's sign-in setting (WP84b). None keeps os.environ."""
+        business's sign-in settings (WP84b/c). None keeps os.environ."""
         if self._is_served_workspace(self._workspace_root()):
             return None
-        return {k: v for k, v in os.environ.items() if k != "MWP_GOOGLE_TOKEN_PATH"}
+        return {
+            k: v for k, v in os.environ.items()
+            if k not in ("MWP_GOOGLE_TOKEN_PATH", "MWP_CONNECTIONS_CONFIG")
+        }
 
     def _workspace_root(self) -> Path | None:
         """paths.project_root of this client's own config, as the app reads it."""
@@ -639,6 +642,11 @@ class GoogleWorkspaceClient(WorkspaceClient):
         token = self._token_path_flag()
         if token:
             cmd.extend(["--token-path", token])
+        root = self._workspace_root()
+        if not self._is_served_workspace(root) and (root / "connections.yaml").is_file():
+            # WP84c: another business's own OAuth client names, never the
+            # worker's MWP_CONNECTIONS_CONFIG (dropped from its env).
+            cmd.extend(["--config", str(root / "connections.yaml")])
         if self.account_alias:
             cmd.extend(["--account", self.account_alias])
         if self.delegate_email:

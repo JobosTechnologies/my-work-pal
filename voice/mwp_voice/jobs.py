@@ -53,7 +53,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from .voice_config import resolve_email_connected
+from .voice_config import resolve_calendar_connected, resolve_email_connected
 
 logger = logging.getLogger("mwp_voice.jobs")
 
@@ -514,7 +514,7 @@ def _run_tomorrow_prep(
     config: Any, root: Path, now: datetime, env: Mapping[str, str]
 ) -> JobOutcome:
     """Tomorrow's meetings and deadlines as a short prep note."""
-    if not resolve_email_connected(config, root, env):
+    if not resolve_calendar_connected(config, root, env):
         return JobOutcome(False, "Calendar is not connected yet.")
     import daily_briefing
 

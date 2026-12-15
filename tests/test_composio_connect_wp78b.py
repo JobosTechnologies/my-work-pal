@@ -283,7 +283,7 @@ def test_the_disclosure_is_read_before_continue():
 
 def test_the_return_outcomes_are_plain():
     assert "Google is connected. Your next brief will include your inbox." in APP
-    assert "Google is connected, but not your mail." in APP
+    assert "Google is connected, but WorkPal can\\'t read your email yet." in APP
     assert "Google didn’t finish connecting. Nothing changed." in APP
 
 
@@ -358,3 +358,55 @@ def test_the_whole_connect_road_end_to_end(wired):
     assert json.loads(_get(server, "/api/google-data", cookie)[2])["via"] == "composio"
     assert server.post_json("/api/google-data/disconnect", cookie) == (200, {"removed": True})
     assert not (root / "google-token.json").exists()
+
+
+# -- WP84c: Composio grants count for email only when they can read mail -------
+
+import json as _json84c  # noqa: E402
+from types import SimpleNamespace as _NS84c  # noqa: E402
+
+from mwp_voice import voice_config as _vc84c  # noqa: E402
+
+_G84c = "https://www.googleapis.com/auth/"
+
+
+def _finish84c(scopes):
+    import web_auth
+
+    client = _NS84c(composio=lambda op, body: (200, {"connected": True, "scopes": scopes}))
+    me = _NS84c(config=_NS84c(composio_google=True),
+                _google_data_road=lambda owner: (client, "biz-1"))
+    query = {"status": ["success"], "connected_account_id": ["ca"], "state": ["s"]}
+    return web_auth.AuthService.google_data_finish_for(me, "owner-1", query)
+
+
+def test_wp84c_a_send_only_grant_is_partial():
+    assert _finish84c([_G84c + "gmail.send"]) == "partial"
+    assert _finish84c([_G84c + "gmail.readonly"]) == "connected"
+    assert _finish84c(["gmail.readonly"]) == "connected"
+
+
+def test_wp84c_the_app_and_worker_share_one_rule():
+    import web_auth
+
+    assert web_auth._GMAIL_READ_SCOPES == _vc84c.GMAIL_READ_SCOPES
+
+
+def _record84c(root, scope):
+    rec = {"kind": "composio", "connected_account_id": "ca-1"}
+    if scope is not None:
+        rec["scope"] = scope
+    (root / "google-token.json").write_text(_json84c.dumps(rec), encoding="utf-8")
+
+
+_ON84c = {"MWP_COMPOSIO_GOOGLE": "1", "COMPOSIO_API_KEY": "k"}
+
+
+def test_wp84c_a_held_grant_without_mail_reading_is_not_connected(tmp_path):
+    _record84c(tmp_path, [_G84c + "gmail.send", _G84c + "calendar.readonly"])
+    assert _vc84c._google_email_connected({}, tmp_path, _ON84c) is False
+    assert _vc84c.resolve_calendar_connected({}, tmp_path, _ON84c) is True
+    _record84c(tmp_path, [_G84c + "gmail.readonly"])
+    assert _vc84c._google_email_connected({}, tmp_path, _ON84c) is True
+    _record84c(tmp_path, None)  # nothing reported: can't verify, as before
+    assert _vc84c._google_email_connected({}, tmp_path, _ON84c) is True

@@ -231,12 +231,12 @@ def test_email_connected_token_path_from_connections_yaml(tmp_path):
         elsewhere,
         {
             "refresh_token": "r",
-            "scope": "https://www.googleapis.com/auth/gmail.send",
+            "scope": "https://www.googleapis.com/auth/gmail.readonly",  # WP84c: a read grant
         },
     )
     (tmp_path / "connections.yaml").write_text(
         "google:\n  auth:\n    oauth:\n"
-        f"      token_path: \"{elsewhere / 'google-token.json'}\"\n",
+        f"      token_path: '{(elsewhere / 'google-token.json').as_posix()}'\n",
         encoding="utf-8",
     )
     assert resolve_email_connected({}, tmp_path, {}) is True

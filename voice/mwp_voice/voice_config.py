@@ -1077,8 +1077,12 @@ def _google_email_connected(
     config: Mapping[str, Any] | None,
     root: Any,
     env: Mapping[str, str],
+    *,
+    granted: Any = None,
 ) -> bool:
-    """True when the workspace's Google token record grants gmail."""
+    """True when the workspace's Google token record grants gmail
+    (or, with ``granted``, whatever that check asks for)."""
+    granted = granted or gmail_read_granted
     import json
 
     path = _google_token_path(config, root, env)
@@ -1093,10 +1097,12 @@ def _google_email_connected(
     if record.get("kind") == "composio":
         # WP78: the Composio bridge holds it. Connected only while the
         # bridge is on and the worker has its key; off is the rollback.
+        # WP84c: when Composio reported the grant, it must read mail.
         return (
             str(env.get("MWP_COMPOSIO_GOOGLE", "")).strip() == "1"
             and bool(str(env.get("COMPOSIO_API_KEY", "")).strip())
             and bool(str(record.get("connected_account_id") or "").strip())
+            and (not record.get("scope") or granted(record.get("scope")))
         )
     if not (
         str(record.get("refresh_token") or "").strip()
@@ -1110,9 +1116,59 @@ def _google_email_connected(
         scopes = [str(s) for s in scope]
     else:
         scopes = []
-    return any(
-        "gmail" in s or s == "https://mail.google.com/" for s in scopes
-    )
+    return granted(scopes)
+
+
+# WP84c: the scopes that let a sign-in read the inbox. gmail.send,
+# gmail.compose and gmail.metadata alone cannot search or read messages,
+# so a sign-in with only those is not "connected" for the brief.
+GMAIL_READ_SCOPES = frozenset({
+    "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/gmail.modify",
+    "https://mail.google.com/",
+})
+
+
+GOOGLE_SCOPE_PREFIX = "https://www.googleapis.com/auth/"
+
+# The scopes that let a sign-in read the owner's calendar.
+CALENDAR_READ_SCOPES = frozenset({
+    GOOGLE_SCOPE_PREFIX + "calendar",
+    GOOGLE_SCOPE_PREFIX + "calendar.readonly",
+    GOOGLE_SCOPE_PREFIX + "calendar.events",
+    GOOGLE_SCOPE_PREFIX + "calendar.events.readonly",
+})
+
+
+def _scope_names(scopes: Any) -> list[str] | None:
+    """Full scope URLs from a string (spaces or commas) or a list; short
+    names ("gmail.readonly") get Google's prefix. None when unreadable."""
+    if isinstance(scopes, str):
+        import re
+
+        scopes = [s for s in re.split(r"[\s,]+", scopes) if s]
+    if not isinstance(scopes, (list, tuple, set, frozenset)):
+        return None
+    out = []
+    for raw in scopes:
+        s = str(raw).strip()
+        if s and "://" not in s:
+            s = GOOGLE_SCOPE_PREFIX + s
+        if s:
+            out.append(s)
+    return out
+
+
+def gmail_read_granted(scopes: Any) -> bool:
+    """True when the granted scopes let the brief read the owner's mail."""
+    names = _scope_names(scopes) or []
+    return any(s in GMAIL_READ_SCOPES for s in names)
+
+
+def calendar_read_granted(scopes: Any) -> bool:
+    """True when the granted scopes let a job read the owner's calendar."""
+    names = _scope_names(scopes) or []
+    return any(s in CALENDAR_READ_SCOPES for s in names)
 
 
 def _m365_email_connected(
@@ -1150,6 +1206,21 @@ def resolve_email_connected(
     try:
         return _google_email_connected(
             config, root, env
+        ) or _m365_email_connected(config, root, env)
+    except Exception:
+        return False
+
+
+def resolve_calendar_connected(
+    config: Mapping[str, Any] | None,
+    root: Any,
+    env: Mapping[str, str] | None = None,
+) -> bool:
+    """WP84c: whether the workspace can read its calendar (not its mail)."""
+    env = os.environ if env is None else env
+    try:
+        return _google_email_connected(
+            config, root, env, granted=calendar_read_granted
         ) or _m365_email_connected(config, root, env)
     except Exception:
         return False

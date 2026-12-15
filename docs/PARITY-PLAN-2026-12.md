@@ -4186,7 +4186,7 @@ Until both run: built, not proven.
 | The inbox scan job's token choice could follow a process-wide setting | WP84 | fixed in this package (the token comes from each business's own config) |
 | Two calls refreshing the Google sign-in at once can overwrite each other's file (fixed temporary name) | WP84b | built 2026-12-15 (see the WP84b section) |
 | With several businesses on one worker, a process-wide `MWP_GOOGLE_TOKEN_PATH` would let another business's call use the pilot's Gmail | WP84b | built 2026-12-15 (see the WP84b section); no longer blocks `MWP_MULTI_BUSINESS` once WP84b is deployed and its staging proof and the pilot-brief check pass. Other open blockers on `MWP_MULTI_BUSINESS` still apply |
-| The scope check accepts any Gmail scope, so a sign-in without read access shows "connected" | WP84c | target 2027-01-12 |
+| The scope check accepts any Gmail scope, so a sign-in without read access shows "connected" | WP84c | built 2026-12-15 (see the WP84c section) |
 
 ### WP84b: each business reads Google with its own sign-in, and a refresh never corrupts the file (built 2026-12-15)
 
@@ -4210,9 +4210,35 @@ Until these run: built, not proven.
 
 | Gap | WP | Date |
 |---|---|---|
-| The calendar-manager skill's own scan (`calendar_scan.py`) starts `google_api.py` without the per-business rule. It is not on the worker's call or brief path today | WP84c | target 2027-01-12, with the scope check |
-| Another business's Google child process still inherits the worker's `MWP_CONNECTIONS_CONFIG` (only the OAuth client names are read from it; the sign-in path is overridden) | WP84c | target 2027-01-12 |
+| The calendar-manager skill's own scan (`calendar_scan.py`) starts `google_api.py` without the per-business rule. It is not on the worker's call or brief path today | WP84c | built 2026-12-15 (see the WP84c section) |
+| Another business's Google child process still inherits the worker's `MWP_CONNECTIONS_CONFIG` (only the OAuth client names are read from it; the sign-in path is overridden) | WP84c | built 2026-12-15 (see the WP84c section) |
 | Service-account writes (`GOOGLE_SERVICE_ACCOUNT_JSON` / `GOOGLE_SERVICE_ACCOUNT_PATH`: drafts, calendar with Meet, contacts) are worker-wide. A non-served business whose config names a `delegate_email` would act through the served business's delegation. `MWP_MULTI_BUSINESS` stays off until this closes | WP84d | target 2027-01-19 |
+
+### WP84c: Google counts as connected for email only when the brief can read the inbox (built 2026-12-15)
+
+**What changed (worker and web, no switch).**
+- **One rule for "can read email":** the grant must include `gmail.readonly`, `gmail.modify` or full mail access (`https://mail.google.com/`), written in full or short form, separated by spaces or commas. A sign-in with only `gmail.send`, `gmail.compose`, `gmail.metadata` or `gmail.labels` used to show "connected" while every read failed. Now the worker's check (`voice_config.gmail_read_granted`, including Composio-held connections whenever Composio reported the grant) and the app's Composio callback ("partial") both say no. A test keeps the app's and worker's scope lists the same.
+- **Tomorrow's prep checks the calendar grant, not the mail grant**, so a grant that can read the calendar but not mail no longer hears "Calendar is not connected".
+- **The "partial" connect result now says:** "Google is connected, but WorkPal can't read your email yet. Choose Connect again and tick every box Google shows."
+- **The calendar-manager scan** (`calendar_scan.py`) uses the same per-business sign-in rule as the brief. On a single-business install with neither `MWP_GOOGLE_TOKEN_PATH` nor `MWP_CONNECTIONS_CONFIG` set, it now reads the workspace's own sign-in, the same file the brief reads.
+- **With multi-business on, another business's Google child process** no longer inherits the worker's `MWP_CONNECTIONS_CONFIG`. It gets `--config <its root>/connections.yaml` when that file exists, so its own OAuth client names are used. Otherwise it uses the default names, which `connection_health` already requires.
+
+**Deploy.** Web and worker, both after #86, in either order. No new variables. Rollback: redeploy the last good `railway-web` and `railway-worker` commits; nothing is migrated.
+
+**Before deploy (MetaMuse).** Confirm that the `scope` line in the pilot's sign-in file lists `gmail.readonly`, `gmail.modify` or `https://mail.google.com/`, and a calendar scope. Read the scope names only, never the tokens. If the pilot is on Composio, check the stored `scope` list the same way. If a scope is missing, the pilot shows "not connected" after deploy, which is the truth: the owner reconnects Google.
+
+**Proof (MetaMuse, staging).**
+- Connect a dummy business through our own Google sign-in and untick "read your email" on Google's consent screen. The app and the call both show email as not connected. Reconnect with it ticked, and both show connected.
+- The pilot shows email connected before and after deploy, and its next brief names at least one real inbox item.
+- If MetaMuse can't narrow a Composio grant, record the Composio half as not proven; never use a hand-edited token.
+Until these run: built, not proven.
+
+**Gaps.**
+
+| Gap | WP | Date |
+|---|---|---|
+| A send-only Google grant shows a "Connect your email" row while the Google section and Gmail card still say Connected. Needs one "connected but can't read mail" flag and a "Let WorkPal read your email" row (Reconnect for Composio, Email support for the owner's own sign-in) | WP84e | target 2027-01-12 |
+| On the call, a grant that never had mail access hears "The connection has stopped working". Accurate in what to do, loose in why | WP84e | target 2027-01-12 |
 
 ## Deliberately later
 
