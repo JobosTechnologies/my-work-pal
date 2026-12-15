@@ -404,7 +404,8 @@ class WorkspaceProvisioner:
             )
             connections_state = "created"
         record = self._register(fields, existing, root)
-        phone_line = self._phone_line(record, bool(fields.get("number_wanted")))
+        phone_line = self._phone_line(record, bool(fields.get("number_wanted")),
+                                      owner_email=str(fields.get("owner_email") or ""))
         logger.info(
             "provisioning: business %s %s (company.yaml %s, connections.yaml %s)",
             business_id,
@@ -477,7 +478,17 @@ class WorkspaceProvisioner:
         return 200, {"released": True, "number": result["number"],
                      "hold_until": hold.isoformat()}
 
-    def _phone_line(self, record: BusinessRecord, wanted: bool) -> dict[str, Any]:
+    def fill_waiting(self, *, env: Any = None, opener: Any = None) -> int:
+        """WP82c-2: give newly added numbers to waiting businesses."""
+        if self._number_pool is None or self._carrier_factory is None:
+            return 0
+        from .number_pool import fill_waiting
+
+        return fill_waiting(self._number_pool, self._registry, self._carrier_factory,
+                            env=env, opener=opener, low_pool_alert=self._low_pool_alert)
+
+    def _phone_line(self, record: BusinessRecord, wanted: bool,
+                    owner_email: str = "") -> dict[str, Any]:
         """WP82c-carrier: the business's own number, claimed from the pool
         only when the web says it's on a trial or a paid plan. Never fails
         the provisioning: no number yet is ``pending``, never an error."""
@@ -495,7 +506,8 @@ class WorkspaceProvisioner:
         from .number_pool import assign
 
         return assign(self._number_pool, self._registry, self._carrier_factory,
-                      record, low_pool_alert=self._low_pool_alert)
+                      record, low_pool_alert=self._low_pool_alert,
+                      owner_email=owner_email)
 
     def _register(
         self,

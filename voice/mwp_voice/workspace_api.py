@@ -2186,6 +2186,26 @@ class _V4Server(ThreadingHTTPServer):
     daemon_threads = True
 
 
+WAITING_FILL_SECONDS = 5 * 60
+
+
+def start_waiting_fill(provisioner: Any, *, env: Any,
+                       interval: float = WAITING_FILL_SECONDS) -> threading.Event:
+    """WP82c-2: every few minutes, give newly added pool numbers to the
+    businesses waiting for one (the operator's ``add`` only lists them)."""
+    stop = threading.Event()
+
+    def loop() -> None:
+        while not stop.wait(interval):
+            try:
+                provisioner.fill_waiting(env=env)
+            except Exception:  # noqa: BLE001
+                logger.warning("number pool: waiting fill failed", exc_info=True)
+
+    threading.Thread(target=loop, name="number-pool-fill", daemon=True).start()
+    return stop
+
+
 def _build_provisioner(
     env: Mapping[str, str] | None, bridge: VoiceBridge
 ) -> WorkspaceProvisioner:
@@ -2294,6 +2314,8 @@ def build_workspace_api_server(
             factory=production_factory(provisioner),
         )
         handler = make_handler(service, settings.token or "", businesses)
+        if provisioner is not None and getattr(provisioner, "_number_pool", None) is not None:
+            start_waiting_fill(provisioner, env=os.environ if env is None else env)
         try:
             return _DualStackServer(("::", settings.port), handler)
         except OSError:

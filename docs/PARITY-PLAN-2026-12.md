@@ -3437,13 +3437,88 @@ Until then: built, not proven.
 
 | Gap | WP | Date |
 |---|---|---|
-| Release a number on cancel or when a trial ends unpaid (a secured worker release route) | WP82c-2 | the week of 2026-12-21 |
-| Owner email "Your WorkPal number is ready" when a waiting number arrives; retry when the pool is refilled, not only at sign-in | WP82c-2 | the week of 2026-12-21 |
-| Registry writes across processes under one lock; LiveKit list pagination | WP82c-2 | the week of 2026-12-21 |
+| Release a number on cancel or when a trial ends unpaid (a secured worker release route) | WP82c-2 built 2026-12-14 | see WP82c-2 |
+| Owner email "Your WorkPal number is ready" when a waiting number arrives; retry when the pool is refilled, not only at sign-in | WP82c-2 built 2026-12-14 | see WP82c-2 |
+| Registry writes across processes under one lock; LiveKit list pagination | WP82c-2 built 2026-12-14 | see WP82c-2 |
 | Numbers bought automatically instead of by the operator | WP82c-3 (Telnyx paid account or a LiveKit purchase API; needs the owner's credentials) | target 2027-01-15 |
 | WorkPal calling the owner (scheduled brief call, urgent calls); MyCo does this today | WP82c-3 (same; RoseDen first checks whether LiveKit numbers can dial out) | target 2027-01-15, the owner to confirm the date |
 | The owner picks an area code | WP82c-4 | target 2027-01-31 |
 | What a number costs inside the flat price | pricing decision, no WP | before public launch |
+
+### WP82c-2: a business number's whole life (built 2026-12-14, not proven)
+
+Built on #73, in three commits that can be reverted from the top down.
+
+1. **One writer at a time; lists read to the end.** The business list and
+   the number pool are written under one cross-process file lock (pool
+   first, then the list). LiveKit's trunk and rule lists are read page by
+   page; a list that never ends refuses instead of deciding on part of it.
+2. **The number goes back when a plan ends.** A cancelled subscription
+   (Stripe `customer.subscription.deleted`, or status canceled) asks the
+   worker (`POST /internal/phone-line/release`) to give the number back.
+   - Before asking, the web checks with Stripe that no trialing or active
+     subscription remains. Late or out-of-order Stripe events for an ended,
+     superseded or other business's subscription change nothing.
+   - The worker unwires the rule then the trunk, clears the number and
+     caller ID, and holds the number 90 days for that account. It never
+     releases the worker's own business, a line set up by hand, another
+     account's number, or a release older than the plan's last ask. A claim
+     and a release of one business never run at once.
+   - The owner sees "Your plan ended. Your number … is held for you until
+     March 14. Restart your plan and it's yours again." and gets one email,
+     "Your WorkPal number is on hold". Restarting the plan within 90 days
+     brings the same number back.
+   - A release that can't reach the worker is retried at sign-in, on the
+     app (at most every 5 minutes) and by a 30-minute sweep on the web. A
+     final refusal stops the retries.
+   - Phone-line writes on the web change only their own keys on the latest
+     record, so a slow request can't write a stale plan back.
+   - Fix found on the way: a later Stripe update no longer drops the
+     record's "trial already used" mark.
+3. **Waiting businesses get their number when numbers arrive.** A trial or
+   paid business that found the pool empty is put on a waiting list. Every 5
+   minutes the worker gives newly added numbers to waiting businesses,
+   oldest first, and emails each owner once: "Your WorkPal number is ready".
+   A wait older than 30 days, or a plan that ended, drops off the list.
+
+**No new switch.** Everything sits behind `MWP_NUMBER_POOL` and
+`MWP_MULTI_BUSINESS`, as in WP82c-carrier. Emails use the existing
+`RESEND_API_KEY` and `MWP_ALERT_FROM` on the worker.
+
+**RoseDen pre-checks (on top of WP82c-carrier's).**
+1. Stripe's webhook endpoint sends `customer.subscription.deleted` (and
+   `checkout.session.expired`).
+2. Stripe's failed-payment setting ends in **cancel the subscription**
+   (docs/WEB_ACCOUNTS.md). Otherwise a non-payer keeps the number (gap row).
+3. The sender domain in `MWP_ALERT_FROM` is verified in Resend.
+4. One worker replica; one web replica (the release sweep runs in the web).
+5. The installed livekit-api accepts `page=` on SIP list requests (every
+   claim fails loudly if not).
+
+**Deploy order.** Worker first (an older worker answers the release with 404;
+the web keeps it due and retries). Then web. Keep `MWP_NUMBER_POOL` unset in
+production until the WP82c-carrier proof passes.
+
+**Rollback.** Revert the web first (stops new releases), then the worker,
+newest commit first. Numbers already released stay held for their accounts
+and come back when the plan restarts.
+
+**Proof (MetaMuse, staging, staging-only numbers).** Cancel a trial in the
+Stripe portal: the old number stops answering, Settings shows the on-hold
+line with a date, and one on-hold email arrives. Restart within the hold:
+the same number comes back. With an empty pool, sign up on a trial, then
+`add` a number: within 5 minutes the app shows it and exactly one "ready"
+email arrives. A Stripe test clock with a declining card ends with the
+number on hold. Releasing the pilot is refused and the pilot still answers.
+Logs show only the last two digits. Until then: built, not proven.
+
+**Gaps (match-or-beat).**
+
+| Gap | WP | Date |
+|---|---|---|
+| A heads-up before a trial ends that mentions the number ("Your WorkPal number stays yours while your plan is active") | WP82c-3 | the week of 2026-12-28 |
+| Release after a long past-due, if Stripe can't be set to cancel | WP82c-3 | the week of 2026-12-28 |
+| Removing a business gives its number back | WP82e (removing a business) | 2027-02-01 |
 
 ## Deliberately later
 

@@ -441,7 +441,14 @@ an endpoint:
 * **URL:** `https://my-work-pal-web-production.up.railway.app/api/billing/webhook`
 * **Events:** `checkout.session.completed`,
   `customer.subscription.created`, `customer.subscription.updated`,
-  `customer.subscription.deleted`, `invoice.payment_failed`
+  `customer.subscription.deleted`, `invoice.payment_failed`,
+  `checkout.session.expired`
+
+**Payment retries (WP82c-2).** In Billing → Subscriptions and emails →
+"Manage failed payments", set the final action to **cancel the
+subscription**. That ends in `customer.subscription.deleted`, which is
+what gives a business's phone number back. "Mark as unpaid" or "leave
+past due" would keep the number held while nothing is paid.
 
 The endpoint's signing secret is the `STRIPE_WEBHOOK_SECRET`
 above. (The Billing Portal also needs its one-time activation in

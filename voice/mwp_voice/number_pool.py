@@ -83,11 +83,62 @@ class NumberPool:
         except (ValueError, KeyError, TypeError) as exc:
             raise PoolUnreadable("malformed pool file") from exc
 
-    def _write(self, numbers: dict[str, dict]) -> None:
+    def _read_waiting(self) -> dict[str, dict]:
+        """WP82c-2: businesses on a live plan waiting for a number."""
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        waiting = data.get("waiting") if isinstance(data, dict) else None
+        if not isinstance(waiting, dict):
+            return {}
+        return {str(k): dict(v) for k, v in waiting.items() if isinstance(v, dict)}
+
+    def _write(self, numbers: dict[str, dict], waiting: dict[str, dict] | None = None) -> None:
+        if waiting is None:
+            waiting = self._read_waiting()
+        body: dict[str, Any] = {"numbers": numbers}
+        if waiting:
+            body["waiting"] = waiting
         tmp = self.path.with_suffix(self.path.suffix + ".tmp")
-        tmp.write_text(json.dumps({"numbers": numbers}, indent=2, sort_keys=True),
-                       encoding="utf-8")
+        tmp.write_text(json.dumps(body, indent=2, sort_keys=True), encoding="utf-8")
         os.replace(tmp, self.path)
+
+    def add_waiting(self, business_id: str, account: str, owner_email: str) -> None:
+        with _locked(self.path):
+            numbers = self._read()
+            waiting = self._read_waiting()
+            entry = waiting.get(business_id) or {"since": self._clock()}
+            entry["account"] = account
+            if owner_email:
+                entry["owner_email"] = owner_email[:254]
+            waiting[business_id] = entry
+            self._write(numbers, waiting)
+
+    def waiting(self) -> list[tuple[str, dict]]:
+        """Oldest first."""
+        with _locked(self.path):
+            self._read()  # refuse an unreadable file
+            return sorted(self._read_waiting().items(), key=lambda kv: kv[1].get("since", 0))
+
+    def drop_waiting(self, business_id: str) -> None:
+        with _locked(self.path):
+            numbers = self._read()
+            waiting = self._read_waiting()
+            if waiting.pop(business_id, None) is not None:
+                self._write(numbers, waiting)
+
+    def mark_ready_emailed(self, number: str) -> bool:
+        """True the first time only: one "number ready" email per claim."""
+        with _locked(self.path):
+            numbers = self._read()
+            entry = numbers.get(number)
+            if not entry or entry.get("ready_emailed_since") == entry.get("since"):
+                return False
+            entry["ready_emailed_since"] = entry.get("since")
+            numbers[number] = entry
+            self._write(numbers)
+            return True
 
     # -- operator ------------------------------------------------------------
 
@@ -274,10 +325,54 @@ class NumberPool:
                 self._write(data)
         return {"released": True, "number": number, "hold_until": hold_until}
 
-    @staticmethod
-    def _drop_waiting(data: dict, business_id: str) -> None:
-        """Commit 3 keeps a waiting list in the file; nothing to drop yet."""
-        return None
+    def _drop_waiting(self, data: dict, business_id: str) -> None:
+        """Called under the pool lock: a released business stops waiting."""
+        waiting = self._read_waiting()
+        if waiting.pop(business_id, None) is not None:
+            self._write(data, waiting)
+
+
+WAITING_DAYS = 30
+
+
+def fill_waiting(pool: NumberPool, registry: Any, carrier_factory: Callable[[], Any], *,
+                 env: Any = None, opener: Any = None,
+                 low_pool_alert: Callable[[int], None] | None = None) -> int:
+    """WP82c-2: numbers arrived; give them to waiting businesses, oldest
+    first, and email each owner once that their number is ready. Runs in the
+    worker only (one process wires LiveKit). Returns how many were filled."""
+    from .support_alert import send_owner_number_email
+
+    filled = 0
+    try:
+        queue = pool.waiting()
+    except PoolUnreadable:
+        return 0
+    now = pool._clock()
+    for business_id, entry in queue:
+        if now - float(entry.get("since") or now) > WAITING_DAYS * 86400:
+            pool.drop_waiting(business_id)  # a plan that never came back
+            continue
+        record = registry.by_id(business_id)
+        if record is None:
+            pool.drop_waiting(business_id)
+            continue
+        result = assign(pool, registry, carrier_factory, record,
+                        low_pool_alert=low_pool_alert,
+                        owner_email=str(entry.get("owner_email") or ""))
+        if result.get("status") != "held":
+            if result.get("status") == "pending":
+                break  # the pool is empty again
+            continue
+        filled += 1
+        to = str(entry.get("owner_email") or "")
+        try:
+            if to and pool.mark_ready_emailed(result["number"]):
+                send_owner_number_email(kind="ready", to=to, number=result["number"],
+                                        env=env, opener=opener)
+        except Exception:  # noqa: BLE001 - a failed email never undoes the fill
+            logger.warning("number pool: ready email for %s failed", business_id)
+    return filled
 
 
 def release_with_carrier(pool: NumberPool, registry: Any, carrier_factory: Callable[[], Any],
@@ -328,7 +423,8 @@ def pool_from_env(env: Any = None) -> NumberPool | None:
 
 def assign(pool: NumberPool, registry: FileBusinessRegistry,
            carrier_factory: Callable[[], Any], record: BusinessRecord, *,
-           low_pool_alert: Callable[[int], None] | None = None) -> dict[str, Any]:
+           low_pool_alert: Callable[[int], None] | None = None,
+           owner_email: str = "") -> dict[str, Any]:
     """Give one business its number. Never raises; the result says where it
     stands: ``held`` (with the number), ``pending`` (none free yet, or a claim
     to retry) or ``refused`` (with a reason). Signup goes on either way."""
@@ -340,11 +436,17 @@ def assign(pool: NumberPool, registry: FileBusinessRegistry,
     try:
         result = _assign_locked(pool, registry, carrier_factory, record,
                                 low_pool_alert=low_pool_alert)
-        if result.get("status") == "held":
-            try:
+        try:
+            if result.get("status") == "held":
                 pool.stamp_wanted(record.business_id)
-            except Exception:  # noqa: BLE001
-                pass
+                pool.drop_waiting(record.business_id)
+            elif result.get("status") == "pending" or result.get("reason") == "pool_unreadable":
+                # WP82c-2: the worker fills this business as soon as numbers
+                # arrive, without waiting for the owner to sign in.
+                pool.add_waiting(record.business_id,
+                                 str(getattr(record, "account", "") or ""), owner_email)
+        except Exception:  # noqa: BLE001
+            pass
         return result
     finally:
         lock.__exit__(None, None, None)

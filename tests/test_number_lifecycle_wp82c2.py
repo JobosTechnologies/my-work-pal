@@ -609,3 +609,87 @@ def test_a_used_trial_is_still_remembered_after_a_later_stripe_update(web):
              deleted=False)
     _owner, business = _ids_of(web)
     assert business["billing"].get("trial_used") is True
+
+
+# ---------------------------------------------------------------------------
+# Commit 3: waiting businesses get their number when numbers arrive
+
+
+def _empty_world(tmp_path):
+    return _world(tmp_path, numbers=())
+
+
+def _signup_with_email(prov, business_id, email, account=ACCOUNT):
+    status, payload = prov.provision({
+        "business_id": business_id, "business_name": business_id, "owner_mobile": OWNER,
+        "owner_email": email, "account": account, "number_wanted": True})
+    assert status == 200
+    return payload["phone_line"]
+
+
+def test_waiting_businesses_are_filled_oldest_first_and_told_once(tmp_path):
+    pool, prov, registry = _empty_world(tmp_path)
+    assert _signup_with_email(prov, "biz-first", "first@bakery.test") == {"status": "pending"}
+    assert _signup_with_email(prov, "biz-second", "second@bakery.test", account="b" * 24) == {
+        "status": "pending"}
+    assert [b for b, _e in pool.waiting()] == ["biz-first", "biz-second"]
+    pool.add([N1])  # the operator lists one number
+    mailer = Mailer()
+    assert prov.fill_waiting(env=MAIL_ENV, opener=mailer) == 1
+    assert registry.by_id("biz-first").number == N1
+    assert registry.by_id("biz-second").number == ""
+    assert [b for b, _e in pool.waiting()] == ["biz-second"]
+    assert len(mailer.sent) == 1
+    mail = mailer.sent[0]
+    assert mail["to"] == ["first@bakery.test"]
+    assert mail["subject"] == "Your WorkPal number is ready"
+    assert mail["text"] == ("Your WorkPal number is ready: +1 555 010 0101. Call it any time "
+                            "and WorkPal answers. Save it in your phone as WorkPal.")
+    # Filling again sends nothing more.
+    again = Mailer()
+    prov.fill_waiting(env=MAIL_ENV, opener=again)
+    assert again.sent == []
+
+
+def test_a_number_at_signup_sends_no_email_and_nothing_waits(tmp_path):
+    pool, prov, _registry = _world(tmp_path)
+    assert _signup_with_email(prov, "biz-a", "ada@bakery.test")["status"] == "held"
+    assert pool.waiting() == []
+    mailer = Mailer()
+    assert prov.fill_waiting(env=MAIL_ENV, opener=mailer) == 0
+    assert mailer.sent == []
+
+
+def test_a_waiting_business_whose_plan_ends_stops_waiting(tmp_path):
+    pool, prov, _registry = _empty_world(tmp_path)
+    _signup_with_email(prov, "biz-a", "ada@bakery.test")
+    status, payload, _mailer = _release(prov)
+    assert payload == {"released": False, "reason": "nothing_held"}
+    assert pool.waiting() == []
+
+
+def test_a_wait_that_runs_too_long_is_dropped(tmp_path):
+    pool, prov, registry = _empty_world(tmp_path)
+    _signup_with_email(prov, "biz-a", "ada@bakery.test")
+    pool._clock = lambda: 1e12  # far in the future
+    pool.add([N1])
+    assert prov.fill_waiting(env=MAIL_ENV, opener=Mailer()) == 0
+    assert pool.waiting() == [] and registry.by_id("biz-a").number == ""
+
+
+def test_no_ready_email_to_a_bad_address_or_without_a_key(tmp_path):
+    pool, prov, registry = _empty_world(tmp_path)
+    _signup_with_email(prov, "biz-a", "not an address")
+    pool.add([N1])
+    mailer = Mailer()
+    assert prov.fill_waiting(env=MAIL_ENV, opener=mailer) == 1
+    assert mailer.sent == [] and registry.by_id("biz-a").number == N1
+
+
+def test_the_pool_file_keeps_its_waiting_list_through_other_writes(tmp_path):
+    pool, prov, _registry = _empty_world(tmp_path)
+    _signup_with_email(prov, "biz-a", "ada@bakery.test")
+    pool.add([N1, N2])  # a write of the numbers
+    assert [b for b, _e in pool.waiting()] == ["biz-a"]
+    raw = json.loads((tmp_path / "pool.json").read_text(encoding="utf-8"))
+    assert "biz-a" in raw["waiting"]
