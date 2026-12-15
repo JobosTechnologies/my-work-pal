@@ -453,6 +453,14 @@ def _me(web, cookie):
     return json.loads(text)
 
 
+def _wait_for(check, tries=250):
+    for _ in range(tries):
+        if check():
+            return True
+        threading.Event().wait(0.02)
+    return check()
+
+
 def _webhook(web, owner_id, business, sub, deleted):
     web.service.billing._apply_subscription_to(owner_id, business, sub, deleted=deleted)
 
@@ -462,6 +470,8 @@ def test_a_cancelled_plan_puts_the_number_on_hold(web):
     _stripe(web, [{"id": "sub_A", "status": "canceled"}])
     _webhook(web, owner_id, business, {"id": "sub_A", "customer": "cus_1", "status": "canceled"},
              deleted=True)
+    # WP82c-3: the release runs in the background, after the webhook.
+    _wait_for(lambda: _ids_of(web)[1]["phone_line"]["status"] == "on_hold")
     calls = web.worker.calls_to("/internal/phone-line/release")
     assert len(calls) == 1
     sent = calls[0][3]

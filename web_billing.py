@@ -640,7 +640,16 @@ class BillingService:
         if ending and sub_id:
             billing["ended_subscription_ids"] = (ended_ids + [sub_id])[-10:]
         business["billing"] = billing
-        self._store.save_business(owner_id, business)
+        # WP82c-3: the release now runs beside later webhooks; write only the
+        # billing and plan keys, never a stale phone line.
+        keys = {"billing": billing}
+        if "plan" in business:
+            keys["plan"] = business["plan"]
+        updater = getattr(self._store, "update_business_keys", None)
+        if updater is not None and business.get("business_id"):
+            updater(owner_id, str(business["business_id"]), lambda _c: keys)
+        else:
+            self._store.save_business(owner_id, business)
         if ending and self._on_ended is not None and business.get("business_id"):
             try:
                 self._on_ended(owner_id, str(business["business_id"]),

@@ -7915,6 +7915,13 @@ Sample Co</div>
         ' for you' + holdUntil(line) +
         ". Restart your plan and it's yours again. You can still call WorkPal from the app.";
     }
+    function monthDay(iso){
+      var d = new Date(iso);
+      if (isNaN(d.getTime())) return '';
+      return d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' });
+    }
+    var SLOW_LONG = 'Your number is taking longer than usual. Nothing to do on your side. Until it comes, call WorkPal from the app.';
+    var SLOW_SHORT = 'Taking longer than usual.';
     function holdShort(line){
       return 'Held for you' + holdUntil(line) + '. Restart your plan to keep it.';
     }
@@ -7975,7 +7982,7 @@ Sample Co</div>
         var use = card.querySelector('.app-card__use');
         if (use) use.textContent = ready
           ? 'WorkPal answers this number: ' + pretty(line.number) + '. Call it any time.'
-          : line.status === 'on_its_way' ? 'Your number is on its way.'
+          : line.status === 'on_its_way' ? (line.slow ? SLOW_SHORT : 'Your number is on its way.')
             : line.status === 'on_hold' ? holdShort(line)
             : 'Your own number comes with a trial or a paid plan.';
         var guard = card.querySelector('.app-card__guard');
@@ -7998,7 +8005,8 @@ Sample Co</div>
           if (big) big.hidden = true;
           var meta = big ? big.nextElementSibling : null;
           if (meta && meta.classList.contains('mwp-meta')) {
-            meta.textContent = line.status === 'on_its_way' ? 'Your number is on its way.'
+            meta.textContent = line.status === 'on_its_way'
+              ? (line.slow ? SLOW_SHORT : 'Your number is on its way.')
               : line.status === 'on_hold' ? holdShort(line)
               : 'Your own number comes with a trial or a paid plan.';
           }
@@ -8019,10 +8027,13 @@ Sample Co</div>
       if (copy && !ready) copy.hidden = true;
       var hint = document.getElementById('phone-line-hint');
       if (hint) {
-        hint.textContent = ready ? 'Call it any time. WorkPal answers.'
+        var trialDay = ready && line.trial_ends ? monthDay(line.trial_ends) : '';
+        hint.textContent = ready
+          ? (trialDay ? 'Your trial ends ' + trialDay + '. While your plan runs, this number stays yours.'
+            : 'Call it any time. WorkPal answers.')
           : line.status === 'on_hold' ? holdLine(line)
           : line.status === 'on_its_way'
-            ? 'Your number is on its way. Until then, call WorkPal from the app.'
+            ? (line.slow ? SLOW_LONG : 'Your number is on its way. Until then, call WorkPal from the app.')
             : line.status === 'plan_needed'
               ? 'Your own phone number comes with a trial or a paid plan. You can call WorkPal from the app any time.'
               : 'Call WorkPal from the app any time.';

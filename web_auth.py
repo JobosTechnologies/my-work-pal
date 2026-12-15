@@ -1478,7 +1478,7 @@ class AuthService:
             store=self.store,
             http=stripe_http,
             on_live=self.retry_phone_line,
-            on_ended=self.release_phone_line,
+            on_ended=self.plan_ended,
         )
         # Boot on a fresh volume must just work: create the roots.
         self.config.workspaces_dir.mkdir(parents=True, exist_ok=True)
@@ -2131,6 +2131,13 @@ class AuthService:
         def merge(latest: dict) -> dict:
             changes: dict = {"provisioning": provisioning}
             if line is not None:
+                was = latest.get("phone_line") or {}
+                new_line = line
+                if line.get("status") == "pending":
+                    # WP82c-3: keep the day it started waiting across retries.
+                    new_line = {**line, "since": (
+                        was.get("since") if was.get("status") == "pending" and was.get("since")
+                        else time.time())}
                 if (asked_for_number and not _number_wanted(latest)
                         and line.get("status") in ("held", "pending", "refused")):
                     # The plan ended while this claim ran (whatever the line
@@ -2140,7 +2147,7 @@ class AuthService:
                                              "number": line.get("number", ""),
                                              "ended_at": time.time()}
                 else:
-                    changes["phone_line"] = line
+                    changes["phone_line"] = new_line
             return changes
 
         business_id = business.get("business_id") or ""
@@ -2152,6 +2159,36 @@ class AuthService:
         return status == "done"
 
     # -- WP82c-2: the number goes back when a plan ends -------------------
+
+    def plan_ended(self, owner_id: str, business_id: str,
+                   ended_at: float | None = None) -> None:
+        """WP82c-3: a Stripe webhook says a plan ended. Mark the release due
+        now (so nothing is lost if this process stops), then give the number
+        back in the background: the webhook never waits on the worker. The
+        sweep and the sign-in retry back it up."""
+        ended = float(ended_at if ended_at is not None else time.time())
+
+        def merge(current: dict) -> dict:
+            line = current.get("phone_line") or {}
+            if str(line.get("status") or "") not in _RELEASABLE:
+                return {}  # on hold already, no line, or a line set by hand
+            return {"phone_line": {"status": "release_due",
+                                   "number": str(line.get("number") or ""),
+                                   "ended_at": ended}}  # the newest end wins
+
+        latest = self.store.update_business_keys(owner_id, business_id, merge)
+        line = (latest or {}).get("phone_line") or {}
+        if line.get("status") != "release_due":
+            return
+        threading.Thread(target=self._quiet_release, args=(owner_id, business_id, ended),
+                         name="phone-line-release", daemon=True).start()
+
+    def _quiet_release(self, owner_id: str, business_id: str, ended_at: float) -> None:
+        try:
+            self.release_phone_line(owner_id, business_id, ended_at=ended_at)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("phone line release for %s failed (%s)",
+                         business_id, type(exc).__name__)
 
     def release_phone_line(self, owner_id: str, business_id: str,
                            ended_at: float | None = None) -> str:
@@ -2165,14 +2202,36 @@ class AuthService:
         line = business.get("phone_line") or {}
         # "refused" (the pool was unreadable) may still sit on the waiting
         # list: the worker's release drops that entry too.
-        if str(line.get("status") or "") not in ("held", "pending", "release_due", "refused"):
+        if str(line.get("status") or "") not in _RELEASABLE:
             return "final"
         ended = float(ended_at if ended_at is not None
                       else line.get("ended_at") or time.time())
+        # One release per business in this process at a time (the webhook's
+        # thread, the sweep and /api/me can all ask).
+        with _RELEASES_LOCK:
+            if business_id in _RELEASES_IN_FLIGHT:
+                return "due"
+            _RELEASES_IN_FLIGHT.add(business_id)
+        try:
+            return self._release_once(owner_id, business_id, owner, business, line, ended)
+        finally:
+            with _RELEASES_LOCK:
+                _RELEASES_IN_FLIGHT.discard(business_id)
 
+    def _release_once(self, owner_id: str, business_id: str, owner: dict, business: dict,
+                      line: dict, ended: float) -> str:
         def mark(value: dict) -> None:
-            self.store.update_business_keys(owner_id, business_id,
-                                            lambda _c: {"phone_line": value})
+            # Compare-and-set: only a line still waiting on this release
+            # changes; a newer answer (on hold, a re-claimed number) stays.
+            def merge(current: dict) -> dict:
+                now_line = current.get("phone_line") or {}
+                if str(now_line.get("status") or "") not in _RELEASABLE:
+                    return {}
+                if value.get("status") == "release_due":
+                    newest = max(float(now_line.get("ended_at") or 0), float(value["ended_at"]))
+                    return {"phone_line": {**value, "ended_at": newest}}
+                return {"phone_line": value}
+            self.store.update_business_keys(owner_id, business_id, merge)
 
         try:
             live = self.billing.has_live_subscription(business)
@@ -2206,18 +2265,23 @@ class AuthService:
             mark(due)
             return "due"
         if code == 200 and isinstance(payload, dict) and payload.get("released"):
-            mark({"status": "on_hold", "number": str(payload.get("number") or "")[:32],
-                  "hold_until": str(payload.get("hold_until") or "")[:40]})
+            # The worker did release it: that is the truth, whatever the
+            # line says now.
+            self.store.update_business_keys(owner_id, business_id, lambda _c: {
+                "phone_line": {"status": "on_hold",
+                               "number": str(payload.get("number") or "")[:32],
+                               "hold_until": str(payload.get("hold_until") or "")[:40]}})
             return "released"
+        if code == 200 and isinstance(payload, dict) and payload.get("reason") == "stale":
+            # A live plan asked for the number after this plan ended (it was
+            # restarted): leave the line alone.
+            return "kept"
         if code in (200, 400):
             # A final answer (nothing held, the served business, a hand-made
             # line...): stop asking. The app shows the plan line. A 401/403
-            # (a web/worker token mismatch) stays due and is retried. A
-            # concurrent release that already put it on hold keeps its words.
-            self.store.update_business_keys(
-                owner_id, business_id,
-                lambda c: {} if (c.get("phone_line") or {}).get("status") == "on_hold"
-                else {"phone_line": {"status": "not_eligible"}})
+            # (a web/worker token mismatch) stays due and is retried. A line
+            # already on hold, or held again, keeps its words.
+            mark({"status": "not_eligible"})
             return "final"
         _log.warning("phone line release for %s: worker answered %s; will retry",
                      business_id, code)
@@ -3582,13 +3646,32 @@ def _phone_line_due(business: dict) -> bool:
     return status in ("pending", "not_eligible", "on_hold")
 
 
+_RELEASABLE = ("held", "pending", "release_due", "refused")
+_RELEASES_LOCK = threading.Lock()
+_RELEASES_IN_FLIGHT: set[str] = set()
+SLOW_NUMBER_SECONDS = 7 * 86400
+TRIAL_NOTICE_SECONDS = 3 * 86400
+
+
 def public_phone_line(business: dict) -> dict:
     """What the app shows: ``ready`` (with the number), ``on_its_way``,
     ``plan_needed`` (Free: in-app voice only) or ``off`` (no pool here)."""
     line = business.get("phone_line") or {}
     status = str(line.get("status") or "off")
     if status == "held" and line.get("number"):
-        return {"status": "ready", "number": str(line["number"])}
+        out = {"status": "ready", "number": str(line["number"])}
+        # WP82c-3: a trial ending within 3 days says the number stays while
+        # the plan runs (Stripe sends its own trial-ending email).
+        billing = business.get("billing") if isinstance(business.get("billing"), dict) else {}
+        trial_end = str(billing.get("trial_end") or "")
+        if billing.get("billing_status") == "trialing" and trial_end:
+            try:
+                left = (datetime.fromisoformat(trial_end) - datetime.now(timezone.utc)).total_seconds()
+            except (ValueError, TypeError):
+                left = -1
+            if 0 < left <= TRIAL_NOTICE_SECONDS:
+                out["trial_ends"] = trial_end
+        return out
     if status in ("on_hold", "release_due") and line.get("number"):
         # WP82c-2: the plan ended; the number waits 90 days for them.
         until = str(line.get("hold_until") or "")
@@ -3605,7 +3688,12 @@ def public_phone_line(business: dict) -> dict:
     if status == "off":
         return {"status": "off"}
     if _number_wanted(business):
-        return {"status": "on_its_way"}
+        out = {"status": "on_its_way"}
+        since = line.get("since")
+        if (status == "pending" and isinstance(since, (int, float))
+                and time.time() - float(since) > SLOW_NUMBER_SECONDS):
+            out["slow"] = True  # WP82c-3: tell the owner after a week
+        return out
     return {"status": "plan_needed"}
 
 
