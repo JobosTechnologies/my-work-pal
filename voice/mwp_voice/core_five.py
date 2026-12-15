@@ -1010,8 +1010,10 @@ def write_connection_health(
     now = now or datetime.now(timezone.utc)
     # WP58: support was told about these breaks; kept only while the
     # connection is still broken, so a new break alerts again.
+    # WP84e: a grant that can't read is alerted like a reconnect, so
+    # it is remembered the same way (or support is emailed every day).
     alerted = sorted(
-        k for k in set(support_alerted) if problems.get(k) == RECONNECT
+        k for k in set(support_alerted) if problems.get(k) in (RECONNECT, NO_ACCESS)
     )
     record = {
         "checked_at": now.isoformat(),
