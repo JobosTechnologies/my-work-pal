@@ -47,7 +47,7 @@ PLUGIN_ROOT = Path(__file__).resolve().parents[2]
 # must never be copied here; the sidecars are transient and checkpointed away.
 # .runs/ holds per-run operational logs: rewritten on every command, so tracking
 # it would leave the tree permanently dirty.
-GITIGNORE_ENTRIES = (".env", ".env.*", "*.db-wal", "*.db-shm", "*.db-journal", "__pycache__/", ".runs/", ".cos-backups/", ".cos-tmp/", ".cos-briefing.lock")
+GITIGNORE_ENTRIES = (".env", ".env.*", "*.db-wal", "*.db-shm", "*.db-journal", "__pycache__/", ".runs/", ".cos-backups/", ".cos-tmp/", ".cos-briefing.lock", "secrets/")
 
 _FALLBACK_IDENTITY = ("-c", "user.name=Chief of Staff", "-c", "user.email=chief-of-staff@localhost")
 _REMEDY = "Run: .venv/bin/python shared/scripts/chief_of_staff.py sync push"
@@ -152,7 +152,9 @@ def _ensure_gitignore(root: Path) -> None:
 
 def _refuse_tracked_secrets(root: Path) -> None:
     tracked = _git(root, "ls-files").stdout.splitlines()
-    leaked = [f for f in tracked if Path(f).name == ".env" or Path(f).name.startswith(".env.")]
+    # WP84f: a business's own Google service-account key (secrets/) too.
+    leaked = [f for f in tracked if Path(f).name == ".env" or Path(f).name.startswith(".env.")
+              or "secrets" in Path(f).parts or Path(f).name == "google-service-account.json"]
     if leaked:
         raise SyncError(
             f"The data repo already tracks secrets ({', '.join(leaked)}). Remove them "

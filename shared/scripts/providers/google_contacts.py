@@ -91,9 +91,19 @@ def service_account_settings(config: Any) -> tuple[str, str]:
         # never used here. Only a key file inside this business's own
         # workspace counts; without one, its service-account writes report
         # "no service-account key" instead of acting through another domain.
+        # WP84f: only the fixed key file support installs, and only while it
+        # passes the use-time guard (not the served key, not delegated into
+        # the served business's domain).
+        from providers.workspace_scope import fresh_google, own_key_usable
+
+        # Read from disk each time: the worker keeps a business's config in
+        # memory, and support installs or removes a key from another shell.
+        google = fresh_google(root, google)
+        delegate = str(google.get("delegate_email") or "").strip()
         own = str(google.get("service_account_path") or "").strip()
         ok = (own and root is not None and inside(root, own)
-              and not inside(served, own))  # never the served business's key
+              and not inside(served, own)  # never the served business's key
+              and own_key_usable(root, own, delegate))
         return (own if ok else ""), delegate
     # The key from the GOOGLE_SERVICE_ACCOUNT_JSON secret wins: under Hermes it
     # is the only allowed source (catalog rule 11: no reading key files).
@@ -108,6 +118,10 @@ def service_account_settings(config: Any) -> tuple[str, str]:
 def _rest_unavailable(config: Any) -> str | None:
     sa_path, delegate = service_account_settings(config)
     if not sa_path:
+        from providers.workspace_scope import NO_OWN_KEY, other_business
+
+        if other_business(config):
+            return NO_OWN_KEY
         return ("no service-account key: set the GOOGLE_SERVICE_ACCOUNT_JSON secret "
                 "(or google.service_account_path)")
     if sa_path != plugin_secrets.SA_SECRET_SOURCE and not Path(sa_path).expanduser().is_file():
@@ -140,6 +154,11 @@ def _explain(actions: list[str], script: Path | str | None, surface: frozenset[s
         cli_gap = f"the installed google_api.py ({script}) has no {subs} {noun} (it offers: {offered})"
     else:
         cli_gap = f"no google_api.py is installed to run {subs}"
+    from providers.workspace_scope import NO_OWN_KEY
+
+    if rest_gap == NO_OWN_KEY:
+        return (f"{label} cannot run on this install: {cli_gap}, and the People API path is "
+                f"unavailable because {rest_gap}.")
     return (
         f"{label} cannot run on this install: {cli_gap}, and the People API path is unavailable "
         f"because {rest_gap}. Set google.service_account_path and google.delegate_email "

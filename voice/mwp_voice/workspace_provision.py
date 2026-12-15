@@ -45,7 +45,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
-from .business_registry import BusinessRecord, FileBusinessRegistry
+from .business_registry import BusinessRecord, FileBusinessRegistry, file_lock
 from .voice_config import OPENING_STYLES
 
 logger = logging.getLogger("mwp_voice.workspace_provision")
@@ -384,18 +384,21 @@ class WorkspaceProvisioner:
             root = self._workspaces_root / business_id
         root.mkdir(parents=True, exist_ok=True)
         company_path = root / "company.yaml"
-        if company_path.exists():
-            old_text = company_path.read_text(encoding="utf-8")
-            new_text = _update_company_yaml(old_text, fields)
-            if new_text != old_text:
-                _atomic_write(company_path, new_text)
-            company_state = "updated"
-        else:
-            today = datetime.now(timezone.utc).date().isoformat()
-            _atomic_write(
-                company_path, render_company_yaml(fields, root, today=today)
-            )
-            company_state = "created"
+        # WP84f: one writer of company.yaml at a time (the service-account
+        # key install edits the same file under the same lock).
+        with file_lock(company_path):
+            if company_path.exists():
+                old_text = company_path.read_text(encoding="utf-8")
+                new_text = _update_company_yaml(old_text, fields)
+                if new_text != old_text:
+                    _atomic_write(company_path, new_text)
+                company_state = "updated"
+            else:
+                today = datetime.now(timezone.utc).date().isoformat()
+                _atomic_write(
+                    company_path, render_company_yaml(fields, root, today=today)
+                )
+                company_state = "created"
         connections_path = root / "connections.yaml"
         if connections_path.exists():
             connections_state = "exists"

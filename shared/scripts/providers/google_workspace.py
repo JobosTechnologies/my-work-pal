@@ -825,11 +825,19 @@ class GoogleWorkspaceClient(WorkspaceClient):
             if isinstance(self.config, Mapping)
             else {}
         )
-        sa_path, _ = google_contacts.service_account_settings(self.config)
-        delegate = self.delegate_email or str(
+        sa_path, sa_delegate = google_contacts.service_account_settings(self.config)
+        from providers.workspace_scope import other_business
+
+        # WP84f: another business's key and delegate are read fresh from its
+        # own workspace (installed by support while the worker runs).
+        delegate = sa_delegate if other_business(self.config) else (self.delegate_email or str(
             google_cfg.get("delegate_email") or ""
-        ).strip()
+        ).strip())
         if not sa_path:
+            from providers.workspace_scope import NO_OWN_KEY, other_business
+
+            if other_business(self.config):
+                raise RuntimeError(f"gmail.draft cannot run: {NO_OWN_KEY}")
             raise RuntimeError(
                 "gmail.draft requires google.service_account_path (or "
                 "GOOGLE_SERVICE_ACCOUNT_PATH) — google_api.py has no draft CLI"
@@ -875,10 +883,14 @@ class GoogleWorkspaceClient(WorkspaceClient):
             if isinstance(self.config, Mapping)
             else {}
         )
-        sa_path, _ = google_contacts.service_account_settings(self.config)
-        delegate = self.delegate_email or str(
+        sa_path, sa_delegate = google_contacts.service_account_settings(self.config)
+        from providers.workspace_scope import other_business
+
+        # WP84f: another business's key and delegate are read fresh from its
+        # own workspace (installed by support while the worker runs).
+        delegate = sa_delegate if other_business(self.config) else (self.delegate_email or str(
             google_cfg.get("delegate_email") or ""
-        ).strip()
+        ).strip())
         if not sa_path:
             return self._calendar_create_via_oauth(
                 title=title,
@@ -1038,11 +1050,19 @@ class GoogleWorkspaceClient(WorkspaceClient):
             if isinstance(self.config, Mapping)
             else {}
         )
-        sa_path, _ = google_contacts.service_account_settings(self.config)
-        delegate = self.delegate_email or str(
+        sa_path, sa_delegate = google_contacts.service_account_settings(self.config)
+        from providers.workspace_scope import other_business
+
+        # WP84f: another business's key and delegate are read fresh from its
+        # own workspace (installed by support while the worker runs).
+        delegate = sa_delegate if other_business(self.config) else (self.delegate_email or str(
             google_cfg.get("delegate_email") or ""
-        ).strip()
+        ).strip())
         if not sa_path:
+            from providers.workspace_scope import NO_OWN_KEY, other_business
+
+            if other_business(self.config):
+                raise RuntimeError(f"files.untrash cannot run: {NO_OWN_KEY}")
             raise RuntimeError(
                 "files.untrash requires google.service_account_path (or "
                 "GOOGLE_SERVICE_ACCOUNT_PATH) — google_api.py has no untrash CLI"

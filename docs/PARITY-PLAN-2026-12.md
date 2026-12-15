@@ -4260,12 +4260,51 @@ Until these run: built, not proven.
 
 **What this means for multi-business.** With WP84b, WP84c and WP84d deployed and proven, the Google rows that block `MWP_MULTI_BUSINESS` are closed. Still open before it goes on: WP82c-carrier, WP82a-3b, WP82d, WP82b, and WP84b's pilot-brief and `project_root` checks.
 
+After WP84b/c/d, another business can't make Gmail drafts or restore Drive files until WP84f (its own key) or WP84h (drafts through its own sign-in) lands. That's a parity gap, not a safety blocker: WP84d already fails safe.
+
 **Gaps.**
 
 | Gap | WP | Date |
 |---|---|---|
-| Another business can't create Gmail drafts or untrash Drive files until it has its own key; per-business keys need a provisioning step | WP84f | target 2027-02-01 |
-| For another business, the draft and untrash refusal text still tells the operator to set `GOOGLE_SERVICE_ACCOUNT_PATH`, which can't help it | WP84f | target 2027-02-01 |
+| Another business can't create Gmail drafts or untrash Drive files until it has its own key; per-business keys need a provisioning step | WP84f | built 2026-12-15 (see the WP84f section) |
+| For another business, the draft and untrash refusal text still tells the operator to set `GOOGLE_SERVICE_ACCOUNT_PATH`, which can't help it | WP84f | built 2026-12-15 |
+
+### WP84f: support installs a business's own Google service-account key (built 2026-12-15)
+
+**Why an operator step.** A key with domain-wide delegation is made by the business's own Google Workspace admin in their Admin console; WorkPal can't make one. Support installs the key file the admin hands over.
+
+**What changed (worker only, no switch).**
+- **`python -m mwp_voice.business_sa_key install | status | remove --business-id B`.** Install takes `--key-file <path>` (or `-` for stdin, so no copy stays on disk) and `--delegate <email>`.
+  - The key goes to `<root>/secrets/google-service-account.json`, 0600 (folder 0700), through a fresh temp file; the `company.yaml` edit (`google.service_account_path`, `google.delegate_email`) lands as direct keys of the `google` section, is checked to load before it's written (or nothing changes), and holds the file's lock, which provisioning now takes too. Owner Settings saves don't take that lock yet (gap row below).
+  - Refused: an unknown business; the served business (its key stays in the worker's secret) or a workspace inside/containing it; a malformed key (checked by loading it, no network); any of the worker's own keys (secret, path and config are all compared), and fail closed if a named one can't be read (if none is visible, it installs with a warning, and the check on every use still applies); a key already installed for another business; a delegate that isn't a plain address, is on gmail.com, is on the served business's domains or another business's delegate domain, or (without `--allow-other-domain`) isn't on this business's own email domain; a different key or delegate already set (without `--replace`); a linked `secrets/` folder or key path.
+  - Output and the workspace audit line (`service-account-audit.jsonl`) name domains and a short hash of the key id only, never key material or the full service-account address.
+  - `status` reports `installed` and `usable` (whether the check on every use accepts the key right now).
+  - If `status` shows `installed: true, usable: false`, check the worker's own key first: a worker key that can't be read here (for example one mounted through a link) makes every other business's key fail closed.
+  - Remove clears the config first, then deletes only the fixed key file (never a path read from config) and leftover temp files. It says plainly that this doesn't revoke the key: the business's admin must delete it or revoke delegation in Google.
+- **Checked on every use, not only at install:** another business's key counts only if it's the fixed file, readable, not any of the worker's keys (so a later rotation can't reopen the hole), and delegated outside the served business's domains. Its key settings are read from its `company.yaml` on disk each time, so an install or remove takes effect without restarting the worker.
+- Under Hermes the served business still prefers the secret; this voice-worker step has no reliable "running under Hermes" signal, and `MWP_MULTI_BUSINESS` exists only on the voice worker, so no Hermes refusal was added.
+- **Refusal text:** for another business, drafts, Drive restore and contacts now say "no service-account key for this business: support installs one with python -m mwp_voice.business_sa_key install". The served business keeps today's text.
+- **Data sync never commits a key:** `secrets/` is in the data repo's ignore list, and `sync push` refuses if a key is already tracked.
+
+**Deploy.** Worker only, after #90; no new variables. RoseDen confirms business workspaces are on a persistent volume (or installed keys vanish on redeploy), that approved actions run on the worker, and that a key can be piped to the command's stdin over Railway's shell. If it can't, the key file lands on the container: delete it right after the install. Rollback: redeploy the last good `railway-worker` commit, run `remove` for each installed business, and delete the admin's source key file from wherever it was staged.
+
+**Proof (MetaMuse, staging, `MWP_MULTI_BUSINESS=1`, dummy business B with its own test Workspace domain and admin).**
+1. `status` for B: not installed. A draft for B (after the owner's yes) fails, and its card and audit show the new text.
+2. `install` B's test key and delegate (key on stdin). `status`: installed; file 0600 inside B's workspace.
+3. A draft for B (after yes) lands in B's domain mailbox, never the pilot's; calendar and contacts for B go through B's key.
+4. Installing the pilot's key for B, and a pilot-domain delegate, are both refused.
+5. `remove`: B is back to the refusal.
+6. Worker logs hold no `private_key`.
+Without a second Workspace domain, steps 2, 3 and 5 stay "built, not proven"; unit tests don't count as proof.
+
+**Gaps.**
+
+| Gap | WP | Date |
+|---|---|---|
+| Most small businesses have no Workspace admin (many use gmail.com) and can never make a delegation key. Gmail drafts and Drive restore for another business should go through its own Google sign-in (the `gmail.compose` scope is already granted), as calendar and contacts already do | WP84h | target 2027-02-01 |
+| Owners can't upload their own key in the app; it's support-run | WP84i | target 2027-04-01 |
+| The key-reuse check across businesses runs at install only (two installs at the same moment can both pass it); at use time only the worker's keys are checked | WP84i | target 2027-04-01 |
+| Owner Settings saves rewrite `company.yaml` without the lock the key install takes, so a save at the same moment as an install could undo it | WP84i | target 2027-04-01 |
 
 ### WP84e: Google connected but can't read mail gets one plain row and an honest line (built 2026-12-15)
 

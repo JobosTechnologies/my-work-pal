@@ -56,10 +56,20 @@ def test_another_business_never_gets_the_worker_secret(worker, monkeypatch):
 
 def test_another_business_may_use_a_key_in_its_own_workspace_only(worker):
     _, other, key = worker
-    own = other / "sa.json"
-    own.write_text("{}", encoding="utf-8")
+    # WP84f: only the fixed file support installs, with a real key identity
+    # that isn't the worker's (the worker's key here can't be read, "{}", so
+    # the use-time guard fails closed until it can).
+    key.write_text('{"client_email": "pilot-sa@pilot-proj.iam.gserviceaccount.com"}', encoding="utf-8")
+    own = other / "secrets" / "google-service-account.json"
+    own.parent.mkdir()
+    own.write_text('{"client_email": "b-sa@b-proj.iam.gserviceaccount.com"}', encoding="utf-8")
     assert google_contacts.service_account_settings(
         _cfg(other, service_account_path=str(own)))[0] == str(own)
+    # Any other file in its workspace no longer counts.
+    loose = other / "sa.json"
+    loose.write_text('{"client_email": "b-sa@b-proj.iam.gserviceaccount.com"}', encoding="utf-8")
+    assert google_contacts.service_account_settings(
+        _cfg(other, service_account_path=str(loose)))[0] == ""
     # Its config naming the pilot's key file does not make it its own.
     assert google_contacts.service_account_settings(
         _cfg(other, service_account_path=str(key)))[0] == ""
@@ -75,7 +85,8 @@ def test_another_business_draft_is_refused_not_sent_through_the_pilot(worker, mo
     # The owner's yes is given (as in an approved action); the key is still refused.
     monkeypatch.setattr(workspace_guardrails, "confirm_action", lambda *a, **k: True)
     result = GoogleWorkspaceClient(_cfg(other)).gmail_create_draft("a@example.com", "s", "b")
-    assert result["success"] is False and "service_account_path" in str(result["error"])
+    # WP84f: the refusal tells support how to give this business its own key.
+    assert result["success"] is False and "business_sa_key install" in str(result["error"])
     assert not called
 
 
