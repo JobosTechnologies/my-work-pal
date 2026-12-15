@@ -224,6 +224,15 @@ def outbound_caller_id(record: Any, env: Mapping[str, str] | None = None, *,
       number and never the pilot's line for another business, so an
       owner's callback can't reach someone else's assistant.
     """
+    # WP82c-8: the owner's own number, verified by this worker and checked
+    # at Telnyx within 36 hours, comes first. Never for the pilot, which
+    # keeps the trunk's number.
+    if not is_served_business(record, env):
+        from .own_caller_id import verified_own_number
+
+        own = verified_own_number(record, env)
+        if own:
+            return own, "verified_own"
     explicit = str(getattr(record, "caller_id", "") or "").strip()
     number = str(getattr(record, "number", "") or "").strip()
     # The caller ID on record wins (an operator may set a dial-out number by

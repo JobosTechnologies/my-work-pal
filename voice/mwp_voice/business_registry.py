@@ -44,7 +44,7 @@ import threading
 import json
 import os
 import tempfile
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
@@ -122,6 +122,12 @@ class BusinessRecord:
     # the web's first sync. The worker's own business ignores both.
     calls_on_at: float = 0.0
     calls_off_at: float = 0.0
+    # WP82c-8: the owner's own number as the number WorkPal calls them from.
+    # Written only by the worker (own_caller_id.py), after its own check of
+    # the code Telnyx sent: {"verified": {number, verified_at, checked_at},
+    # "pending": {number, started_at, method}} or {"lapsed_at": ...}.
+    # Never read as ``caller_id``: only the "verified_own" branch uses it.
+    own_caller_id: dict = field(default_factory=dict)
 
     @property
     def calls_allowed(self) -> bool:

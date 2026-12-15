@@ -1779,6 +1779,14 @@ class WorkspaceApiService:
         with self._mutation_lock:
             return self._provisioner.provision(body)
 
+    def own_number(self, action: str, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """WP82c-8: the owner's own number as the number WorkPal calls from."""
+        if self._provisioner is None:
+            return 503, {"error": "provisioning_not_configured"}
+        own = own_caller_id_service(self._provisioner)
+        return {"status": own.status, "start": own.start, "verify": own.verify,
+                "remove": own.remove}[action](body)
+
     def calls_gate(self, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
         """WP82c-4c: a business's plan went live or ended; calls follow."""
         if self._provisioner is None:
@@ -1920,7 +1928,9 @@ class WorkspaceApiService:
 # connections, token import) or serve the worker's own business only
 # until WP82d (Slack, meeting chat). Every other route is business-scoped.
 _BODY_NAMED = ("/internal/provision", "/internal/google-token",
-               "/internal/phone-line/release", "/internal/calls-gate")
+               "/internal/phone-line/release", "/internal/calls-gate",
+               "/internal/own-number/status", "/internal/own-number/start",
+               "/internal/own-number/verify", "/internal/own-number/remove")
 _BODY_NAMED_PREFIXES = ("/internal/composio/", "/internal/composio-apps/")
 _SERVED_ONLY = ("/internal/slack/event", "/internal/meetings/chat")
 
@@ -2096,6 +2106,13 @@ def make_handler(
                         status, payload = 400, {"error": "business_id_required"}
                     else:
                         status, payload = service.release_phone_line(body)
+                elif method == "POST" and path in (
+                        "/internal/own-number/status", "/internal/own-number/start",
+                        "/internal/own-number/verify", "/internal/own-number/remove"):
+                    if body is None:
+                        status, payload = 400, {"error": "bad_json"}
+                    else:
+                        status, payload = service.own_number(path.rsplit("/", 1)[1], body)
                 elif method == "POST" and path == "/internal/calls-gate":
                     if body is None:
                         status, payload = 400, {"error": "bad_json"}
@@ -2230,6 +2247,40 @@ def start_waiting_fill(provisioner: Any, *, env: Any,
     return stop
 
 
+_OWN_SERVICES: dict[int, Any] = {}
+
+
+def own_caller_id_service(provisioner: Any) -> Any:
+    """One OwnCallerId per provisioner (WP82c-8)."""
+    own = _OWN_SERVICES.get(id(provisioner))
+    if own is None:
+        from .own_caller_id import OwnCallerId
+        from .support_alert import send_autobuy_alert
+
+        own = OwnCallerId(provisioner.registry,
+                          served_business_id=getattr(provisioner, "_served_business_id", ""),
+                          alert=lambda kind: send_autobuy_alert(kind, {}))
+        _OWN_SERVICES[id(provisioner)] = own
+    return own
+
+
+def start_own_number_recheck(provisioner: Any, *,
+                             interval: float = 1800.0) -> threading.Event:
+    """WP82c-8: every half hour, re-read at Telnyx the verified numbers due
+    a check (each is checked twice a day)."""
+    stop = threading.Event()
+
+    def loop() -> None:
+        while not stop.wait(interval):
+            try:
+                own_caller_id_service(provisioner).recheck()
+            except Exception:  # noqa: BLE001
+                logger.warning("own caller id: recheck failed", exc_info=True)
+
+    threading.Thread(target=loop, name="own-number-recheck", daemon=True).start()
+    return stop
+
+
 def _build_provisioner(
     env: Mapping[str, str] | None, bridge: VoiceBridge
 ) -> WorkspaceProvisioner:
@@ -2340,6 +2391,10 @@ def build_workspace_api_server(
         handler = make_handler(service, settings.token or "", businesses)
         if provisioner is not None and getattr(provisioner, "_number_pool", None) is not None:
             start_waiting_fill(provisioner, env=os.environ if env is None else env)
+        from .own_caller_id import enabled as own_caller_id_on
+
+        if provisioner is not None and own_caller_id_on(os.environ if env is None else env):
+            start_own_number_recheck(provisioner)
         try:
             return _DualStackServer(("::", settings.port), handler)
         except OSError:

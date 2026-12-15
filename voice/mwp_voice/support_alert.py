@@ -313,6 +313,10 @@ def send_long_wait_alert(*, waiting: int, env: Mapping[str, str] | None = None,
 
 
 _AUTOBUY_LINES = {
+    "own_caller_id_daily_max": ("Own-number code sends hit the daily cap",
+                                "WorkPal stopped sending own-number verification codes "
+                                "today: the daily cap (MWP_OWN_CALLER_ID_DAILY_MAX) was "
+                                "reached. Check for abuse before raising it."),
     "total_cap": ("Number auto-buy stopped at its total cap",
                   "WorkPal has bought {bought} number(s), its cap of {cap}. {waiting} "
                   "business(es) are waiting. Buy numbers by hand and add them with "

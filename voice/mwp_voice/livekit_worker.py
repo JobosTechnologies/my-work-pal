@@ -2359,6 +2359,9 @@ async def place_outbound_call_async(
             raise OutboundRefused(
                 "outbound call refused before dialling: this business has no "
                 "number that can dial out and no calling line is set")
+    # WP82c-8: the shared trunk is only ever created with the deployment's
+    # own number, never with one business's caller ID.
+    trunk_config = config
     if caller_id:
         config = replace(config, caller_id=caller_id)
     from livekit import api
@@ -2367,7 +2370,7 @@ async def place_outbound_call_async(
     if own_client:
         lk = api.LiveKitAPI()
     try:
-        trunk_id = await ensure_outbound_trunk(lk, config)
+        trunk_id = await ensure_outbound_trunk(lk, trunk_config)
         room_name = f"mwp-outbound-{uuid.uuid4().hex[:12]}"
         dispatch_metadata: dict[str, str] = {
             "direction": "outbound",
