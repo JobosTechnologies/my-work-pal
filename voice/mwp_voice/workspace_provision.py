@@ -432,6 +432,9 @@ class WorkspaceProvisioner:
             base["owner_name"] = fields["owner_name"]
         if fields.get("timezone"):
             base["timezone"] = fields["timezone"]
+        account = fields.get("account")
+        if isinstance(account, str) and account.isalnum() and len(account) <= 64:
+            base["account"] = account  # WP82b-2b: the opaque account tag
         # plan_interest is deliberately NOT mirrored into the
         # record's plan: a plan changes only through billing (WP32),
         # on the web side and here alike.

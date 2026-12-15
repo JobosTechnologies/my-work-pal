@@ -217,6 +217,7 @@ from .daily_loop import DAILY_COMMAND
 from .foundation_bridge import ApprovalRefused, VoiceBridge
 from .jobs import JOB_KINDS, JobsStore
 from .pin_gate import is_critical_risk
+from . import call_unlock
 from .voice_config import (
     OPENING_STYLES,
     call_rules_errors,
@@ -1471,6 +1472,12 @@ class WorkspaceApiService:
             status, payload = self._write_pin_hash(pin_hash)
             if status != 200:
                 return status, payload
+            # WP82b-2b: the fresh sign-in also turns calling in back on
+            # for this business's shared phone.
+            calling_in_ok = call_unlock.reset_for_workspace(
+                resolve_business_registry(self._env), self._bridge.root)
+            if not calling_in_ok:
+                payload = {**payload, "calling_in_paused": True}
             if self._bridge.make_pin_gate(self._pin_hash).reset_after_reauth() is False:
                 # WP79e-1b-2b: the new PIN is saved, but the PIN record
                 # couldn't be rewritten, so approvals stay paused. Said,

@@ -1123,6 +1123,15 @@ def build_section_lines(
         )
         if alert:
             health += f" {alert}"
+    # WP82b-2b: calling in paused after wrong call PINs on a shared line.
+    from . import call_unlock
+
+    unlock_note = call_unlock.alert_line(
+        _contained(lambda: call_unlock.read_alert(root), None))
+    if unlock_note:
+        if health == "System health: ok.":
+            health = "System health: needs attention."
+        health = f"{health} {unlock_note}."
 
     # 2 — today.
     today_line = _today_line(

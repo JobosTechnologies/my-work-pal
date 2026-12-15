@@ -424,6 +424,8 @@ class Handler(SimpleHTTPRequestHandler):
         }
         if self._multi_business_on():
             me["businesses"] = self._auth.businesses_view(owner["id"])["businesses"]
+            me["call_pin_needed"] = self._auth.call_pin_needed(owner["id"], business)
+            me["shared_line"] = self._auth.shared_line(owner["id"], business)
         self._send_json(200, me)
 
     # -- WP82a-3: several businesses ---------------------------------------

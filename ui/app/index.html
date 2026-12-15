@@ -2480,6 +2480,7 @@ Sample Co</div>
           <div class="settings-row"><span class="settings-row__label">Business name</span><span class="settings-row__value">Sample Co</span></div>
           <div class="settings-row"><span class="settings-row__label">Name on documents</span><span class="settings-row__value">Sample Co</span></div>
           <div class="settings-row"><span class="settings-row__label">Phone line</span><span class="settings-row__value">+1 609 555 0148</span></div>
+          <div class="settings-row" id="call-pin-card" hidden><p class="settings-note" id="call-pin-text"></p><a class="mwp-btn mwp-btn--secondary" id="call-pin-go" href="#pin-section">Set call PIN</a></div>
           <div class="account-actions" id="biz-add-settings-row" hidden><button class="mwp-btn mwp-btn--secondary" type="button" id="biz-add-settings" aria-haspopup="dialog" aria-controls="biz-dialog">+ Add another business</button></div>
         </section>
 
@@ -2571,6 +2572,7 @@ Sample Co</div>
           <p class="settings-note">Your PIN is how you say yes to anything important: on the keypad during a call, or here in the app.</p>
           <div class="settings-row"><span class="settings-row__label">Call PIN</span><span class="settings-row__value" id="pin-status">Not set</span></div>
           <p class="settings-note" id="pin-biz-note" hidden></p>
+          <p class="settings-note" id="pin-shared-note" hidden>It also opens calls on a phone you share across businesses.</p>
           <div class="settings-row" id="pin-current-row" hidden><label class="settings-row__label" for="pin-current" id="pin-current-label">Current PIN</label><input class="settings-control" id="pin-current" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" maxlength="12" placeholder="Current PIN" aria-describedby="pin-saved"></div>
           <div class="settings-row"><label class="settings-row__label" for="pin-new">New PIN</label><input class="settings-control" id="pin-new" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" minlength="6" maxlength="12" placeholder="6 to 12 digits"></div>
           <div class="settings-row"><label class="settings-row__label" for="pin-confirm">New PIN again</label><input class="settings-control" id="pin-confirm" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" minlength="6" maxlength="12" placeholder="Same PIN again"></div>
@@ -7975,6 +7977,9 @@ Sample Co</div>
     }).then(function(me){
       if (!me || !me.email) return; // signed out: no card
       section.hidden = false;
+      // WP82b-2b: on a shared phone this PIN also opens calls.
+      var sharedNote = document.getElementById('pin-shared-note');
+      if (sharedNote) sharedNote.hidden = !me.shared_line;
       if (resetMode){
         document.body.dataset.view = 'settings';
         showConfigured(true);
@@ -10975,6 +10980,17 @@ Sample Co</div>
         if (pn) { pn.textContent = 'This PIN is for ' + current + ' only.'; pn.hidden = false; }
         var pb = document.getElementById('pin-save');
         if (pb && /^Set new PIN$/.test(pb.textContent)) pb.textContent = 'Set new PIN for ' + current;
+      }
+      // WP82b-2b: calling in on a shared line needs this business's call PIN.
+      var cpc = document.getElementById('call-pin-card');
+      if (cpc) {
+        if (m.call_pin_needed) {
+          document.getElementById('call-pin-text').textContent =
+            'Calling in? Set a call PIN for ' + current + '. When you run more than one business, your phone number alone won\u2019t open it.';
+          cpc.hidden = false;
+        } else {
+          cpc.hidden = true;
+        }
       }
       var addSet = document.getElementById('biz-add-settings');
       if (addSet && !addSet.__mwpBound) {

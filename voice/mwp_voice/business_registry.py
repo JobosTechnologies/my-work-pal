@@ -99,6 +99,12 @@ class BusinessRecord:
     # plan since WP28; the record reads it natively now. Records
     # written before WP29 have no plan key and load as "free".
     plan: str = "free"
+    # WP82b-2b: an opaque tag for the web account that holds this business
+    # (never the account id or email). Calling-in on a shared phone groups
+    # only businesses on the same account: a phone typed into someone
+    # else's account never joins, pauses or resets this one. Records
+    # written before WP82b-2b have none and stand alone.
+    account: str = ""
 
     @property
     def effective_caller_id(self) -> str:

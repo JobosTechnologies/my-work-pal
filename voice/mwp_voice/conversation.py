@@ -57,6 +57,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from .call_unlock import opening_line, scrub_digits, unlocked_line
 from .app_voice import IN_APP_CRITICAL_LINE
 from .foundation_bridge import SpokenPreview, VoiceBridge
 from .pin_gate import PinGate, is_critical_risk
@@ -209,8 +210,12 @@ class ConversationEngine:
         in_app: bool = False,
         opening_style: str = DEFAULT_OPENING_STYLE,
         name_business: bool = False,
+        unlock_offered: bool = False,
     ) -> None:
         self._bridge = bridge
+        # WP82b-2b: a locked call on a shared line. The opening offers the
+        # keypad unlock; only the worker's keypad path can call unlock().
+        self._unlock_pending = bool(unlock_offered) and not caller_verified
         # WP82b: with two or more businesses, the morning line names it.
         self._name_business = bool(name_business)
         self.assistant_name = assistant_name
@@ -279,6 +284,12 @@ class ConversationEngine:
             f"Hello, this is {self.assistant_name}, your assistant from "
             f"{self.business_name}."
         )
+        if not self.caller_verified and self._unlock_pending:
+            # WP82b-2b: a shared line opens locked. Who is answering,
+            # nothing private, and the keypad offer; a message works too.
+            self.state = "await_message"
+            result.say = [opening_line(self.assistant_name, self.business_name)]
+            return self._emit(result)
         if not self.caller_verified:
             # Limited mode (WP22): the caller's number is not the
             # owner's. No brief, no queue, no owner name to confirm —
@@ -512,13 +523,40 @@ class ConversationEngine:
             result.events.append(Event("call_ended", {"reason": "caller_left_no_message"}))
             self._end(result)
             return result
+        if self._unlock_pending:
+            # WP82b-2b: a PIN said aloud never lands in a note.
+            text = scrub_digits(text)
         note_id = self._bridge.record_caller_note(text, caller=self._caller_number)
+        result.events.append(Event("caller_message", {"note_id": note_id}))
+        if self._unlock_pending:
+            # WP82b-2b: the owner may still type their call PIN, so the
+            # line stays open after a message.
+            result.say = ["Thanks, I've noted that for the owner. Anything else?"]
+            return result
         result.say = [
             "Thank you — I've noted that for the owner. Goodbye."
         ]
-        result.events.append(Event("caller_message", {"note_id": note_id}))
         self._end(result)
         return result
+
+    @property
+    def unlock_pending(self) -> bool:
+        return self._unlock_pending
+
+    def unlock(self) -> TurnResult:
+        """The keypad unlock succeeded (worker code only, never speech).
+
+        The call becomes the owner's: thanks, then the brief and queue.
+        """
+        result = TurnResult()
+        if not self._unlock_pending or self._ended:
+            return result
+        self._unlock_pending = False
+        self.caller_verified = True
+        self.state = "brief"
+        result.say = [unlocked_line(self.owner_name, self.business_name)]
+        result.say.extend(self._brief_and_queue())
+        return self._emit(result)
 
     def _handle_owner_confirm(self, text: str, result: TurnResult) -> TurnResult:
         decision = classify_decision(text)

@@ -146,6 +146,8 @@ from .business_services import _same_dir, env_for_other_business
 from .business_services import flag_on as _multi_business_on
 from .conversation import ConversationEngine
 from .foundation_bridge import VoiceBridge
+from . import call_unlock
+from .call_unlock import CallUnlockSession, opening_line, unlocked_line
 from .free_conversation import FreeCallState, build_instructions
 from .pin_gate import DtmfPinBuffer
 from .voice_config import (
@@ -693,6 +695,8 @@ class _FreeAgent:
         end_call: Any = None,
         name_business: bool = False,
         tts: Any = None,
+        unlock_offered: bool = False,
+        unlocked: bool = False,
     ) -> Any:
         from livekit.agents import Agent, function_tool
 
@@ -721,6 +725,8 @@ class _FreeAgent:
                         opening_style=opening_style,
                         root=_owner_root(state),
                         name_business=name_business,
+                        unlock_offered=unlock_offered,
+                        unlocked=unlocked,
                     ),
                     llm=llm,
                     # WP82b-2a: a second business speaks in its own voice.
@@ -729,6 +735,24 @@ class _FreeAgent:
                 self._mwp_state = state
 
             async def on_enter(self) -> None:
+                if unlocked and caller_verified:
+                    # WP82b-2b: the caller typed the call PIN; a fresh
+                    # agent (no earlier chat) opens the owner's call.
+                    await self.session.say(
+                        unlocked_line(owner_name, business_name),
+                        allow_interruptions=True,
+                    )
+                    self.session.generate_reply(
+                        instructions="Read the brief now with the morning_brief tool."
+                    )
+                    return
+                if unlock_offered and not caller_verified:
+                    # WP82b-2b: a shared line opens locked. Nothing private.
+                    await self.session.say(
+                        opening_line(assistant_name, business_name),
+                        allow_interruptions=True,
+                    )
+                    return
                 if in_app and caller_verified:
                     # WP61: the owner opened the app and tapped to
                     # talk; they are verified by their sign-in.
@@ -1756,6 +1780,16 @@ async def _entrypoint(ctx: Any) -> None:
     keypad_available = False if in_app else call_has_keypad(
         room_participants, outbound=is_outbound
     )
+    # WP82b-2b: calling in on a line two or more businesses share. Caller
+    # ID can't say who is calling, so the call opens locked: nothing
+    # private until this business's call PIN is typed on the keypad.
+    unlock: CallUnlockSession | None
+    caller_verified, unlock, unlock_paused_line = call_unlock.for_call(
+        in_app=in_app, is_outbound=is_outbound, business=business, registry=registry,
+        registry_path=resolve_business_registry(), multi_business=strict,
+        pin_gate=pin_gate, owner_name=owner_name, business_name=business_name,
+        keypad=keypad_available, caller_verified=caller_verified,
+    )
     logger.info(
         "call opened: channel=%s verified=%s keypad=%s",
         "app" if in_app else ("outbound" if is_outbound else "phone"),
@@ -1777,6 +1811,7 @@ async def _entrypoint(ctx: Any) -> None:
             keypad_available=keypad_available,
             in_app=in_app,
         )
+        state.unlock_pending = unlock is not None
         delivery_sink = state
 
         def _on_owner_words(event: Any) -> None:
@@ -1801,6 +1836,7 @@ async def _entrypoint(ctx: Any) -> None:
             end_call=lambda: _request_end(),
             name_business=name_business,
             tts=agent_tts,
+            unlock_offered=unlock is not None,
         )
     else:
         engine = ConversationEngine(
@@ -1816,6 +1852,7 @@ async def _entrypoint(ctx: Any) -> None:
             in_app=in_app,
             opening_style=opening_style,
             name_business=name_business,
+            unlock_offered=unlock is not None,
         )
         delivery_sink = engine
         agent = _EngineAgent.build(bridge, engine, tts=agent_tts)
@@ -1900,6 +1937,35 @@ async def _entrypoint(ctx: Any) -> None:
         for line in lines:
             await session.say(line, allow_interruptions=True)
 
+    unlock_busy = [False]
+    unlock_keyed = [False]
+
+    async def _unlock_entry(digits: str) -> None:
+        # WP82b-2b: judged off the audio thread (a file lock and a PIN hash).
+        try:
+            outcome, line = await asyncio.to_thread(unlock.enter, digits)
+            if outcome == "ok":
+                if isinstance(delivery_sink, FreeCallState):
+                    # Flag first, then a fresh agent with no earlier chat.
+                    delivery_sink.unlock()
+                    session.update_agent(_FreeAgent.build(
+                        bridge, delivery_sink,
+                        assistant_name=assistant_name, business_name=business_name,
+                        owner_name=owner_name, llm=resolve_llm_model(),
+                        caller_verified=True, in_app=False,
+                        opening_style=opening_style, end_call=lambda: _request_end(),
+                        name_business=name_business, tts=agent_tts, unlocked=True,
+                    ))
+                else:
+                    await _speak_engine_result(delivery_sink.unlock())
+            elif line:
+                session.say(line, allow_interruptions=True)
+        except Exception:  # noqa: BLE001 - logged; the call stays locked
+            logger.exception("call unlock failed")
+        finally:
+            dtmf_buffer.reset()
+            unlock_busy[0] = False
+
     def _on_dtmf(dtmf: Any) -> None:
         digit = getattr(dtmf, "digit", "") or ""
         if not digit or delivery_sink is None:
@@ -1908,6 +1974,22 @@ async def _entrypoint(ctx: Any) -> None:
         reset = getattr(session, "reset_away_timer", None)
         if callable(reset):
             reset()
+        if call_unlock.keypad_route(unlock, dtmf_step[0]) is not None:
+            # WP82b-2b: while the call is locked, the keypad is the unlock
+            # and nothing else (its own step id, never an action's).
+            unlock_keyed[0] = True
+            if dtmf_step[0] != call_unlock.UNLOCK_STEP:
+                dtmf_buffer.reset()
+                dtmf_step[0] = call_unlock.UNLOCK_STEP
+            if unlock_busy[0]:
+                return
+            submitted = dtmf_buffer.feed(digit)
+            if submitted is not None:
+                unlock_busy[0] = True
+                task = asyncio.ensure_future(_unlock_entry(submitted))
+                batch_tasks.add(task)
+                task.add_done_callback(batch_tasks.discard)
+            return
         if isinstance(delivery_sink, FreeCallState):
             step = delivery_sink.pin_pending_id
             if step != dtmf_step[0]:
@@ -2018,7 +2100,30 @@ async def _entrypoint(ctx: Any) -> None:
 
         ctx.room.on("track_muted", _owner_mic(True))
         ctx.room.on("track_unmuted", _owner_mic(False))
+    if unlock is not None:
+        unlock_heard = [False]
+
+        def _on_locked_words(event: Any) -> None:
+            if unlock.pending:
+                unlock_heard[0] = True
+                unlock.heard_talk(bool(getattr(event, "is_final", False)))
+
+        session.on("user_input_transcribed", _on_locked_words)
     await session.start(agent, room=ctx.room)
+    if unlock is not None:
+        if unlock_paused_line:
+            session.say(unlock_paused_line, allow_interruptions=True)
+        else:
+            async def _unlock_reminder() -> None:
+                # Once, about 10 seconds in, if nothing was typed or said.
+                await asyncio.sleep(call_unlock.REMINDER_SECONDS)
+                if (unlock.pending and not unlock.paused
+                        and not unlock_keyed[0] and not unlock_heard[0]):
+                    session.say(call_unlock.REMINDER_LINE, allow_interruptions=True)
+
+            reminder = asyncio.ensure_future(_unlock_reminder())
+            batch_tasks.add(reminder)
+            reminder.add_done_callback(batch_tasks.discard)
     if isinstance(delivery_sink, FreeCallState):
         # WP63: when an item discussed on this call goes through or
         # fails (in the app, or on the call), the call says so.
@@ -2317,6 +2422,11 @@ def main(argv: list[str] | None = None) -> int:
             f"Business registry: {len(businesses)} business(es) routed "
             "by their own numbers."
         )
+    unlock_warning = call_unlock.startup_warning(
+        multi_business=_multi_business_on(), registry_mode=bool(registry_path))
+    if unlock_warning:
+        # WP82b-2b: set where it can't apply; calls open as today.
+        print(unlock_warning, file=sys.stderr)
     outbound = resolve_outbound_config()
     if outbound.partial:
         print(

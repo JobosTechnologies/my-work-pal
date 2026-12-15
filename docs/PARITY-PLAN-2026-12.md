@@ -3224,12 +3224,84 @@ so they stay "built, not proven" until then.
 
 | Gap | WP | Date |
 |---|---|---|
-| Calling in on a shared line still trusts caller ID; the keypad unlock (`MWP_SHARED_LINE_PIN`) has its own security review | WP82b-2b | the week of 2027-01-18 |
-| A business with no call PIN can't call in on a shared line once the unlock is on (the app card ships with it) | WP82b-2b | the week of 2027-01-18 |
-| A stranger with a spoofed caller ID could pause calling in for a while (bounded by the security review's ceiling) | WP82b-2b | the week of 2027-01-18 |
+| Calling in on a shared line still trusts caller ID; the keypad unlock (`MWP_SHARED_LINE_PIN`) has its own security review | WP82b-2b (built 2026-12-14, see below) | the week of 2027-01-18 |
+| A business with no call PIN can't call in on a shared line once the unlock is on (the app card ships with it) | WP82b-2b (built 2026-12-14) | the week of 2027-01-18 |
+| A stranger with a spoofed caller ID could pause calling in for a while (bounded by the security review's ceiling) | WP82d phone verification | the week of 2027-01-25 |
 | Keypad unlock and the inbound checks can't be proven on a real call until there's a staging number | WP82c-carrier / RoseDen staging number | the week of 2027-02-01, confirm with RoseDen |
-| With the switch on, an operator can't place a manual `dial.py` call to a phone two businesses share (no `--business-id` option yet) | WP82b-2b | the week of 2027-01-18 |
-| A scheduled call refused before dialling is logged as `dial_failed` and retried each window instead of `dial_refused` once | WP82b-2b | the week of 2027-01-18 |
+| With the switch on, an operator can't place a manual `dial.py` call to a phone two businesses share (no `--business-id` option yet) | WP82b-3 | the week of 2027-01-25 |
+| A scheduled call refused before dialling is logged as `dial_failed` and retried each window instead of `dial_refused` once | WP82b-3 | the week of 2027-01-25 |
+
+### WP82b-2b: calling in on a shared line needs the keypad PIN (built 2026-12-14, not proven)
+
+**Owner outcome:** when one mobile belongs to two or more businesses on the
+same account and the owner calls in, the call opens locked: "Hello, this is
+Mia from Tony's Plumbing. If you're the owner, type your call PIN, then press
+pound. Otherwise, I can take a message." Nothing private is shared until that
+business's PIN is typed on the keypad; then "Thanks, Ada. This is your Tony's
+Plumbing brief." and the brief. Speech, a transcript or a model tool can never
+unlock a call.
+
+**Switch:** `MWP_SHARED_LINE_PIN=1` on the worker (enforces) and the web
+(shows the "Set call PIN" card only). The worker ignores it, with one startup
+warning, unless `MWP_MULTI_BUSINESS=1` and `MWP_BUSINESS_REGISTRY` are set.
+Two settings wait on the owner's answers, asked by 2026-12-21; **the switch
+stays off until both are answered**:
+- `UNLOCK_TALK_COUNTS = False`: talking before the PIN is typed is not a wrong
+  try (product recommends no).
+- `SHARED_LINE_SCOPE = "shared"`: only lines two or more businesses on one
+  account share; `"all"` would lock every inbound call, the pilot included.
+
+**Limits:** 5 wrong tries in 30 minutes pause calling in for 30 minutes; the
+third pause within 24 hours holds it until the owner resets their PIN in the
+app. One call also stops after 5 tries. Tries persist across calls and live in
+`call-unlock.json` beside the business registry, one record per phone and
+account (a hash of the phone, never the number). They never count against app
+approvals, and a correct unlock never clears an approval's held tries. A
+record that can't be read refuses every unlock. A pause shows in the brief of
+every business on that account's phone. A PIN said aloud on a locked call is
+removed from the message before it's saved.
+
+**Account scoping (security review blocker, fixed):** each registered
+business now carries an opaque account tag (a hash, never the account id),
+sent by the web at provisioning. A phone typed into another account never
+makes this line shared, never pauses it, and that account's PIN reset never
+clears it. A business registered before this WP has no tag and stands alone
+(today's behaviour) until its next provisioning. **That backfill (WP82b-3) is
+a precondition for switching `MWP_SHARED_LINE_PIN` on**, so a business never
+shows the "Set call PIN" card while its calls still open on caller ID.
+
+**Deploy:** the worker first, after #70; then the web. Either order is safe
+with the switch off. **Switch-on order is the opposite:** web first (owners see
+"Set call PIN" before calls lock), then the worker. RoseDen confirms the
+folder holding `MWP_BUSINESS_REGISTRY` (where `call-unlock.json` goes) is on
+the persistent Railway volume; otherwise tries reset on every redeploy.
+
+**Rollback:** unset `MWP_SHARED_LINE_PIN` on the worker (calls open as
+today), then on the web; or redeploy the previous commits. `call-unlock.json`
+can stay.
+
+**Proof (staging, dummy businesses, 555-01xx numbers only):** (a) with the
+switch on and `MWP_MULTI_BUSINESS` off, the worker log shows the "ignored"
+warning; (b) the "Set call PIN" card shows only for a business with no PIN
+whose mobile another business on the same account shares; (c) after a PIN
+reset in the app, the brief's calling-in line is gone. The keypad unlock
+itself needs a staging SIP number, so it stays "built, not proven" until
+WP82c-carrier.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| The keypad unlock can't be proven on a real call until there's a staging SIP number | WP82c-carrier / RoseDen staging number | the week of 2027-02-01, confirm with RoseDen |
+| Whether every inbound call (pilot included) needs the keypad PIN | owner's answer asked by 2026-12-21; one setting (`SHARED_LINE_SCOPE`) | 2026-12-21 |
+| Whether talking before the PIN counts as a wrong try | owner's answer asked by 2026-12-21; one setting (`UNLOCK_TALK_COUNTS`) | 2026-12-21 |
+| A stranger spoofing the owner's caller ID can still pause calling in for 30 minutes at a time (bounded; app approvals unaffected) | WP82d phone verification | the week of 2027-01-25 |
+| Businesses registered before this WP stand alone for calling in until they're provisioned again | WP82b-3 (one-time backfill) | the week of 2027-01-25 |
+| A PIN spoken as words ("two four six…") isn't removed from a message; only digits are | WP82b-3 | the week of 2027-01-25 |
+| The phone hash in `call-unlock.json` is unsalted (a short number can be brute-forced from the file) | WP82b-3 (keyed hash) | the week of 2027-01-25 |
+| An approval lock or PIN reset that happens mid-call isn't seen by that call's unlock | WP82b-3 | the week of 2027-01-25 |
+| The "Set call PIN" card reads the business's own PIN, not an operator override (`MWP_OWNER_PIN_HASH`) | WP82b-3 | the week of 2027-01-25 |
+| The worker's unlock wiring is tested through its decision and keypad helpers, not a full simulated call | WP82c-carrier proof | the week of 2027-02-01 |
 
 ## Deliberately later
 

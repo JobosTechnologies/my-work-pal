@@ -252,6 +252,9 @@ class WebAuthConfig:
     # WP82a-3: one account, several businesses. On only with
     # MWP_MULTI_BUSINESS=1 here; the worker must be on first (WP82a-2).
     multi_business: bool = False
+    # WP82b-2b: calling in on a shared line needs the keypad PIN. Read
+    # here only to show the "Set a call PIN" card; the worker enforces.
+    shared_line_pin: bool = False
 
     @classmethod
     def from_env(cls, env: dict | None = None) -> "WebAuthConfig":
@@ -287,6 +290,7 @@ class WebAuthConfig:
             routines=str(env.get("MWP_ROUTINES", "")).strip() == "1",
             recall_webhook_token=env.get("MWP_RECALL_WEBHOOK_TOKEN", ""),
             multi_business=str(env.get("MWP_MULTI_BUSINESS", "")).strip() == "1",
+            shared_line_pin=str(env.get("MWP_SHARED_LINE_PIN", "")).strip() == "1",
         )
 
     def worker_mappings(self) -> list[WorkerApiMapping]:
@@ -1616,6 +1620,37 @@ class AuthService:
             })
         return {"active": self.store.active_business_id(owner_id), "businesses": out}
 
+    @staticmethod
+    def _phone_tail(record: dict) -> str:
+        """The record's owner phone as digits (the worker registers the same)."""
+        raw = record.get("owner_phone") or (record.get("wizard") or {}).get("owner_mobile") or ""
+        return "".join(ch for ch in str(raw) if ch.isdigit())
+
+    @staticmethod
+    def _same_phone(da: str, db: str) -> bool:
+        """The worker's business_registry.numbers_match, on digits."""
+        if not da or not db:
+            return False
+        if da == db:
+            return True
+        return len(da) >= 10 and len(db) >= 10 and da[-10:] == db[-10:]
+
+    def shared_line(self, owner_id: str, business: dict) -> bool:
+        """WP82b-2b: with both switches on, this business's mobile is shared
+        with another business on the account (calling in opens locked)."""
+        if not (self.config.multi_business and self.config.shared_line_pin):
+            return False
+        tail = self._phone_tail(business)
+        if not tail:
+            return False
+        same = [r for r in self.store.businesses_for(owner_id)
+                if self._same_phone(tail, self._phone_tail(r))]
+        return len(same) >= 2
+
+    def call_pin_needed(self, owner_id: str, business: dict) -> bool:
+        """WP82b-2b: show "Set a call PIN" (shared line, no PIN yet)."""
+        return not business.get("pin_hash") and self.shared_line(owner_id, business)
+
     def switch_business(self, owner_id: str, payload: object) -> tuple[int, dict]:
         """POST /api/businesses/active: switch to one of this account's own."""
         business_id = payload.get("business_id") if isinstance(payload, dict) else None
@@ -1985,6 +2020,8 @@ class AuthService:
             ),
             "timezone": business.get("timezone", ""),
             "pin_hash": business.get("pin_hash", ""),
+            # WP82b-2b: which businesses share an account, as an opaque tag.
+            "account": _account_tag(owner.get("id", "")),
         }
 
     def _attempt_provisioning(self, owner_id: str) -> bool:
@@ -3308,6 +3345,13 @@ _WIZARD_PUBLIC_KEYS = (
     "owner_mobile",
     "call_permission",
 )
+
+
+def _account_tag(owner_id: str) -> str:
+    """An opaque per-account tag for the worker (WP82b-2b): never the id."""
+    if not owner_id:
+        return ""
+    return hashlib.sha256(("mwp-account:" + str(owner_id)).encode("utf-8")).hexdigest()[:24]
 
 
 def _public_wizard_state(business: dict) -> dict:

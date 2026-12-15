@@ -120,6 +120,8 @@ def build_instructions(
     opening_style: str = DEFAULT_OPENING_STYLE,
     root: Any = None,
     name_business: bool = False,
+    unlock_offered: bool = False,
+    unlocked: bool = False,
 ) -> str:
     """The free-mode system prompt: conduct, not steps.
 
@@ -138,6 +140,20 @@ def build_instructions(
     # when the owner runs two or more).
     greeting = morning_greeting(owner_name, opening_style, assistant_name=assistant_name,
                                 business_name=business_name if name_business else None)
+    if not caller_verified and unlock_offered:
+        # WP82b-2b: a shared line opens locked; the keypad is the way in.
+        return f"""You are {assistant_name}, the voice assistant for {business_name}, \
+speaking on a phone call. This line is shared by more than one business, so \
+the caller is not yet verified. Share nothing about the business. Offer to \
+take a message and record it with leave_message. Never end the call unless \
+the caller says goodbye.
+
+You opened by saying that the owner can type their call PIN on the \
+keypad, then press pound. The keypad is the only way in: never ask anyone \
+to say a PIN or any number aloud, never repeat digits back, and never say \
+whether a PIN was right. If the caller says numbers, treat them as part of \
+their message. After recording a message, say it is noted and ask if there \
+is anything else."""
     if not caller_verified:
         # Limited mode (WP22): the caller's number did not match the
         # owner's, so this may be anyone. The state layer refuses every
@@ -171,7 +187,16 @@ and courteous."""
     else:
         channel_line = "speaking on a phone call."
         in_app_rule = ""
-    if in_app:
+    if unlocked:
+        # WP82b-2b: the caller typed this business's call PIN on the keypad.
+        opening_rule = (
+            f"The caller proved they are the owner, {owner_name}, by typing "
+            "the call PIN on the keypad: do not ask who is speaking. You "
+            f'have already said "Thanks, {owner_name}. This is your '
+            f'{business_name} brief." Read the brief now with the '
+            "morning_brief tool."
+        )
+    elif in_app:
         opening_rule = (
             f"The owner, {owner_name}, is signed in to the app, so "
             "they are already verified: do not ask who is speaking. "
@@ -339,6 +364,9 @@ class FreeCallState:
         # mode — the tools refuse all business data and the approval
         # hook never fires; the caller may only leave a message.
         self.caller_verified = caller_verified
+        # WP82b-2b: a locked call on a shared line; only the worker's
+        # keypad path can call unlock().
+        self.unlock_pending = False
         self._caller_number = caller_number
         # The keypad check (WP40): a phone call has DTMF; an in-app
         # call does not, and a spoken PIN never counts — so on a
@@ -655,12 +683,25 @@ class FreeCallState:
         "for the owner instead."
     )
 
+    def unlock(self) -> bool:
+        """The keypad unlock succeeded (worker code only, never speech)."""
+        if not self.unlock_pending:
+            return False
+        self.unlock_pending = False
+        self.caller_verified = True
+        return True
+
     def _refused(self) -> str | None:
         """The limited-mode refusal for business tools, or None if verified."""
         return None if self.caller_verified else self._LIMITED_REFUSAL
 
     def leave_message(self, text: str) -> str:
         """Record a message for the owner (the unverified caller's one tool)."""
+        if self.unlock_pending:
+            # WP82b-2b: a PIN said aloud never lands in a note.
+            from .call_unlock import scrub_digits
+
+            text = scrub_digits(text)
         note_id = self._bridge.record_caller_note(text, caller=self._caller_number)
         return (
             f"Message noted for the owner (note {note_id}). "

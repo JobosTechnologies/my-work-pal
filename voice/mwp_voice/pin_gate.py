@@ -556,6 +556,20 @@ class PinGate:
                         attempts_left=0, spoken_refused=spoken, account_locked=True,
                         store_unreadable=True)
 
+    def matches_for_call_unlock(self, digits: str) -> bool:
+        """Whether keypad digits match this PIN, recording nothing (WP82b-2b).
+
+        Only the shared-line unlock uses this: its wrong tries are counted
+        by its own record (call_unlock), keyed on the shared phone, so a
+        stranger faking the owner's number can never pause app approvals,
+        and a correct unlock never clears an approval's held attempts.
+        """
+        if self._store_bad or self._stored_hash is None:
+            return False
+        if not (isinstance(digits, str) and digits.isascii() and digits.isdigit()):
+            return False
+        return verify_pin_hash(self._stored_hash, digits)
+
     @property
     def configured(self) -> bool:
         """True when the owner has set a PIN (a stored hash exists)."""
