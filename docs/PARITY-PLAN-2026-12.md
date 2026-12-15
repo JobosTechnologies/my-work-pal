@@ -4258,7 +4258,7 @@ Until these run: built, not proven.
 - Production (flag off): one pilot brief and one approved pilot write behave as before.
 Until these run: built, not proven.
 
-**What this means for multi-business.** With WP84b, WP84c and WP84d deployed and proven, the Google rows that block `MWP_MULTI_BUSINESS` are closed. Still open before it goes on: WP82c-carrier, WP82a-3b, WP82d, WP82b, the owner's per-business trial decision, and WP84b's pilot-brief and `project_root` checks.
+**What this means for multi-business.** With WP84b, WP84c and WP84d deployed and proven, the Google rows that block `MWP_MULTI_BUSINESS` are closed. Still open before it goes on: WP82c-carrier, WP82a-3b, WP82d, WP82b, and WP84b's pilot-brief and `project_root` checks.
 
 **Gaps.**
 
