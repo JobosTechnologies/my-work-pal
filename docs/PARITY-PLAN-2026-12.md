@@ -3996,7 +3996,7 @@ case is shown only with a backdated test record.
 | Text-message codes | WP82c-8b follow-up | when RoseDen confirms US texting registration |
 | The app says why (a year, a new phone), and the phone-change screen warns "Your business number will need verifying again." | WP82c-8c | built 2026-12-15 (below) |
 | An owner who changes their login email and never opens Settings gets the lapse email at the old address | WP82c-8c | closed 2026-12-15: the app never changes the login email (Google or Microsoft sign-in; written once at first sign-in). The remaining case is a number verified before WP82c-8b with no stored address; it falls back to `user.email` in the business's company.yaml, which the web's provisioning writes from the owner's sign-in email. MetaMuse confirms no such record is left without an address |
-| The 2026-12-15 test call's brief said it could not reach the owner's email (reading Gmail, not sending) | WP84 | target 2026-12-22; MetaMuse first confirms from the worker log which source failed, the PM confirms the date |
+| The 2026-12-15 test call's brief said it could not reach the owner's email (reading Gmail, not sending) | WP84 | built 2026-12-15 (see the WP84 section); proven when MetaMuse's call in that section reads the real brief |
 
 ### WP82c-8c: the app says which number and why (built 2026-12-15, not proven)
 
@@ -4152,6 +4152,41 @@ stamped in the same second and delivered in reverse leave the wrong state
 until the next event. Items 3 and 4 can't be shown on real data within a week;
 they are proven by tests only. Until then: built, not proven.
 
+
+### WP84: the brief reads the owner's email on a call, and never claims a clear plate after a failed read (built 2026-12-15)
+
+**Cause, from the code.** The call's Gmail read runs `google_api.py` in a child process. Unless `--config` or `MWP_CONNECTIONS_CONFIG` is given (the worker gives neither), that child looks for the Google sign-in file only at `MWP_GOOGLE_TOKEN_PATH`, then at a fixed default in the home folder. The app's "connected" check looks further: `connections.yaml`, `company.yaml`, then `<workspace>/google-token.json`. The go-live checklist seeds `google-token.json` on the volume but never sets `MWP_GOOGLE_TOKEN_PATH`. So the app said "connected" while the call's read could fail. Then the brief, with no mail to report, said "Nothing needs you today. Enjoy it." That second part is a false claim on its own, whatever the cause.
+
+**What changed (worker only, no switch).**
+- Every `google_api.py` call now passes `--token-path` for the business's own sign-in file, found the same way the app finds it, from that business's own config (`paths.project_root`), never from a process-wide variable. An explicit `MWP_GOOGLE_TOKEN_PATH` or `MWP_CONNECTIONS_CONFIG` still wins.
+- Side effect, on purpose: approved sends, drafts and calendar writes use the same file, so they act from the account the app shows as connected.
+- A read that failed says "I couldn't reach your email...". A read that partly failed says "I could only read part of your email...". Either way the brief ends with "Nothing else I could see needs you today." instead of "Nothing needs you today. Enjoy it."
+- The go-live checklist now names the secret the code reads, `MWP_GOOGLE_OAUTH_CLIENT_SECRET`.
+
+**Deploy.** Worker only, with PR #84 (WP85b), which waits behind the whole chain (#55 to #83). No new variables, so it is safe before RoseDen's Railway step. If `MWP_GOOGLE_TOKEN_PATH` is already set on the worker, the token choice does not change. Rollback: RoseDen redeploys the last good `railway-worker` commit.
+
+**Before deploy (MetaMuse).** Check whether both `~/.myworkpal/jobos/google-token.json` and `<pilot volume>/google-token.json` exist on the worker. If both do, confirm they are signed in to the same Google account and neither is expired. Otherwise this change could switch the pilot to a different or expired sign-in. Confirm `MWP_MULTI_BUSINESS` is off in production.
+
+**Diagnosis for MetaMuse (names only, no values, no message content).**
+1. In the worker log around the 2026-12-15 call, find `mail_search failed:` and copy its prefix exactly: `NOT_AUTHENTICATED: no stored Google token`, `... is unreadable`, or a Google error such as `invalid_grant`. The line's `expected a token at <path>` shows which file the read used.
+2. If there is no such line, run one read in the worker shell with its output thrown away, keeping only the exit code: 0 worked, 2 not signed in, 1 Google error.
+3. If the log shows `owner brief: collect failed`, the brief failed as a whole and this fix does not touch that cause; report it as a new gap.
+4. Read the email entry in the pilot's `connection_health.json`, and confirm whether `MWP_GOOGLE_TOKEN_PATH` is set on the worker.
+If the cause is an expired or revoked sign-in, this fix does not cure it: the owner reconnects Google, and WP84 still stops the false clear plate.
+
+**Proof.**
+- On the pilot line, the brief names one sender or subject the owner confirms was unread in their inbox at call time, and the worker log shows no `mail_search failed` for that call.
+- Negative: on a non-pilot staging test business with no sign-in file, the brief says it couldn't read email and never says "Nothing needs you today. Enjoy it."
+Until both run: built, not proven.
+
+**Gaps found by the trace.**
+
+| Gap | WP | Date |
+|---|---|---|
+| The inbox scan job's token choice could follow a process-wide setting | WP84 | fixed in this package (the token comes from each business's own config) |
+| Two calls refreshing the Google sign-in at once can overwrite each other's file (fixed temporary name) | WP84b | target 2027-01-05 |
+| With several businesses on one worker, a process-wide `MWP_GOOGLE_TOKEN_PATH` would let another business's call use the pilot's Gmail. `MWP_MULTI_BUSINESS` stays off in production until this closes | WP84b | target 2027-01-05, before `MWP_MULTI_BUSINESS` goes on |
+| The scope check accepts any Gmail scope, so a sign-in without read access shows "connected" | WP84c | target 2027-01-12 |
 
 ## Deliberately later
 

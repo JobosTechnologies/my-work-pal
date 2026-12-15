@@ -501,6 +501,28 @@ def _find_google_api_script() -> Path:
     )
 
 
+def _oauth_token_path(google: Any) -> str:
+    """google.auth.oauth.token_path, or ""."""
+    auth = google.get("auth") if isinstance(google, Mapping) else None
+    oauth = auth.get("oauth") if isinstance(auth, Mapping) else None
+    raw = oauth.get("token_path") if isinstance(oauth, Mapping) else None
+    return raw.strip() if isinstance(raw, str) else ""
+
+
+def _yaml_section(root: Any, name: str, section: str) -> Any:
+    """One section of a YAML file in the workspace root; {} when absent."""
+    if root is None:
+        return {}
+    try:
+        import yaml
+
+        data = yaml.safe_load((Path(root) / name).read_text(encoding="utf-8")) or {}
+    except Exception:  # noqa: BLE001 - unreadable means not named here
+        return {}
+    value = data.get(section) if isinstance(data, Mapping) else None
+    return value if isinstance(value, Mapping) else {}
+
+
 class GoogleWorkspaceClient(WorkspaceClient):
     """Google Workspace provider using google_api.py subprocess."""
 
@@ -525,9 +547,56 @@ class GoogleWorkspaceClient(WorkspaceClient):
         """Domain-wide delegation impersonates delegate_email; that is who acts."""
         return self.delegate_email.strip() or None
 
+    def _token_path_flag(self) -> str | None:
+        """WP84: the workspace's own Google token, as the app finds it.
+
+        google_api.py on its own reads only MWP_GOOGLE_TOKEN_PATH, then a
+        fixed default, so a token the workspace names (connections.yaml or
+        company.yaml google.auth.oauth.token_path, or <root>/google-token.json)
+        was never read on a call while the app showed "connected". None keeps
+        google_api.py's own rule (an env path without {root} still wins).
+        """
+        env_raw = (os.environ.get("MWP_GOOGLE_TOKEN_PATH") or "").strip()
+        if env_raw and "{root}" not in env_raw:
+            return None
+        if (os.environ.get("MWP_CONNECTIONS_CONFIG") or "").strip() and not env_raw:
+            return None  # google_api.py reads that file's token path itself
+        # The root comes from this client's own config, never from a
+        # process-wide variable: one worker serves several businesses, and
+        # a shared variable would hand one business another's token.
+        root = self._workspace_root()
+        raw = env_raw or _oauth_token_path(_yaml_section(root, "connections.yaml", "google")) \
+            or _oauth_token_path(self.config.get("google") if isinstance(self.config, Mapping) else None)
+        if raw:
+            if "{root}" in raw:
+                if root is None:
+                    return None
+                raw = raw.replace("{root}", str(root))
+            return str(Path(raw).expanduser())
+        if root is not None and (root / "google-token.json").is_file():
+            return str(root / "google-token.json")
+        return None
+
+    def _workspace_root(self) -> Path | None:
+        """paths.project_root of this client's own config, as the app reads it."""
+        paths = self.config.get("paths") if isinstance(self.config, Mapping) else None
+        raw = paths.get("project_root") if isinstance(paths, Mapping) else None
+        if not isinstance(raw, str) or not raw.strip():
+            return None
+        path = Path(raw.strip()).expanduser()
+        if not path.is_absolute():
+            source = getattr(self.config, "source_path", None)
+            if not isinstance(source, Path):
+                return None
+            path = source.parent / path
+        return path
+
     def _build_cmd(self, *args: str) -> list[str]:
         """Build a google_api.py command with auth flags."""
         cmd = [sys.executable, str(self._script)]
+        token = self._token_path_flag()
+        if token:
+            cmd.extend(["--token-path", token])
         if self.account_alias:
             cmd.extend(["--account", self.account_alias])
         if self.delegate_email:

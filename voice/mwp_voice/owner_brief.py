@@ -50,6 +50,9 @@ CAP_DEADLINES = 2
 CAP_LEADS = 2
 CAP_TASKS = 2
 NOTHING = "Nothing needs you today. Enjoy it."
+# WP84: when a read failed, "nothing needs you" would be a false clear
+# plate; the brief says only what it could see.
+NOTHING_PARTIAL = "Nothing else I could see needs you today."
 UNAVAILABLE = (
     "I couldn't put your brief together this morning. Anything waiting "
     "for your OK is still in the app."
@@ -257,6 +260,9 @@ def connection_problems(briefing: Mapping[str, Any]) -> dict[str, str]:
             out[label] = "reconnect"
         elif status == "failed":
             out[label] = "retry"
+        elif isinstance(src, Mapping) and src.get("partial_failure"):
+            # WP84: some searches failed: the brief may be missing items.
+            out[label] = "partial"
     return out
 
 
@@ -613,8 +619,9 @@ def build(
     full_sentences = head + [s for _, f in sections for s in f] + ([one] if one else []) + minor
     # A day whose only lines are app-only notes is still a quiet day.
     if not any(s not in app_only for _, f in sections for s in f) and not one:
-        return _result(local, tz, spoken_head + [NOTHING] + minor,
-                       head + [NOTHING] + app_only + minor, app_only=app_only)
+        quiet = NOTHING_PARTIAL if connection_line else NOTHING
+        return _result(local, tz, spoken_head + [quiet] + minor,
+                       head + [quiet] + app_only + minor, app_only=app_only)
     extras = {"one_thing": one, "waiting_line": waiting_line, "app_only": app_only}
     if not any(s for s, _ in sections) and not spoken_one:
         # Only queue items need the owner; the call offers them next.
@@ -711,6 +718,7 @@ def spoken_connection_line(
     """The WP53/58 alert for the ear: no address, nothing to tap."""
     reconnect = [k for k in ("email", "calendar") if problems.get(k) == "reconnect"]
     retry = [k for k in ("email", "calendar") if problems.get(k) == "retry"]
+    partial = [k for k in ("email", "calendar") if problems.get(k) == "partial"]
     parts: list[str] = []
     if reconnect:
         what = " or ".join(reconnect)
@@ -724,6 +732,11 @@ def spoken_connection_line(
         parts.append(
             f"I couldn't reach your {' or '.join(retry)} this morning, so this "
             "may be missing things. I'll try again tomorrow."
+        )
+    if partial:
+        parts.append(
+            f"I could only read part of your {' and '.join(partial)} this "
+            "morning, so this may be missing things. I'll try again tomorrow."
         )
     return " ".join(parts) or None
 

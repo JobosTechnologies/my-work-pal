@@ -464,6 +464,9 @@ def collect_gmail(config: Any, project_root: Path) -> list[dict[str, Any]] | dic
         }
         if out["error"] is None:
             del out["error"]
+        if mail_errors:
+            # WP84: the brief must not call a partly read inbox complete.
+            out["partial_failure"] = True
         return out
     return items
 
@@ -1003,6 +1006,8 @@ def wrap_source(name: str, collector: Callable[[Any, Path], list[dict[str, Any]]
                 out["note"] = result["note"]
             if result.get("suppressed_replied"):
                 out["suppressed_replied"] = result["suppressed_replied"]
+            if result.get("partial_failure"):
+                out["partial_failure"] = True
             return out
         items = result if isinstance(result, list) else [result]
         return {"status": "ok", "hash": stable_hash(items), "items": items}

@@ -850,10 +850,11 @@ CONNECTION_HEALTH_FILE = "connection_health.json"
 _CONNECTION_SOURCES = (("gmail", "email"), ("calendar", "calendar"))
 RECONNECT = "reconnect"
 RETRY = "retry"
+PARTIAL = "partial"  # WP84: some of the source's reads failed
 
 
 def connection_problems(payload: Mapping[str, Any] | None) -> dict[str, str]:
-    """{"email"|"calendar": "reconnect"|"retry"} for each source whose
+    """{"email"|"calendar": "reconnect"|"retry"|"partial"} for each source whose
     read failed in this payload's live briefing. Empty when all read."""
     sections = payload.get("sections") if isinstance(payload, Mapping) else None
     briefing = sections.get("briefing") if isinstance(sections, Mapping) else None
@@ -873,6 +874,8 @@ def connection_problems(payload: Mapping[str, Any] | None) -> dict[str, str]:
             out[label] = RECONNECT
         elif status == "failed":
             out[label] = RETRY
+        elif src.get("partial_failure"):
+            out[label] = PARTIAL  # WP84: a partly failed read may miss items
     return out
 
 
@@ -889,6 +892,7 @@ def connection_alert_line(
         return None
     reconnect = [k for k in ("email", "calendar") if problems.get(k) == RECONNECT]
     retry = [k for k in ("email", "calendar") if problems.get(k) == RETRY]
+    partial = [k for k in ("email", "calendar") if problems.get(k) == PARTIAL]
     parts: list[str] = []
     if reconnect:
         # There is no self-serve reconnect yet: support re-imports the
@@ -923,6 +927,11 @@ def connection_alert_line(
         parts.append(
             f"I couldn't reach your {what} today, so this brief may be "
             "missing items. I'll try again tomorrow."
+        )
+    if partial:
+        parts.append(
+            f"I could only read part of your {' and '.join(partial)} today, so "
+            "this brief may be missing items. I'll try again tomorrow."
         )
     return " ".join(parts)
 
@@ -1008,7 +1017,7 @@ def read_connection_health(root: str | Path) -> dict[str, Any] | None:
     clean = {
         str(k): str(v)
         for k, v in problems.items()
-        if k in ("email", "calendar") and v in (RECONNECT, RETRY)
+        if k in ("email", "calendar") and v in (RECONNECT, RETRY, PARTIAL)
     }
     raw_alerted = record.get("support_alerted")
     alerted = sorted(
