@@ -56,6 +56,54 @@ INBOUND_TRUNK_NAME_PREFIX = "mwp-inbound-"
 DISPATCH_RULE_NAME_PREFIX = "mwp-route-"
 
 
+PAGE_SIZE = 100
+MAX_PAGES = 100
+
+
+async def _all_pages(list_call: Any, request_type: Any, id_field: str) -> Any:
+    """Every item of a LiveKit SIP list, page by page (WP82c-2): a project
+    with many lines must not hide a trunk or rule past the first page."""
+    from types import SimpleNamespace
+
+    from livekit.protocol import models
+
+    items: list = []
+    seen: set = set()
+    after = ""
+    for _ in range(MAX_PAGES):
+        page = models.Pagination(limit=PAGE_SIZE)
+        if after:
+            page.after_id = after
+        batch = list((await list_call(request_type(page=page))).items)
+        fresh = [i for i in batch if str(getattr(i, id_field, "")) not in seen]
+        if not fresh:
+            # An empty page, or a server that ignores paging and repeats
+            # itself: we have everything.
+            return SimpleNamespace(items=items)
+        for item in fresh:
+            seen.add(str(getattr(item, id_field, "")))
+        items.extend(fresh)
+        after = str(getattr(fresh[-1], id_field, "") or "")
+        if not after:
+            return SimpleNamespace(items=items)
+    # Never decide on a partial list (the catch-all checks need all of it).
+    raise RuntimeError("LiveKit list did not end within the page cap")
+
+
+async def _all_trunks(lk: Any) -> Any:
+    from livekit import api
+
+    return await _all_pages(lk.sip.list_sip_inbound_trunk,
+                            api.ListSIPInboundTrunkRequest, "sip_trunk_id")
+
+
+async def _all_rules(lk: Any) -> Any:
+    from livekit import api
+
+    return await _all_pages(lk.sip.list_sip_dispatch_rule,
+                            api.ListSIPDispatchRuleRequest, "sip_dispatch_rule_id")
+
+
 class CarrierConflict(RuntimeError):
     """The number can't be wired without touching another line."""
 
@@ -139,9 +187,7 @@ class LiveKitNumberCarrier:
     async def _find_trunk(self, lk: Any, name: str) -> Any | None:
         from livekit import api
 
-        existing = await lk.sip.list_sip_inbound_trunk(
-            api.ListSIPInboundTrunkRequest()
-        )
+        existing = await _all_trunks(lk)
         for trunk in existing.items:
             if trunk.name == name:
                 return trunk
@@ -155,9 +201,7 @@ class LiveKitNumberCarrier:
         # WP82c-carrier: never take over a number another line already
         # carries (the pilot's hand-made trunk included), and never wire a
         # number while a catch-all trunk (no numbers) would also answer it.
-        existing = await lk.sip.list_sip_inbound_trunk(
-            api.ListSIPInboundTrunkRequest()
-        )
+        existing = await _all_trunks(lk)
         trunk = None
         for other in existing.items:
             if other.name == name:
@@ -198,9 +242,7 @@ class LiveKitNumberCarrier:
         from livekit.protocol import room as room_proto
 
         name = DISPATCH_RULE_NAME_PREFIX + business_id
-        existing = await lk.sip.list_sip_dispatch_rule(
-            api.ListSIPDispatchRuleRequest()
-        )
+        existing = await _all_rules(lk)
         for rule in existing.items:
             if rule.name != name and not list(getattr(rule, "trunk_ids", []) or []):
                 # A rule with no trunks catches every line: wiring a number
@@ -268,7 +310,7 @@ class LiveKitNumberCarrier:
         from livekit.protocol import models
 
         lk = await self._client()
-        rules = await lk.sip.list_sip_dispatch_rule(api.ListSIPDispatchRuleRequest())
+        rules = await _all_rules(lk)
         for rule in rules.items:
             if rule.name == DISPATCH_RULE_NAME_PREFIX + business_id:
                 await lk.sip.delete_sip_dispatch_rule(

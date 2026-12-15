@@ -25,9 +25,7 @@ Logs carry the business id and the last two digits only.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import dataclasses
-import errno
 import json
 import logging
 import os
@@ -37,7 +35,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from .business_registry import BusinessRecord, FileBusinessRegistry, numbers_match
+from .business_registry import BusinessRecord, FileBusinessRegistry, file_lock, numbers_match
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +44,6 @@ COOLING_SECONDS = 90 * 24 * 3600
 CLAIM_TIMEOUT_SECONDS = 20.0  # under the web's 30-second provisioning wait
 LOW_POOL = 3
 MAX_NUMBERS_PER_ACCOUNT = 5
-_THREAD_LOCK = threading.Lock()
 
 
 class PoolUnreadable(Exception):
@@ -58,34 +55,8 @@ def last_two(number: str | None) -> str:
     return f"…{digits[-2:]}" if digits else "…"
 
 
-@contextlib.contextmanager
 def _locked(target: Path):
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with _THREAD_LOCK, open(str(target) + ".lock", "a+b") as fh:
-        if os.name == "nt":
-            import msvcrt
-
-            fh.seek(0)
-            while True:
-                try:
-                    msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
-                    break
-                except OSError as exc:
-                    if exc.errno != errno.EDEADLK:
-                        raise
-            try:
-                yield
-            finally:
-                fh.seek(0)
-                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    return file_lock(target)
 
 
 class NumberPool:
@@ -216,12 +187,13 @@ class NumberPool:
             if entry.get("business_id") != record.business_id or entry.get("state") not in (
                     "claiming", "held"):
                 raise RuntimeError("pool entry is no longer this business's")
-            current = registry.by_id(record.business_id) or record
-            if any(r.business_id != record.business_id and r.number
-                   and numbers_match(number, r.number) for r in registry.all()):
-                raise RuntimeError("number already held by another business")
-            saved = registry.register(dataclasses.replace(current, number=number,
-                                                          caller_id=number))
+            with file_lock(registry.path):  # pool lock first, then registry
+                current = registry.by_id(record.business_id) or record
+                if any(r.business_id != record.business_id and r.number
+                       and numbers_match(number, r.number) for r in registry.all()):
+                    raise RuntimeError("number already held by another business")
+                saved = registry.register(dataclasses.replace(current, number=number,
+                                                              caller_id=number))
             entry["state"] = "held"
             data[number] = entry
             self._write(data)

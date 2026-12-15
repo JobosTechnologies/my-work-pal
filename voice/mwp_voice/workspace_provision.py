@@ -457,6 +457,15 @@ class WorkspaceProvisioner:
         carrier state (number, caller id) and call-rule fields a
         claim or a Settings save already set are preserved.
         """
+        # WP82c-2: read-merge-write under the registry's lock, so two
+        # provisions at once never drop the other's number.
+        from .business_registry import file_lock
+
+        with file_lock(self._registry.path):
+            return self._register_locked(fields, root)
+
+    def _register_locked(self, fields: Mapping[str, Any], root: Path) -> BusinessRecord:
+        existing = self._registry.by_id(fields["business_id"])
         base = existing.to_dict() if existing is not None else {}
         base.update(
             business_id=fields["business_id"],

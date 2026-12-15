@@ -37,6 +37,10 @@ caller check does.
 """
 from __future__ import annotations
 
+import contextlib
+import errno
+import threading
+
 import json
 import os
 import tempfile
@@ -179,6 +183,61 @@ class BusinessRegistry(Protocol):
         ...
 
 
+_LOCKS: dict[str, threading.RLock] = {}
+_LOCKS_GUARD = threading.Lock()
+_HELD = threading.local()
+
+
+@contextlib.contextmanager
+def file_lock(target: Path | str):
+    """One writer at a time across threads and processes (WP82c-2).
+
+    Locks ``<target>.lock``. Re-entrant within a thread, so a holder can
+    call another writer of the same file without deadlocking itself.
+    """
+    lock_path = str(target) + ".lock"
+    with _LOCKS_GUARD:
+        rlock = _LOCKS.setdefault(lock_path, threading.RLock())
+    with rlock:
+        held = getattr(_HELD, "paths", None)
+        if held is None:
+            held = _HELD.paths = {}
+        if held.get(lock_path):
+            held[lock_path] += 1
+            try:
+                yield
+            finally:
+                held[lock_path] -= 1
+            return
+        Path(lock_path).parent.mkdir(parents=True, exist_ok=True)
+        with open(lock_path, "a+b") as fh:
+            if os.name == "nt":
+                import msvcrt
+
+                fh.seek(0)
+                while True:
+                    try:
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+                        break
+                    except OSError as exc:
+                        if exc.errno != errno.EDEADLK:
+                            raise
+            else:
+                import fcntl
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            held[lock_path] = 1
+            try:
+                yield
+            finally:
+                held[lock_path] = 0
+                if os.name == "nt":
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
 class FileBusinessRegistry:
     """The registry as one JSON document under a central root.
 
@@ -276,22 +335,24 @@ class FileBusinessRegistry:
         return self._load()
 
     def register(self, record: BusinessRecord) -> BusinessRecord:
-        records = self._load()
-        for i, existing in enumerate(records):
-            if existing.business_id == record.business_id:
-                records[i] = record
-                break
-        else:
-            records.append(record)
-        self._save(records)
+        with file_lock(self.path):
+            records = self._load()
+            for i, existing in enumerate(records):
+                if existing.business_id == record.business_id:
+                    records[i] = record
+                    break
+            else:
+                records.append(record)
+            self._save(records)
         return record
 
     def remove(self, business_id: str) -> bool:
-        records = self._load()
-        kept = [r for r in records if r.business_id != business_id]
-        if len(kept) == len(records):
-            return False
-        self._save(kept)
+        with file_lock(self.path):
+            records = self._load()
+            kept = [r for r in records if r.business_id != business_id]
+            if len(kept) == len(records):
+                return False
+            self._save(kept)
         return True
 
 
