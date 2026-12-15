@@ -556,15 +556,25 @@ class GoogleWorkspaceClient(WorkspaceClient):
         was never read on a call while the app showed "connected". None keeps
         google_api.py's own rule (an env path without {root} still wins).
         """
+        # The root comes from this client's own config, never from a
+        # process-wide variable: one worker serves several businesses, and
+        # a shared variable would hand one business another's token.
+        root = self._workspace_root()
+        if not self._is_served_workspace(root):
+            # WP84b: another business on this worker. The worker's own
+            # MWP_GOOGLE_TOKEN_PATH / MWP_CONNECTIONS_CONFIG name the served
+            # business's sign-in, never this one's, so they are ignored and
+            # the flag is always passed: with nothing of its own, the read
+            # fails as "not signed in" instead of using the served sign-in.
+            raw = _oauth_token_path(_yaml_section(root, "connections.yaml", "google")) \
+                or _oauth_token_path(self.config.get("google") if isinstance(self.config, Mapping) else None)
+            raw = raw.replace("{root}", str(root)) if raw else str(root / "google-token.json")
+            return str(Path(raw).expanduser())
         env_raw = (os.environ.get("MWP_GOOGLE_TOKEN_PATH") or "").strip()
         if env_raw and "{root}" not in env_raw:
             return None
         if (os.environ.get("MWP_CONNECTIONS_CONFIG") or "").strip() and not env_raw:
             return None  # google_api.py reads that file's token path itself
-        # The root comes from this client's own config, never from a
-        # process-wide variable: one worker serves several businesses, and
-        # a shared variable would hand one business another's token.
-        root = self._workspace_root()
         raw = env_raw or _oauth_token_path(_yaml_section(root, "connections.yaml", "google")) \
             or _oauth_token_path(self.config.get("google") if isinstance(self.config, Mapping) else None)
         if raw:
@@ -576,6 +586,38 @@ class GoogleWorkspaceClient(WorkspaceClient):
         if root is not None and (root / "google-token.json").is_file():
             return str(root / "google-token.json")
         return None
+
+    @staticmethod
+    def _is_served_workspace(root: Path | None) -> bool:
+        """False only for a workspace that is plainly not the one this
+        worker serves. Only with several businesses on the worker
+        (MWP_MULTI_BUSINESS=1): a single-business worker, or no root, or
+        no served workspace named, keeps the old rule, so the pilot can
+        never lose its own sign-in over how its path is written."""
+        if (os.environ.get("MWP_MULTI_BUSINESS") or "").strip() != "1":
+            return True
+        served = (os.environ.get("MWP_WORKSPACE_DIR") or "").strip()
+        if root is None or not served:
+            return True
+        try:
+            root_r = Path(root).resolve()
+            if root_r == Path(served).expanduser().resolve():
+                return True
+            # The worker's own sign-in file lives inside this workspace:
+            # it is this business's, whatever its config calls the root.
+            token = (os.environ.get("MWP_GOOGLE_TOKEN_PATH") or "").strip()
+            if token and "{root}" not in token:
+                return Path(token).expanduser().resolve().is_relative_to(root_r)
+            return False
+        except Exception:  # noqa: BLE001 - unsure: treat as not served
+            return False
+
+    def _child_env(self) -> dict[str, str] | None:
+        """Another business's child process never inherits the served
+        business's sign-in setting (WP84b). None keeps os.environ."""
+        if self._is_served_workspace(self._workspace_root()):
+            return None
+        return {k: v for k, v in os.environ.items() if k != "MWP_GOOGLE_TOKEN_PATH"}
 
     def _workspace_root(self) -> Path | None:
         """paths.project_root of this client's own config, as the app reads it."""
@@ -607,7 +649,9 @@ class GoogleWorkspaceClient(WorkspaceClient):
     def _run(self, cmd: list[str], timeout: int = 45) -> tuple[int, str, str]:
         """Run a command, return (exit_code, stdout, stderr)."""
         try:
-            proc = subprocess.run(cmd, text=True, capture_output=True, timeout=timeout)
+            proc = subprocess.run(
+                cmd, text=True, capture_output=True, timeout=timeout, env=self._child_env()
+            )
             return proc.returncode, proc.stdout, proc.stderr
         except subprocess.TimeoutExpired:
             return 124, "", "google_api.py timed out"

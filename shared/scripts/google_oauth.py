@@ -48,6 +48,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import tempfile
 import secrets
 import sys
 import time
@@ -265,11 +266,23 @@ def save_token(token_path: Path, record: Mapping[str, Any]) -> Path:
     parent = path.parent
     parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(parent, 0o700)
-    tmp = parent / (path.name + ".tmp")
-    with open(tmp, "w") as fh:
-        json.dump(dict(record), fh, indent=2)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    # WP84b: a unique temporary file per writer. Two calls refreshing at
+    # once each write their own file and the last rename wins whole; a
+    # shared ".tmp" name let one writer rename the other's half-written
+    # file into place, or fail when it had already been moved.
+    fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=parent)
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            os.chmod(tmp, 0o600)
+            json.dump(dict(record), fh, indent=2)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
     os.chmod(path, 0o600)
     return path
 
