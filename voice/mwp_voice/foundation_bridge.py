@@ -1522,12 +1522,16 @@ class VoiceBridge:
             current = (core_five.read_connection_health(self._root) or {}).get(
                 "problems"
             ) or {}
-            status_of = {core_five.RECONNECT: "unavailable", core_five.RETRY: "failed"}
+            status_of = {
+                core_five.RECONNECT: {"status": "unavailable"},
+                core_five.RETRY: {"status": "failed"},
+                core_five.PARTIAL: {"status": "ok", "partial_failure": True},
+            }
             sources: dict[str, Any] = {}
             for source, name in (("gmail", "email"), ("calendar", "calendar")):
                 problem = core_five.RECONNECT if name == label else current.get(name)
                 if problem in status_of:
-                    sources[source] = {"status": status_of[problem]}
+                    sources[source] = dict(status_of[problem])
             owner_brief.record_read_health(
                 self._root, {"sources": sources}, datetime.now(timezone.utc), self._config
             )
