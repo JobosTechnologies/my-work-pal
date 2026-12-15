@@ -135,6 +135,11 @@ def _clean_body(body: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, str]
             errors["jobs"] = "jobs must be a list of job names"
         else:
             cleaned["jobs"] = [j.strip() for j in jobs if j.strip()][:50]
+    if "number_wanted" in body and body["number_wanted"] is not None:
+        if not isinstance(body["number_wanted"], bool):
+            errors["number_wanted"] = "number_wanted must be true or false"
+        else:
+            cleaned["number_wanted"] = body["number_wanted"]
     if "call_permission" in body and body["call_permission"] is not None:
         if not isinstance(body["call_permission"], bool):
             errors["call_permission"] = "call_permission must be true or false"
@@ -336,8 +341,20 @@ class WorkspaceProvisioner:
         workspaces_root: Path | str,
         default_root: Path | str,
         templates_dir: Path | str | None = None,
+        number_pool: Any = None,
+        carrier_factory: Any = None,
+        low_pool_alert: Any = None,
+        served_business_id: str = "",
     ) -> None:
         self._registry = FileBusinessRegistry(registry_path)
+        # WP82c-carrier: set only when multi-business is on and a pool is
+        # configured (see workspace_api._build_provisioner).
+        self._number_pool = number_pool
+        self._carrier_factory = carrier_factory
+        self._low_pool_alert = low_pool_alert
+        # The worker's own business (the pilot) keeps its hand-made line:
+        # the pool never claims for it.
+        self._served_business_id = served_business_id
         self._workspaces_root = Path(workspaces_root)
         self._default_root = Path(default_root)
         self._templates_dir = Path(templates_dir or _DEFAULT_TEMPLATES_DIR)
@@ -387,6 +404,7 @@ class WorkspaceProvisioner:
             )
             connections_state = "created"
         record = self._register(fields, existing, root)
+        phone_line = self._phone_line(record, bool(fields.get("number_wanted")))
         logger.info(
             "provisioning: business %s %s (company.yaml %s, connections.yaml %s)",
             business_id,
@@ -404,7 +422,28 @@ class WorkspaceProvisioner:
                 "connections_yaml": connections_state,
             },
             "warnings": warnings,
+            "phone_line": phone_line,
         }
+
+    def _phone_line(self, record: BusinessRecord, wanted: bool) -> dict[str, Any]:
+        """WP82c-carrier: the business's own number, claimed from the pool
+        only when the web says it's on a trial or a paid plan. Never fails
+        the provisioning: no number yet is ``pending``, never an error."""
+        if record.number:
+            if self._number_pool is None or self._number_pool.entry_for(
+                    record.business_id) is None:
+                return {"status": "held", "number": record.number}
+        if self._number_pool is None or self._carrier_factory is None:
+            return {"status": "off"}
+        if self._served_business_id and record.business_id == self._served_business_id:
+            return ({"status": "held", "number": record.number} if record.number
+                    else {"status": "off"})
+        if not wanted:
+            return {"status": "not_eligible"}
+        from .number_pool import assign
+
+        return assign(self._number_pool, self._registry, self._carrier_factory,
+                      record, low_pool_alert=self._low_pool_alert)
 
     def _register(
         self,

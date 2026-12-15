@@ -2194,10 +2194,34 @@ def _build_provisioner(
     workspaces_root = (environ.get("MWP_WORKSPACES_ROOT") or "").strip() or str(
         parent / "workspaces"
     )
+    pool_kwargs: dict[str, Any] = {}
+    # WP82c-carrier: numbers from the pool only with multi-business on and
+    # a registry the worker routes by; otherwise no pool, nothing claimed.
+    from . import business_services, number_pool
+
+    pool = number_pool.pool_from_env(environ)
+    if (pool is not None and business_services.flag_on(environ)
+            and resolve_business_registry(env)):
+        from .provisioning import LiveKitNumberCarrier
+        from .support_alert import send_low_pool_alert
+
+        pool_kwargs = {
+            "number_pool": pool,
+            "carrier_factory": LiveKitNumberCarrier,
+            "low_pool_alert": lambda left: send_low_pool_alert(free_left=left,
+                                                               env=environ),
+            "served_business_id": str(
+                environ.get(business_services.SERVED_ID_VAR, "") or "").strip(),
+        }
+    elif pool is not None:
+        logger.warning("number pool: %s is set but multi-business or the "
+                       "registry is off; no numbers will be claimed",
+                       number_pool.ENV)
     return WorkspaceProvisioner(
         registry_path=registry_path,
         workspaces_root=workspaces_root,
         default_root=bridge.root,
+        **pool_kwargs,
     )
 
 

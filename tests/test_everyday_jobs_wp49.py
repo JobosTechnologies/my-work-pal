@@ -787,7 +787,7 @@ def test_app_document_carries_the_everyday_jobs_section(server):
         ("Daily scan and brief", "Scans your email and calendar and builds your morning brief."),
         ("Meeting notes", "Turns meeting transcripts into notes and follow ups."),
         ("Notes upkeep", "Keeps your business notes up to date in the background."),
-        ("Urgent calls", "Calls you right away when something urgent cannot wait for the morning brief."),
+        ("Urgent calls", "Coming: WorkPal will call you when something can't wait."),
     ):
         assert name in text
         assert line in text

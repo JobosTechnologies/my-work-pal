@@ -258,6 +258,7 @@ class BillingService:
         public_base_url: str,
         store,
         http: Callable[..., tuple[int, dict]] | None = None,
+        on_live: Callable[[str, str], None] | None = None,
     ) -> None:
         self._secret_key = secret_key
         self._webhook_secret = webhook_secret
@@ -265,6 +266,9 @@ class BillingService:
         self._base_url = public_base_url.rstrip("/")
         self._store = store
         self._http = http or stripe_http
+        # WP82c-carrier: told (owner_id, business_id) when a business's
+        # plan goes trialing or active, so it can claim its number.
+        self._on_live = on_live
 
     @property
     def configured(self) -> bool:
@@ -570,6 +574,12 @@ class BillingService:
             billing["current_period_end"] = None
         business["billing"] = billing
         self._store.save_business(owner_id, business)
+        if (self._on_live is not None and business.get("business_id")
+                and billing["billing_status"] in ("trialing", "active")):
+            try:
+                self._on_live(owner_id, str(business["business_id"]))
+            except Exception:  # noqa: BLE001 - never fail a webhook
+                pass
 
     def _apply_checkout_expired(self, session: dict) -> bool:
         """An abandoned Checkout frees the trial hold it placed (WP82a-3b)."""

@@ -3172,8 +3172,8 @@ one-business account's morning line is word for word as today. It stays
 |---|---|---|
 | Calling in on a shared line still trusts caller ID; the keypad PIN before anything private (`MWP_SHARED_LINE_PIN`, own security review) | WP82b-2b built (PR #71), kept off by the owner's decision of 2026-12-14 | safety net only |
 | Picking or switching business on a call ("switch to Bella Salon") | cut by the owner's decision of 2026-12-14: each business has its own number | not scheduled |
-| The number called says which business, not who is calling: a caller who fakes the owner's caller ID can hear the brief (approvals still need the PIN) | open: the product manager frames it for the owner (accept, or a fix) | 2026-12-21 |
-| An added business has no phone line of its own; its calls show the pilot's number, so a callback reaches the pilot (the owner's one-number-per-business rule depends on this) | WP82c-carrier | target the week of 2027-02-01, confirm with RoseDen |
+| The number called says which business, not who is calling: a caller who fakes the owner's caller ID can hear the brief (approvals still need the PIN) | accepted by the owner 2026-12-14: calls stay natural | owner decision |
+| An added business has no phone line of its own; its calls show the pilot's number, so a callback reaches the pilot (the owner's one-number-per-business rule depends on this) | WP82c-carrier built 2026-12-14 (number pool); proven when MetaMuse runs its proof | see WP82c-carrier |
 | A second business's calls speak in the deployment's voice (`MWP_TTS_VOICE`), not its own choice | WP82b-2a (built 2026-12-14, not proven) | the week of 2027-01-18 |
 | With the flag off, an outbound job with no business id still takes the first business that matches the phone | WP82b-2 (production switch-on, RoseDen) | the week of 2027-01-18 |
 | Routing-log lines written before WP82b-1 still hold full phone numbers | RoseDen purge on the volume | the week of 2026-12-21 |
@@ -3352,6 +3352,98 @@ caller ID); with a business id that names nothing, the scheduler's log shows
 one `dial_refused` line for the day and no `dial_failed` lines. On
 `railway-worker` after deploy, the pilot's morning call still rings and its
 log shows no `dial_refused` (MetaMuse checks).
+
+### WP82c-carrier: each business gets its own phone number, from a pool (built 2026-12-14, not proven)
+
+**Owner decisions, 2026-12-14.** Every business has its own phone number; the
+business is known from the number called. Opening the system (signup makes a
+business voice-ready by itself) is the priority. A number goes only to a
+business on a trial or a paid plan; Free keeps in-app voice. Calls stay natural:
+caller ID is trusted (the caller-ID row above is accepted, not a gap). Build on
+#72 without waiting for the stack to merge.
+
+**What shipped.**
+- **Pool.** The operator buys numbers in the LiveKit project and lists them in a
+  pool file named by `MWP_NUMBER_POOL` (worker). The LiveKit SDK has no number
+  search or purchase API, so buying stays manual for now.
+- **Claim at provisioning.** When the web sends `number_wanted` (billing
+  `trialing` or `active`) and the worker has `MWP_MULTI_BUSINESS=1`,
+  `MWP_BUSINESS_REGISTRY` and `MWP_NUMBER_POOL`, the worker reserves a number
+  under a file lock (free → claiming → carrier claim → registry write → held),
+  wires it (one trunk and one rule per business; replace, never add), and writes
+  it as the business's number and caller ID. A crash retries the same number; a
+  claiming number is never handed to anyone else; a number already on a business
+  (any written form) is skipped; at most 5 numbers per account; the LiveKit claim
+  gives up after 20 seconds and waits for the next try.
+- **Never touched.** The worker's own business (`MWP_PILOT_BUSINESS_ID`) and any
+  line set up by hand keep their number. A claim is refused if another trunk
+  carries the number, or a catch-all trunk or dispatch rule exists.
+- **Routing.** With multi-business on, a call whose dispatch names a business
+  opens only on that business's own number. A pool number the business doesn't
+  hold (for example one it gave up) opens nothing.
+- **Empty or unreadable pool.** Signup still succeeds; the app says the number
+  is on its way. Support gets at most one "number pool low" email a day (existing
+  `RESEND_API_KEY`, `MWP_ALERT_FROM`, `MWP_SUPPORT_EMAIL`; counts only).
+- **Web.** Stores the worker's answer as the business's phone line. Retries at
+  every sign-in and as soon as a plan goes `trialing` or `active` while the
+  number is on its way; asks once for businesses set up before this package.
+  A failed line-only retry never turns a finished business back to "pending".
+  Provisioning gets a 30-second wait.
+- **App and wizard.** Signed in, the sample number is gone: the owner sees
+  their own number, "On its way", or "Your own number comes with a trial or a
+  paid plan". The wizard's sample number picker is gone. Honesty: no more
+  "WorkPal can call your phone instead"; "WorkPal calls your phone: Coming
+  soon"; the Urgent calls routine is marked Coming and can't be switched on.
+- **Operator command** (on the worker):
+  `python -m mwp_voice.number_pool list | add <number>... | release <business_id>`.
+  Release unwires the rule and trunk first, then clears the business's number and
+  caller ID, then cools the number for 90 days (its own account can have it back).
+  If unwiring fails, the number stays held.
+- **Logs** carry the business id and the last two digits only.
+
+**RoseDen pre-checks (before setting `MWP_NUMBER_POOL` anywhere).**
+1. Stack #55..#72 merged first.
+2. The pilot's number is not in the pool.
+3. The pilot's hand-made trunk lists the pilot's number explicitly (a trunk with
+   no numbers is a catch-all and every claim is refused), and no dispatch rule
+   has empty trunk ids.
+4. Whether the pilot's dispatch carries `business_id` metadata. If it does, put
+   the pilot's number on its registry record before turning multi-business on.
+5. No number appears on two registry records.
+6. One worker replica; the pool file sits on the worker's volume beside the
+   registry.
+7. Run `release` only when nothing else is provisioning (the registry write in
+   that separate process isn't under the worker's lock; see gap row).
+
+**Deploy order.** Worker first, with `MWP_NUMBER_POOL` unset (older webs ignore
+the new answer). Then web (with no pool the app shows no line). Then staging:
+add staging-only numbers, set `MWP_NUMBER_POOL`, run the proof. Production last.
+Public signup also waits for WP82's typed-chat honesty fix.
+
+**Rollback.** Unset `MWP_NUMBER_POOL`: no new claims; numbers already claimed
+stay wired and keep answering. To undo a business's number, run `release
+<business_id>` on the worker before unsetting. Code: revert the worker and web
+deploys (the routing change reverts with the worker).
+
+**Proof (MetaMuse, staging, staging-only numbers).** Two trial signups each show
+a different real number in Settings; a phone call to each reaches the right
+business's assistant; a Free signup shows "comes with a trial or a paid plan";
+signing in again keeps the same number; an empty pool shows "On its way" and
+sends exactly one support email; `release` makes the old number stop answering;
+the pilot still answers on its own number; logs show only the last two digits.
+Until then: built, not proven.
+
+**Gaps (match-or-beat).**
+
+| Gap | WP | Date |
+|---|---|---|
+| Release a number on cancel or when a trial ends unpaid (a secured worker release route) | WP82c-2 | the week of 2026-12-21 |
+| Owner email "Your WorkPal number is ready" when a waiting number arrives; retry when the pool is refilled, not only at sign-in | WP82c-2 | the week of 2026-12-21 |
+| Registry writes across processes under one lock; LiveKit list pagination | WP82c-2 | the week of 2026-12-21 |
+| Numbers bought automatically instead of by the operator | WP82c-3 (Telnyx paid account or a LiveKit purchase API; needs the owner's credentials) | target 2027-01-15 |
+| WorkPal calling the owner (scheduled brief call, urgent calls); MyCo does this today | WP82c-3 (same; RoseDen first checks whether LiveKit numbers can dial out) | target 2027-01-15, the owner to confirm the date |
+| The owner picks an area code | WP82c-4 | target 2027-01-31 |
+| What a number costs inside the flat price | pricing decision, no WP | before public launch |
 
 ## Deliberately later
 

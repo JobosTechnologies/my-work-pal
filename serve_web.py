@@ -89,6 +89,7 @@ from web_auth import (
     SamePinRefused,
     SettingsError,
     WebAuthConfig,
+    public_phone_line,
     WizardError,
 )
 
@@ -421,6 +422,8 @@ class Handler(SimpleHTTPRequestHandler):
             "business_id": business["business_id"],
             "business_name": business["business_name"],
             "plan": business.get("plan", "free"),
+            # WP82c-carrier: the business's own phone line, if any.
+            "phone_line": public_phone_line(business),
         }
         if self._multi_business_on():
             me["businesses"] = self._auth.businesses_view(owner["id"])["businesses"]

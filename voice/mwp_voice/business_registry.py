@@ -229,12 +229,15 @@ class FileBusinessRegistry:
     # -- the interface -----------------------------------------------------
 
     def by_number(self, number: str | None) -> BusinessRecord | None:
+        """The one business with this number; None when none or several
+        (WP82c-carrier: a duplicated number is never guessed between)."""
+        found = self.all_by_number(number)
+        return found[0] if len(found) == 1 else None
+
+    def all_by_number(self, number: str | None) -> list[BusinessRecord]:
         if not number:
-            return None
-        for record in self._load():
-            if record.number and numbers_match(number, record.number):
-                return record
-        return None
+            return []
+        return [r for r in self._load() if r.number and numbers_match(number, r.number)]
 
     def by_id(self, business_id: str | None) -> BusinessRecord | None:
         if not business_id:

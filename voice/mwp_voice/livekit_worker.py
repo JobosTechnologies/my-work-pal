@@ -512,7 +512,24 @@ def _route_inbound(
                 # WP82b-2a: the dispatch and the dialled number must agree.
                 dialed = inbound_dialed_number(participants, metadata)
                 by_number = registry.by_number(dialed) if dialed else None
-                if by_number is not None and by_number.business_id != record.business_id:
+                # WP82c-carrier: when the call carries a dialled number, it
+                # must be this business's own number in the registry. A
+                # number given up (cleared from the record) or another
+                # business's opens nothing, even if an old rule still
+                # names the business.
+                refused = False
+                if dialed:
+                    if by_number is not None:
+                        refused = by_number.business_id != record.business_id
+                    elif record.number:
+                        refused = True  # the record names another number
+                    else:
+                        # No number on record (the pilot's hand-made line):
+                        # refuse only a pool number this business doesn't hold,
+                        # such as one it gave up.
+                        from .number_pool import pool_number_not_held_by
+                        refused = pool_number_not_held_by(dialed, record.business_id)
+                if refused:
                     path = getattr(registry, "path", None)
                     if path is not None:
                         try:

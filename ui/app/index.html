@@ -917,6 +917,9 @@ body.is-live .talk-orb.is-listening { background: var(--surface-200); border-col
 .call-queue { max-width: 520px; margin: var(--space-6) auto 0; text-align: left; }
 body.is-live .call-thread { max-height: 40vh; overflow-y: auto; }
 body[data-auth="pending"] [data-call-sample] { visibility: hidden; }
+body[data-auth="pending"] [data-phone-sample] { visibility: hidden; }
+#phone-line-row { flex-wrap: wrap; }
+#phone-line-row .settings-note { flex-basis: 100%; margin: var(--space-1) 0 0; }
 
 .call-meta { margin: var(--space-8) auto 0; max-width: 520px; display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-1) var(--space-3); font: var(--text-caption); color: var(--ink-muted); }
 .call-phone { color: var(--green-text); font-weight: 600; text-decoration: none; white-space: nowrap; }
@@ -1924,7 +1927,7 @@ body[data-view="customize"] .customview { display: block; }
       <button class="chat-item" type="button"><span class="dot"></span>Get started</button>
     </div>
     <div class="side-foot">
-      <div class="line-status"><span class="mwp-dot"></span>Your WorkPal line · +1 609 555 0148 (sample number)</div>
+      <div class="line-status" id="sidebar-line" data-phone-sample><span class="mwp-dot"></span>Your WorkPal line · +1 609 555 0148 (sample number)</div>
       <button class="settings-entry" type="button" data-open-settings>
         <svg class="mwp-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         Settings
@@ -2236,13 +2239,13 @@ Sample Co</div>
 
           <section class="mwp-callcard" aria-label="Talk to WorkPal">
             <p class="mwp-eyebrow"><svg class="mwp-icon mwp-icon--sm" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>Talk to WorkPal</p>
-            <div><span class="mwp-callcard__live"><span class="mwp-dot"></span>Your WorkPal line (sample number). WorkPal answers.</span></div>
+            <div><span class="mwp-callcard__live" id="callcard-live"><span class="mwp-dot"></span>Your WorkPal line (sample number). WorkPal answers.</span></div>
             <button class="mwp-btn mwp-btn--pill talk-btn" id="btn-talk" type="button" data-open-call>
               <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/></svg>
               Talk to WorkPal
             </button>
             <p class="call-hint" id="call-hint">Call WorkPal right here in the app. No number needed. WorkPal answers.</p>
-            <div class="by-number">
+            <div class="by-number" id="by-number">
               <span class="by-label">Or call by number</span>
               <p class="mwp-callcard__number">+1 609 555 0148</p>
               <p class="mwp-callcard__body">Call it and WorkPal picks up, briefs you, and takes the next job by voice.</p>
@@ -2251,7 +2254,7 @@ Sample Co</div>
                 Call now
               </a>
             </div>
-            <p class="call-note">In-app calls ride the internet and cost less. Away from the app? WorkPal can call your phone instead.</p>
+            <p class="call-note">In-app calls work anywhere you have internet.</p>
           </section>
         </div>
 
@@ -2479,7 +2482,7 @@ Sample Co</div>
           <h2 class="settings-h2">Business</h2>
           <div class="settings-row"><span class="settings-row__label">Business name</span><span class="settings-row__value">Sample Co</span></div>
           <div class="settings-row"><span class="settings-row__label">Name on documents</span><span class="settings-row__value">Sample Co</span></div>
-          <div class="settings-row"><span class="settings-row__label">Phone line</span><span class="settings-row__value">+1 609 555 0148</span></div>
+          <div class="settings-row" id="phone-line-row"><span class="settings-row__label">Phone line</span><span class="settings-row__value" data-phone-sample>+1 609 555 0148</span><p class="settings-note" id="phone-line-hint" hidden></p></div>
           <div class="settings-row" id="call-pin-card" hidden><p class="settings-note" id="call-pin-text"></p><a class="mwp-btn mwp-btn--secondary" id="call-pin-go" href="#pin-section">Set call PIN</a></div>
           <div class="account-actions" id="biz-add-settings-row" hidden><button class="mwp-btn mwp-btn--secondary" type="button" id="biz-add-settings" aria-haspopup="dialog" aria-controls="biz-dialog">+ Add another business</button></div>
         </section>
@@ -2677,7 +2680,7 @@ Sample Co</div>
           <p class="call-meta" data-call-sample>
             <span>In-app call · no carrier charge</span>
             <span aria-hidden="true">·</span>
-            <span>Rather use a regular phone? Call the line: <a class="call-phone" href="tel:+16095550148">+1 609 555 0148</a></span>
+            <span id="call-by-phone">Rather use a regular phone? Call the line: <a class="call-phone" href="tel:+16095550148">+1 609 555 0148</a></span>
           </p>
 
           <div class="call-foot">
@@ -2693,7 +2696,7 @@ Sample Co</div>
               <span class="mwp-call-icon"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg></span>
               <h3 class="mwp-heading">Your WorkPal line</h3>
               <span class="mwp-spacer"></span>
-              <span class="mwp-status mwp-status--sample">Sample</span>
+              <span class="mwp-status mwp-status--sample" id="line-sample-tag">Sample</span>
             </div>
             <p class="mwp-number">+1 609 555 0148</p>
             <p class="mwp-meta">United States number (sample number)</p>
@@ -2703,7 +2706,7 @@ Sample Co</div>
               <span class="mwp-meta" id="copy-number-note" role="status"></span>
             </div>
             <dl class="mwp-facts">
-              <dt>WorkPal calls you at</dt><dd>+1 973 555 0148, your mobile (sample)</dd>
+              <dt>WorkPal calls your phone</dt><dd>Coming soon. Until then, you call WorkPal.</dd>
               <dt>Next briefing</dt><dd>Mon 8:00 AM EST</dd>
               <dt>Quiet hours</dt><dd>9:00 PM to 7:00 AM EST</dd>
             </dl>
@@ -3154,11 +3157,11 @@ Sample Co</div>
                 <span class="app-card__mark app-card__mark--phone"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg></span>
                 <div class="app-card__titles">
                   <span class="app-card__name">Phone line</span>
-                  <span class="app-card__sub">+1 609 555 0148 &middot; your business line</span>
+                  <span class="app-card__sub" data-phone-sample>+1 609 555 0148 &middot; your business line</span>
                 </div>
-                <span class="app-status app-status--live"><span class="app-status__dot"></span>Sample</span>
+                <span class="app-status app-status--live" id="apps-phone-status"><span class="app-status__dot"></span>Sample</span>
               </div>
-              <span class="app-card__use">WorkPal answers this number: <span class="apps-phone-num">+1 609 555 0148</span>. Call it any time for the brief, your jobs, and the one thing that needs you.</span>
+              <span class="app-card__use" id="apps-phone-use">WorkPal answers this number: <span class="apps-phone-num">+1 609 555 0148</span>. Call it any time for the brief, your jobs, and the one thing that needs you.</span>
               <div class="app-card__foot">
                 <span class="app-card__guard"><svg class="mwp-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Sample number &middot; answers as WorkPal</span>
               </div>
@@ -3755,7 +3758,7 @@ Sample Co</div>
                 <span class="app-card__mark app-card__mark--phone"><svg class="mwp-icon" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg></span>
                 <div class="app-card__titles">
                   <span class="app-card__name">Phone line</span>
-                  <span class="app-card__sub">+1 609 555 0148 &middot; your business line</span>
+                  <span class="app-card__sub" data-phone-sample>+1 609 555 0148 &middot; your business line</span>
                 </div>
                 <span class="app-status app-status--live"><span class="app-status__dot"></span>Sample</span>
               </div>
@@ -7499,7 +7502,7 @@ Sample Co</div>
       var note = document.getElementById('copy-number-note');
       function done(){ if (note) note.textContent = 'Copied.'; }
       if (navigator.clipboard && navigator.clipboard.writeText){
-        navigator.clipboard.writeText('+1 609 555 0148').then(done, done);
+        navigator.clipboard.writeText(window.mwpPhoneLine || '+1 609 555 0148').then(done, done);
       } else { done(); }
     });
   })();
@@ -7883,6 +7886,117 @@ Sample Co</div>
   })();
 </script>
 <script>
+  // WP82c-carrier: each business has its own phone number (owner
+  // decision 2026-12-14). Signed in, every place that shows the sample
+  // line shows the business's own number instead, or says plainly that
+  // it is on its way, or that a phone line comes with a trial or a paid
+  // plan. Signed out, the preview stands exactly as it was.
+  (function(){
+    var SAMPLE = '+1 609 555 0148';
+    var SAMPLE_TEL = 'tel:+16095550148';
+
+    function pretty(number){
+      var d = String(number || '').replace(/[^0-9]/g, '');
+      if (d.length === 11 && d.charAt(0) === '1') {
+        return '+1 ' + d.slice(1, 4) + ' ' + d.slice(4, 7) + ' ' + d.slice(7);
+      }
+      return String(number || '');
+    }
+
+    function apply(line){
+      var ready = line.status === 'ready' && line.number;
+      var shown = ready ? pretty(line.number)
+        : line.status === 'on_its_way' ? 'On its way' : 'No phone line yet';
+      var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      var nodes = [];
+      while (walker.nextNode()) nodes.push(walker.currentNode);
+      nodes.forEach(function(node){
+        var parent = node.parentNode;
+        if (!parent || parent.nodeName === 'TEXTAREA' || parent.nodeName === 'SCRIPT') return;
+        var text = node.textContent;
+        if (text.indexOf('sample number') !== -1 || text.indexOf(SAMPLE) !== -1) {
+          node.textContent = text.split(SAMPLE).join(shown)
+            .replace(' (sample number)', '').replace('(sample number)', '');
+        }
+      });
+      document.querySelectorAll('a[href="' + SAMPLE_TEL + '"]').forEach(function(a){
+        if (ready) a.setAttribute('href', 'tel:' + line.number);
+        else a.hidden = true;
+      });
+      var sampleTag = document.getElementById('line-sample-tag');
+      if (sampleTag) sampleTag.hidden = true;
+      var byPhone = document.getElementById('call-by-phone');
+      if (byPhone && !ready) {
+        byPhone.hidden = true;
+        var dot = byPhone.previousElementSibling;
+        if (dot && dot.getAttribute('aria-hidden') === 'true') dot.hidden = true;
+      }
+      var live = document.getElementById('callcard-live');
+      if (live && !ready) live.lastChild.textContent = 'Call WorkPal here in the app.';
+      var pill = ready ? 'Live' : line.status === 'on_its_way' ? 'On its way' : 'Not set up';
+      document.querySelectorAll('[data-app-key="phone"]').forEach(function(card){
+        var status = card.querySelector('.app-status');
+        if (status) {
+          status.lastChild.textContent = pill;
+          if (!ready) status.classList.remove('app-status--live');
+        }
+        if (ready) card.setAttribute('data-app-connected', 'Live');
+        else card.removeAttribute('data-app-connected');
+        var use = card.querySelector('.app-card__use');
+        if (use) use.textContent = ready
+          ? 'WorkPal answers this number: ' + pretty(line.number) + '. Call it any time.'
+          : line.status === 'on_its_way' ? 'Your number is on its way.'
+            : 'Your own number comes with a trial or a paid plan.';
+        var guard = card.querySelector('.app-card__guard');
+        if (guard) guard.hidden = true;
+      });
+      if (!ready) {
+        var side = document.getElementById('sidebar-line');
+        if (side) {
+          var sideDot = side.querySelector('.mwp-dot');
+          if (sideDot) sideDot.hidden = true;
+          side.lastChild.textContent = line.status === 'on_its_way'
+            ? 'Phone number on its way' : 'No phone number yet';
+        }
+        var liveDot = live ? live.querySelector('.mwp-dot') : null;
+        if (liveDot) liveDot.hidden = true;
+        var wrap = document.querySelector('.phoneline-wrap');
+        if (wrap) {
+          var big = wrap.querySelector('.mwp-number');
+          if (big) big.hidden = true;
+          var meta = big ? big.nextElementSibling : null;
+          if (meta && meta.classList.contains('mwp-meta')) {
+            meta.textContent = line.status === 'on_its_way' ? 'Your number is on its way.'
+              : 'Your own number comes with a trial or a paid plan.';
+          }
+        }
+      }
+      var byNumber = document.getElementById('by-number');
+      if (byNumber && !ready) byNumber.hidden = true;
+      var copy = document.getElementById('btn-copy-number');
+      if (copy && !ready) copy.hidden = true;
+      var hint = document.getElementById('phone-line-hint');
+      if (hint) {
+        hint.textContent = ready ? 'Call it any time. WorkPal answers.'
+          : line.status === 'on_its_way'
+            ? 'Your number is on its way. Until then, call WorkPal from the app.'
+            : line.status === 'plan_needed'
+              ? 'Your own phone number comes with a trial or a paid plan. You can call WorkPal from the app any time.'
+              : 'Call WorkPal from the app any time.';
+        hint.hidden = false;
+      }
+      window.mwpPhoneLine = ready ? String(line.number) : '';
+    }
+
+    fetch('/api/me', { credentials: 'same-origin' }).then(function(r){
+      return r.ok ? r.json() : null;
+    }).then(function(me){
+      if (!me || !me.email) return; // signed out: the preview stands
+      apply(me.phone_line || { status: 'off' });
+    }).catch(function(){});
+  })();
+</script>
+<script>
   // WP43: the sign-out control. It lives in the settings view's
   // Account section, which ships hidden and is only revealed once
   // /api/me confirms a real session — the logged-out preview never
@@ -8214,7 +8328,7 @@ Sample Co</div>
       { key: 'daily_run', name: 'Daily scan and brief', desc: 'Scans your email and calendar and builds your morning brief.' },
       { key: 'meeting_notes', name: 'Meeting notes', desc: 'Turns meeting transcripts into notes and follow ups.' },
       { key: 'notes_upkeep', name: 'Notes upkeep', desc: 'Keeps your business notes up to date in the background.' },
-      { key: 'urgent_calls', name: 'Urgent calls', desc: 'Calls you right away when something urgent cannot wait for the morning brief.' }
+      { key: 'urgent_calls', name: 'Urgent calls', desc: "Coming: WorkPal will call you when something can't wait.", coming: true }
     ];
     var current = null;
     var saving = false;
@@ -8236,7 +8350,9 @@ Sample Co</div>
         var rowEl = make('div', 'routine-row');
         var main = make('div', 'routine-row__main');
         main.appendChild(make('span', 'routine-row__name', job.name));
-        main.appendChild(make('span', 'routine-row__desc', job.desc));
+        var descEl = make('span', 'routine-row__desc', job.desc);
+        descEl.id = 'job-desc-' + job.key;
+        main.appendChild(descEl);
         rowEl.appendChild(main);
         var sw = make('button', 'mwp-switch');
         sw.type = 'button';
@@ -8244,7 +8360,17 @@ Sample Co</div>
         sw.setAttribute('aria-checked', jobs[job.key] ? 'true' : 'false');
         sw.setAttribute('aria-label', job.name);
         sw.appendChild(make('span', 'mwp-switch__knob'));
-        sw.addEventListener('click', function(){ toggle(job.key); });
+        if (job.coming && !jobs[job.key]) {
+          // WP82c-carrier: WorkPal can't call out yet, so this can't be
+          // switched on. If it is already on, it can still be turned off.
+          sw.setAttribute('aria-disabled', 'true');
+          sw.setAttribute('aria-describedby', 'job-desc-' + job.key);
+          sw.title = 'Coming soon';
+        }
+        sw.addEventListener('click', function(){
+          if (sw.getAttribute('aria-disabled') === 'true') return;
+          toggle(job.key);
+        });
         rowEl.appendChild(sw);
         list.appendChild(rowEl);
       });

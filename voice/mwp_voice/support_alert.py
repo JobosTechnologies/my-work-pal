@@ -202,6 +202,39 @@ def send_pin_paused_alert(
     return _post(message, key, opener, what="PIN approvals paused")
 
 
+def send_low_pool_alert(
+    *,
+    free_left: int,
+    env: Mapping[str, str] | None = None,
+    opener: Opener | None = None,
+) -> bool:
+    """WP82c-carrier: email support when the number pool runs low.
+
+    Counts only: never a phone number or a business name.
+    """
+    env = os.environ if env is None else env
+    key = (env.get("RESEND_API_KEY") or "").strip()
+    if not key:
+        return False
+    left = max(int(free_left), 0)
+    text = "\n".join([
+        f"The WorkPal number pool has {left} free number(s) left.",
+        "",
+        "New businesses on a trial or a paid plan wait for a number when the "
+        "pool is empty. Signup still works; the app says the number is on its way.",
+        "Buy numbers in the LiveKit project, then add them with: "
+        "python -m mwp_voice.number_pool add <number> ...",
+        "Waiting businesses get their number at their next sign-in.",
+    ])
+    message = {
+        "from": (env.get("MWP_ALERT_FROM") or "").strip() or DEFAULT_FROM,
+        "to": [(env.get("MWP_SUPPORT_EMAIL") or "").strip() or DEFAULT_SUPPORT],
+        "subject": f"Number pool low: {left} left",
+        "text": text,
+    }
+    return _post(message, key, opener, what="number pool low")
+
+
 def _post(message: Mapping[str, Any], key: str, opener: Opener | None, *, what: str) -> bool:
     """Send one Resend message. True only on a 2xx; never raises."""
     request = urllib.request.Request(

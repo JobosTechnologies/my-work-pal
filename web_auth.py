@@ -416,6 +416,9 @@ def http_get_json(url: str, access_token: str) -> dict:
 # provider calls above.
 
 WORKER_API_TIMEOUT_SECONDS = 5.0
+# WP82c-carrier: provisioning may wire a phone number through LiveKit
+# (several API calls), so it gets longer than the default.
+WORKER_PROVISION_TIMEOUT_SECONDS = 30.0
 # WP63: an approval runs the action inside the same request (a send, or
 # a calendar insert, maybe after a token refresh). Five seconds cut the
 # first live approval off mid-run, and the app then said "nothing was
@@ -554,7 +557,8 @@ class WorkerApiClient:
 
     def provision(self, payload: dict) -> tuple[int, dict]:
         """WP44: register + create this business on the worker."""
-        return self._call("POST", "/internal/provision", payload)
+        return self._call("POST", "/internal/provision", payload,
+                          timeout=WORKER_PROVISION_TIMEOUT_SECONDS)
 
     def import_google_token(self, record: dict) -> tuple[int, dict]:
         """WP44: deliver a consented Google token record to the worker."""
@@ -1441,6 +1445,7 @@ class AuthService:
             public_base_url=config.public_base_url,
             store=self.store,
             http=stripe_http,
+            on_live=self.retry_phone_line,
         )
         # Boot on a fresh volume must just work: create the roots.
         self.config.workspaces_dir.mkdir(parents=True, exist_ok=True)
@@ -1553,6 +1558,18 @@ class AuthService:
         # business of the account gets its try, each pinned in turn.
         self._attempt_provisioning_all(owner["id"])
         return "sign_in", owner
+
+    def retry_phone_line(self, owner_id: str, business_id: str) -> None:
+        """WP82c-carrier: a plan just went live; claim its number now.
+        Never raises: the next sign-in tries again anyway."""
+        previous = getattr(self.store._pin, "value", None)
+        try:
+            self.store.pin_business(owner_id, business_id)
+            self._attempt_provisioning(owner_id)
+        except Exception:
+            pass
+        finally:
+            self.store._pin.value = previous
 
     def _attempt_provisioning_all(self, owner_id: str) -> None:
         previous = getattr(self.store._pin, "value", None)
@@ -2022,6 +2039,9 @@ class AuthService:
             "pin_hash": business.get("pin_hash", ""),
             # WP82b-2b: which businesses share an account, as an opaque tag.
             "account": _account_tag(owner.get("id", "")),
+            # WP82c-carrier: owner decision 2026-12-14, a business number
+            # only for a business on a trial or a paid plan.
+            "number_wanted": _number_wanted(business),
         }
 
     def _attempt_provisioning(self, owner_id: str) -> bool:
@@ -2038,8 +2058,11 @@ class AuthService:
         if not wizard.get("wizard_complete"):
             return False
         current = business.get("provisioning") or {}
-        if current.get("status") == "done":
+        if current.get("status") == "done" and not _phone_line_due(business):
             return True
+        # WP82c-carrier: a finished business retried only for its phone
+        # line stays "done" if the retry fails; only the line waits.
+        line_only = current.get("status") == "done"
         attempts = int(current.get("attempts") or 0) + 1
         status = "pending"
         error: str | None = None
@@ -2048,15 +2071,18 @@ class AuthService:
             error = "worker_not_configured"
         else:
             try:
-                code, _payload = client.provision(
+                code, payload = client.provision(
                     self._provisioning_payload(owner, business)
                 )
                 if code == 200:
                     status = "done"
+                    business["phone_line"] = _phone_line_from(payload)
                 else:
                     error = f"worker_status_{code}"
             except WorkerApiUnreachable:
                 error = "worker_not_reachable"
+        if line_only and status != "done":
+            status, error = "done", current.get("last_error")
         business["provisioning"] = {
             "status": status,
             "attempts": attempts,
@@ -3345,6 +3371,56 @@ _WIZARD_PUBLIC_KEYS = (
     "owner_mobile",
     "call_permission",
 )
+
+
+def _number_wanted(business: dict) -> bool:
+    billing = business.get("billing") or {}
+    return str(billing.get("billing_status") or "") in ("trialing", "active")
+
+
+def _phone_line_due(business: dict) -> bool:
+    """A finished business still owed its number: retry provisioning."""
+    line = business.get("phone_line")
+    if not isinstance(line, dict):
+        # Never asked (the pilot, and every business provisioned before
+        # this): ask once, whatever the plan. A hand-made line comes back
+        # as "held"; a worker with no pool says "off" and that settles it.
+        return True
+    if not _number_wanted(business):
+        return False
+    status = str(line.get("status") or "off")
+    if status == "refused":
+        return line.get("reason") != "account_cap"
+    return status in ("pending", "not_eligible")
+
+
+def public_phone_line(business: dict) -> dict:
+    """What the app shows: ``ready`` (with the number), ``on_its_way``,
+    ``plan_needed`` (Free: in-app voice only) or ``off`` (no pool here)."""
+    line = business.get("phone_line") or {}
+    status = str(line.get("status") or "off")
+    if status == "held" and line.get("number"):
+        return {"status": "ready", "number": str(line["number"])}
+    if status == "off":
+        return {"status": "off"}
+    if _number_wanted(business):
+        return {"status": "on_its_way"}
+    return {"status": "plan_needed"}
+
+
+def _phone_line_from(payload: Any) -> dict:
+    line = payload.get("phone_line") if isinstance(payload, dict) else None
+    if not isinstance(line, dict):
+        return {"status": "off"}  # an older worker: no pool
+    status = str(line.get("status") or "off")
+    if status not in ("held", "pending", "not_eligible", "refused", "off"):
+        status = "off"
+    out = {"status": status}
+    if status == "refused" and isinstance(line.get("reason"), str):
+        out["reason"] = line["reason"][:32]
+    if status == "held" and isinstance(line.get("number"), str):
+        out["number"] = line["number"][:32]
+    return out
 
 
 def _account_tag(owner_id: str) -> str:

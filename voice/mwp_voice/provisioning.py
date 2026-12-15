@@ -46,7 +46,7 @@ import json
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from .business_registry import BusinessRecord, BusinessRegistry
+from .business_registry import BusinessRecord, BusinessRegistry, numbers_match
 
 # The trunk and rule names a claim creates in the LiveKit project, one
 # pair per business, so a claim is findable and re-runnable: claiming
@@ -54,6 +54,10 @@ from .business_registry import BusinessRecord, BusinessRegistry
 # duplicates.
 INBOUND_TRUNK_NAME_PREFIX = "mwp-inbound-"
 DISPATCH_RULE_NAME_PREFIX = "mwp-route-"
+
+
+class CarrierConflict(RuntimeError):
+    """The number can't be wired without touching another line."""
 
 
 @dataclass(frozen=True)
@@ -148,15 +152,31 @@ class LiveKitNumberCarrier:
         from livekit.protocol import models
 
         name = INBOUND_TRUNK_NAME_PREFIX + business_id
-        trunk = await self._find_trunk(lk, name)
+        # WP82c-carrier: never take over a number another line already
+        # carries (the pilot's hand-made trunk included), and never wire a
+        # number while a catch-all trunk (no numbers) would also answer it.
+        existing = await lk.sip.list_sip_inbound_trunk(
+            api.ListSIPInboundTrunkRequest()
+        )
+        trunk = None
+        for other in existing.items:
+            if other.name == name:
+                trunk = other
+                continue
+            carried = list(getattr(other, "numbers", []) or [])
+            if not carried:
+                raise CarrierConflict("a catch-all inbound trunk exists")
+            if any(numbers_match(number, n) for n in carried):
+                raise CarrierConflict("another inbound trunk carries this number")
         if trunk is not None:
             numbers = list(getattr(trunk, "numbers", []) or [])
-            if number not in numbers:
+            if numbers != [number]:
+                # One business, one number: replace, never add a second.
                 await lk.sip.update_sip_inbound_trunk(
                     api.UpdateSIPInboundTrunkRequest(
                         sip_trunk_id=trunk.sip_trunk_id,
                         update=api.SIPInboundTrunkUpdate(
-                            numbers=models.ListUpdate(set=[*numbers, number])
+                            numbers=models.ListUpdate(set=[number])
                         ),
                     )
                 )
@@ -182,8 +202,20 @@ class LiveKitNumberCarrier:
             api.ListSIPDispatchRuleRequest()
         )
         for rule in existing.items:
+            if rule.name != name and not list(getattr(rule, "trunk_ids", []) or []):
+                # A rule with no trunks catches every line: wiring a number
+                # beside it could route the call to the wrong business.
+                raise CarrierConflict("a catch-all dispatch rule exists")
+        for rule in existing.items:
             if rule.name == name:
-                return str(rule.sip_dispatch_rule_id)
+                if list(getattr(rule, "trunk_ids", []) or []) == [trunk_id]:
+                    return str(rule.sip_dispatch_rule_id)
+                # A rule left pointing elsewhere: rebuild it for this trunk.
+                await lk.sip.delete_sip_dispatch_rule(
+                    api.DeleteSIPDispatchRuleRequest(
+                        sip_dispatch_rule_id=rule.sip_dispatch_rule_id
+                    )
+                )
         created = await lk.sip.create_sip_dispatch_rule(
             api.CreateSIPDispatchRuleRequest(
                 dispatch_rule=api.SIPDispatchRuleInfo(
