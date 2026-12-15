@@ -312,6 +312,59 @@ def send_long_wait_alert(*, waiting: int, env: Mapping[str, str] | None = None,
     return _post(message, key, opener, what="long wait for a number")
 
 
+_AUTOBUY_LINES = {
+    "total_cap": ("Number auto-buy stopped at its total cap",
+                  "WorkPal has bought {bought} number(s), its cap of {cap}. {waiting} "
+                  "business(es) are waiting. Buy numbers by hand and add them with "
+                  "python -m mwp_voice.number_pool add <number> ..., or raise "
+                  "MWP_NUMBER_AUTOBUY_TOTAL."),
+    "near_total_cap": ("Number auto-buy is near its total cap",
+                       "WorkPal has bought {bought} of its {cap} number(s). Raise "
+                       "MWP_NUMBER_AUTOBUY_TOTAL if more signups are expected."),
+    "project_cap": ("Number auto-buy stopped: the LiveKit project is at its cap",
+                    "The LiveKit project holds {held} number(s), the cap of {cap}. "
+                    "{waiting} business(es) are waiting. Check the project's number quota "
+                    "and MWP_NUMBER_AUTOBUY_PROJECT_MAX."),
+    "sign_in": ("Number auto-buy can't sign in to LiveKit",
+                "LiveKit refused the phone-number call (HTTP {status}). Check that the "
+                "LiveKit API key may buy numbers (project Write role). Buying is paused "
+                "for an hour at a time until it works."),
+    "livekit_error": ("Number auto-buy: a LiveKit call failed",
+                      "A LiveKit phone-number call failed (HTTP {status}, 0 = no answer). "
+                      "Buying is paused for an hour at a time."),
+    "order_dropped": ("Number auto-buy dropped an order LiveKit never listed",
+                      "An auto-buy order wasn't listed by LiveKit within 10 minutes and "
+                      "was dropped. Check the LiveKit project for a number held by nobody "
+                      "and add it with python -m mwp_voice.number_pool add <number> ... "
+                      "if it is there."),
+    "state_unreadable": ("Number auto-buy state can't be read",
+                         "The auto-buy state file next to the number pool can't be read, "
+                         "so nothing is bought. Fix or remove it after checking LiveKit "
+                         "for a number bought but not in the pool."),
+}
+
+
+def send_autobuy_alert(kind: str, counts: Mapping[str, int], *,
+                       env: Mapping[str, str] | None = None,
+                       opener: Opener | None = None) -> bool:
+    """WP82c-4a: tell support about the number auto-buy. Counts only."""
+    env = os.environ if env is None else env
+    key = (env.get("RESEND_API_KEY") or "").strip()
+    if not key or kind not in _AUTOBUY_LINES:
+        return False
+    subject, text = _AUTOBUY_LINES[kind]
+    values = {k: int(v) for k, v in counts.items()}
+    for name in ("bought", "cap", "waiting", "held", "status"):
+        values.setdefault(name, 0)
+    message = {
+        "from": (env.get("MWP_ALERT_FROM") or "").strip() or DEFAULT_FROM,
+        "to": [(env.get("MWP_SUPPORT_EMAIL") or "").strip() or DEFAULT_SUPPORT],
+        "subject": subject,
+        "text": text.format(**values),
+    }
+    return _post(message, key, opener, what="number autobuy")
+
+
 def _post(message: Mapping[str, Any], key: str, opener: Opener | None, *, what: str) -> bool:
     """Send one Resend message. True only on a 2xx; never raises."""
     request = urllib.request.Request(

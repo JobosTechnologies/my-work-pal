@@ -2197,6 +2197,19 @@ def start_waiting_fill(provisioner: Any, *, env: Any,
 
     def loop() -> None:
         while not stop.wait(interval):
+            # WP82c-4a: buy a number first when a business is waiting and
+            # none is free (off unless MWP_NUMBER_AUTOBUY=1), so the fill
+            # below hands it over in the same pass.
+            pool = getattr(provisioner, "_number_pool", None)
+            if pool is not None:
+                try:
+                    from . import number_autobuy
+                    from .support_alert import send_autobuy_alert
+
+                    number_autobuy.tick(pool, env, alert=lambda kind, counts:
+                                        send_autobuy_alert(kind, counts, env=env))
+                except Exception:  # noqa: BLE001
+                    logger.warning("number autobuy: tick failed", exc_info=True)
             try:
                 provisioner.fill_waiting(env=env)
             except Exception:  # noqa: BLE001

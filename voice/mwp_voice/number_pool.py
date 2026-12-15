@@ -159,8 +159,9 @@ class NumberPool:
         with _locked(self.path):
             return self._read()
 
-    def add(self, numbers: list[str]) -> int:
-        """Add bought numbers as free. A number already listed is left alone."""
+    def add(self, numbers: list[str], *, source: str = "") -> int:
+        """Add bought numbers as free. A number already listed is left alone.
+        ``source`` ("autobuy", WP82c-4a) records who bought it."""
         added = 0
         with _locked(self.path):
             data = self._read()
@@ -168,7 +169,7 @@ class NumberPool:
                 number = str(raw).strip()
                 if not number or any(numbers_match(number, n) for n in data):
                     continue
-                data[number] = {"state": "free"}
+                data[number] = {"state": "free", **({"source": source} if source else {})}
                 added += 1
             self._write(data)
         return added
@@ -648,11 +649,20 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument("numbers", nargs="+")
     rel = sub.add_parser("release")
     rel.add_argument("business_id")
+    auto = sub.add_parser("autobuy", help="WP82c-4a: what one auto-buy pass would do")
+    auto.add_argument("--dry-run", action="store_true", required=True,
+                      help="read local state only: signs nothing, calls nothing")
     args = parser.parse_args(argv)
     pool = pool_from_env()
     if pool is None:
         print(f"{ENV} is not set.", file=sys.stderr)
         return 2
+    if args.cmd == "autobuy":
+        from . import number_autobuy
+
+        result = number_autobuy.tick(pool, dry_run=True)
+        print(json.dumps(result, sort_keys=True))
+        return 0
     try:
         if args.cmd == "list":
             for number, entry in sorted(pool.entries().items()):

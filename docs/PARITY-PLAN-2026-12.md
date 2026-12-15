@@ -3440,7 +3440,7 @@ Until then: built, not proven.
 | Release a number on cancel or when a trial ends unpaid (a secured worker release route) | WP82c-2 built 2026-12-14 | see WP82c-2 |
 | Owner email "Your WorkPal number is ready" when a waiting number arrives; retry when the pool is refilled, not only at sign-in | WP82c-2 built 2026-12-14 | see WP82c-2 |
 | Registry writes across processes under one lock; LiveKit list pagination | WP82c-2 built 2026-12-14 | see WP82c-2 |
-| Numbers bought automatically instead of by the operator | WP82c-4a (split on 2026-12-14; LiveKit's PhoneNumberService with the existing LiveKit key; total cap 0 until RoseDen gives price and quota) | target 2027-01-15, the owner to confirm the date |
+| Numbers bought automatically instead of by the operator | WP82c-4a, built 2026-12-14, not proven (split on 2026-12-14; LiveKit's PhoneNumberService with the existing LiveKit key; total cap 0 until RoseDen gives price and quota) | target 2027-01-15, the owner to confirm the date |
 | WorkPal calling the owner (scheduled brief call, urgent calls); MyCo does this today | WP82c-4b built (calling line, rescan); live after the Telnyx upgrade (owner, by ~2026-12-29) and the 4b proof | target 2027-01-15, the owner to confirm the date |
 | The owner picks an area code | WP82c-6 (renumbered from WP82c-4 on 2026-12-14) | target 2027-01-31 |
 | What a number costs inside the flat price | pricing decision, no WP | before public launch |
@@ -3677,7 +3677,99 @@ Until then: built, not proven.
 | A bridge opened before a workspace finished setting up is cached for the worker's life | WP82c-4c | target 2027-01-22 |
 | Save-contact button, the "calls you from" line on the Phone card, and lifting "Coming" off the call-me switch after the proof | WP82c-4c | target 2027-01-22 |
 | Caller ID is the shared calling line, not the business's own number | WP82c-8 (once LiveKit numbers dial out, or numbers move to Telnyx; RoseDen checks LiveKit's outbound status monthly) | target 2027-02-28 |
-| Buying numbers automatically | WP82c-4a | target 2027-01-15, the owner to confirm the date |
+| Buying numbers automatically | WP82c-4a, built, not proven | target 2027-01-15, the owner to confirm the date |
+
+### WP82c-4a: buying pool numbers automatically (built 2026-12-14, dark, not proven)
+
+**What it does (worker only):** when a business on a trial or paid plan is
+waiting for a number and the pool has none free, the worker's five-minute
+fill buys one US number from LiveKit (`PhoneNumberService` over Twirp,
+signed with the existing `LIVEKIT_API_KEY`/`LIVEKIT_API_SECRET`: SIP admin
+grant only, 60-second token), adds it to the pool, and the same pass hands
+it to the oldest waiting business.
+
+**Off unless** `MWP_NUMBER_AUTOBUY=1`, with `MWP_NUMBER_POOL` and
+`MWP_MULTI_BUSINESS` on.
+
+**Caps** (a bad or negative value is 0):
+- `MWP_NUMBER_AUTOBUY_TOTAL`, numbers it has ever bought: **default 0**, so
+  nothing is bought until RoseDen sets it from the price and the quota;
+- `MWP_NUMBER_AUTOBUY_PER_DAY`, default 5, per UTC day;
+- `MWP_NUMBER_AUTOBUY_PROJECT_MAX`, default 10, counted at LiveKit, so a lost
+  state file can't overspend past it. Released numbers aren't counted, though
+  LiveKit bills their month.
+- The need is re-checked under the state lock just before ordering. A
+  waiting business that already has a number on the way (a claim in flight
+  or one that failed) isn't counted, so a failing hand-over never buys a
+  number every pass. The fill runs in one worker process today.
+- One number per pass. Support hears at 80% of the total cap, at the cap, at
+  the project cap, and on any LiveKit error (one email a day per kind,
+  counts only).
+
+**Fails closed (security's plan blockers):**
+- Search, then the exact number goes in the order record, then the buy.
+  After a crash only that number is adopted, and only if LiveKit lists it;
+  an unknown project number (the pilot's line, one bought by hand) is never
+  adopted. If LiveKit can't be listed, nothing is adopted or bought.
+- Its state lives in `<pool>.autobuy` with its own lock, never in the pool
+  file. A missing pool file or an unreadable state file buys nothing.
+- No lock is held during a LiveKit call. Any LiveKit error pauses buying
+  for an hour. Never a retry inside a pass. A failed buy still uses its cap
+  slot.
+- Logs carry at most the last two digits; never the token or a body.
+- Operator: `python -m mwp_voice.number_pool autobuy --dry-run` prints what
+  one pass would do. It reads local state only and calls nothing.
+
+**Unverified until the proof:** the Twirp field names (taken from LiveKit's
+docs) and whether the API key's grant may buy. LiveKit bills a number for
+the whole month even if it's released early.
+
+**Deploy:** worker after #77, switch off. RoseDen confirms:
+- the LiveKit key's project Write role for phone numbers;
+- the plan's number quota and monthly price, to set
+  `MWP_NUMBER_AUTOBUY_TOTAL` and `MWP_NUMBER_AUTOBUY_PROJECT_MAX`;
+- that `RESEND_API_KEY` and `MWP_ALERT_FROM` work from the worker;
+- spend approval for one test buy.
+
+**Rollback:** unset `MWP_NUMBER_AUTOBUY`. Numbers already bought stay in the
+pool and keep costing. `MWP_NUMBER_AUTOBUY_TOTAL` counts every number ever
+bought, the proof's test number included, so the production value must allow
+for it. To clean up after the proof, release the test business so its
+number goes back to the free pool; releasing it at LiveKit still bills the
+whole month.
+
+**Proof (MetaMuse, the staging railway-worker, one test business on a trial
+plan, test numbers only):**
+1. In a Railway shell on the staging worker, with the variables set on that
+   one command only (the service's variables stay as they are):
+   `MWP_NUMBER_AUTOBUY=1 MWP_NUMBER_AUTOBUY_TOTAL=1 python -m mwp_voice.number_pool autobuy --dry-run`
+   shows `would_buy: 1` and `waiting: 1`.
+2. Set `MWP_NUMBER_AUTOBUY=1` and `MWP_NUMBER_AUTOBUY_TOTAL=1` on the service.
+   Within 5 minutes, all four of these hold:
+   - `number_pool list` shows the new entry with `source: autobuy`, held by the
+     test business (check the last two digits);
+   - the number shows in LiveKit's console;
+   - the test business's app shows its number;
+   - an inbound test call reaches WorkPal for that business. This also proves
+     that a LiveKit-bought number accepts the claim's trunk and dispatch-rule
+     wiring.
+   Also check that LiveKit's `total_count` from ListPhoneNumbers leaves out
+   released numbers. If it doesn't, the request must name active, pending and
+   offline statuses, or released numbers would hold the project cap shut.
+3. A second waiting test business gets no number. Support gets two emails: the
+   80% warning when the first number is bought, then the cap email.
+
+Built, not proven, until these pass.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| Idle pool numbers released at LiveKit to save cost | WP82c-7 | target 2027-02-15 |
+| A number in the business's own area code | WP82c-6 | target 2027-01-31 |
+| Monthly cost of bought numbers shown to the operator | WP82c-7 | target 2027-02-15 |
+| Signups past 5 a day wait for the next UTC day (or a hand-bought number); before launch RoseDen stocks the pool by hand for the expected signups | WP82c-7 (raise the cap from real signup rates) | target 2027-02-15 |
+| More than one auto-buying worker process: the state lock is per volume | WP82c-7 | target 2027-02-15 |
 
 ### WP82c-5: a plan set to cancel, and two retry fixes (built 2026-12-14, not proven)
 
