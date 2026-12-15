@@ -536,6 +536,26 @@ def test_a_pin_said_aloud_on_a_locked_call_never_lands_in_a_note():
     assert cu.scrub_digits("back at 5 pm, room 12") == "back at 5 pm, room 12"
 
 
+def test_provisioning_really_stores_the_account_tag(tmp_path):
+    """The body cleaner drops unknown fields: the tag must survive it."""
+    from mwp_voice.business_registry import FileBusinessRegistry
+    from mwp_voice.workspace_provision import WorkspaceProvisioner
+
+    registry = FileBusinessRegistry(tmp_path / "registry.json")
+    prov = WorkspaceProvisioner(registry_path=tmp_path / "registry.json",
+                                workspaces_root=tmp_path / "workspaces",
+                                default_root=tmp_path / "default")
+    tag = "a" * 24
+    status, _ = prov.provision({"business_id": "biz_t", "business_name": "Tony's Plumbing",
+                                "owner_mobile": PHONE, "account": tag})
+    assert status == 200
+    assert registry.by_id("biz_t").account == tag
+    # A malformed tag is never stored.
+    prov.provision({"business_id": "biz_u", "business_name": "U", "owner_mobile": PHONE,
+                    "account": "x y"})
+    assert registry.by_id("biz_u").account == ""
+
+
 def test_provisioning_keeps_the_account_tag_and_the_web_sends_only_a_tag():
     import web_auth
 
