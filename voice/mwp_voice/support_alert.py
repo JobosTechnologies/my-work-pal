@@ -257,7 +257,8 @@ def pretty_number(number: str) -> str:
 
 
 def build_owner_number_message(*, kind: str, to: str, number: str, hold_until: str,
-                               sender: str) -> dict[str, Any]:
+                               sender: str, calling_line: str = "",
+                               support: str = DEFAULT_SUPPORT) -> dict[str, Any]:
     """WP82c-2: the two owner notices about their own WorkPal number.
 
     Wording from the product review. Nothing but the owner's own number and
@@ -268,6 +269,35 @@ def build_owner_number_message(*, kind: str, to: str, number: str, hold_until: s
         subject = "Your WorkPal number is ready"
         text = (f"Your WorkPal number is ready: {shown}. Call it any time and WorkPal "
                 "answers. Save it in your phone as WorkPal.")
+    elif kind in ("own_lapsed", "own_lapsed_year", "own_lapsed_phone"):
+        # WP82c-8b: the owner's own number needs verifying again. Copy from
+        # the product review; never says calls go on when none will.
+        line = pretty_number(calling_line)
+        tail = ""
+        if kind == "own_lapsed_year":
+            subject = "Confirm your number for WorkPal"
+            first = (f"It's been a year since you confirmed {shown} for WorkPal, so we "
+                     "need to check it's still yours.")
+            until = f"Until then, WorkPal calls you from {line}. Your calls haven't stopped."
+        elif kind == "own_lapsed_phone":
+            subject = "You changed your phone: confirm your number again"
+            first = (f"You changed your phone in WorkPal, so we need to check {shown} "
+                     "again before calling you from it.")
+            until = f"Until then, WorkPal calls you from {line}."
+            tail = f" Didn't change your phone? Email {support}."
+        else:
+            subject = "WorkPal is calling from its own line for now"
+            first = (f"We couldn't confirm {shown} is still yours to call from, so "
+                     f"WorkPal switched back to {line}.")
+            until = "Your calls haven't stopped."
+        if line:
+            text = f"{first} {until} Verify it again in Settings > Business.{tail}"
+        else:
+            subject = "Your number needs checking again"
+            first = first.split(", so WorkPal switched back")[0] + (
+                "." if kind == "own_lapsed" else "")
+            text = (f"{first} WorkPal won't call you from it until you verify it again in "
+                    f"Settings > Business.{tail}")
     elif kind == "on_hold":
         subject = "Your WorkPal number is on hold"
         text = (f"Your plan ended. We're holding {shown} for you until {hold_until}. "
@@ -279,6 +309,7 @@ def build_owner_number_message(*, kind: str, to: str, number: str, hold_until: s
 
 
 def send_owner_number_email(*, kind: str, to: str, number: str, hold_until: str = "",
+                            calling_line: str = "",
                             env: Mapping[str, str] | None = None,
                             opener: Opener | None = None) -> bool:
     """Email the owner about their own number. True only on a 2xx. Never
@@ -288,8 +319,9 @@ def send_owner_number_email(*, kind: str, to: str, number: str, hold_until: str 
     if not key or not owner_address_ok(to):
         return False
     message = build_owner_number_message(
-        kind=kind, to=to, number=number, hold_until=hold_until,
-        sender=(env.get("MWP_ALERT_FROM") or "").strip() or DEFAULT_FROM)
+        kind=kind, to=to, number=number, hold_until=hold_until, calling_line=calling_line,
+        sender=(env.get("MWP_ALERT_FROM") or "").strip() or DEFAULT_FROM,
+        support=(env.get("MWP_SUPPORT_EMAIL") or "").strip() or DEFAULT_SUPPORT)
     return _post(message, key, opener, what=f"owner number notice ({kind})")
 
 

@@ -49,6 +49,7 @@ DEFAULT_DAILY_MAX = 20
 FRESH_SECONDS = 36 * 3600      # a verified number unchecked this long is not used
 RECHECK_SECONDS = 12 * 3600    # re-read at Telnyx twice a day
 PENDING_SECONDS = 15 * 60      # a code is good for 15 minutes
+YEAR_SECONDS = 365 * 86400     # WP82c-8b: confirm the number again once a year
 HOUR, DAY = 3600, 86400
 PER_BUSINESS_HOUR, PER_BUSINESS_DAY = 3, 10
 PER_NUMBER_DAY = 5
@@ -156,7 +157,25 @@ def verified_own_number(record: Any, env: Mapping[str, str] | None = None,
         return ""
     if _same(number, getattr(record, "owner_phone", "")):
         return ""
+    # WP82c-8b: a number verified while the owner had another phone, or more
+    # than a year ago, is confirmed again before it's used.
+    if needs_confirming(record, verified, now):
+        return ""
     return number
+
+
+def needs_confirming(record: Any, verified: Mapping[str, Any], now: float) -> str:
+    """WP82c-8b: "phone" when the owner's phone changed since the number was
+    verified, "year" when it was verified a year ago or more, else ""."""
+    phone_then = str(verified.get("owner_phone") or "")
+    if phone_then and not _same(phone_then, getattr(record, "owner_phone", "")):
+        return "phone"
+    try:
+        if now - float(verified.get("verified_at") or 0) >= YEAR_SECONDS:
+            return "year"
+    except (TypeError, ValueError):
+        return "year"
+    return ""
 
 
 class TelnyxVerifiedNumbers:
@@ -344,12 +363,14 @@ class OwnCallerId:
                  telnyx: Callable[[], Any] | None = None,
                  served_business_id: str = "",
                  alert: Callable[[str], None] | None = None,
+                 notify: Callable[..., bool] | None = None,
                  clock: Callable[[], float] = time.time):
         self._registry = registry
         self._env = os.environ if env is None else env
         self._telnyx = telnyx or (lambda: telnyx_from_env(self._env))
         self._served = served_business_id
         self._alert = alert
+        self._notify = notify
         self._clock = clock
         self._limits = _Limits(Path(str(registry.path) + ".own-number.json"))
 
@@ -380,6 +401,20 @@ class OwnCallerId:
             # The pilot calls from the trunk's number; this never changes it.
             return None, (409, {"error": "served_business"})
         return record, None
+
+    def _refresh_email(self, record: Any, body: Mapping[str, Any]) -> Any:
+        """WP82c-8b: keep the lapse email's address current."""
+        email = body.get("owner_email")
+        email = email.strip()[:254] if isinstance(email, str) else ""
+        verified = (record.own_caller_id or {}).get("verified")
+        if not email or not isinstance(verified, dict) or verified.get("email") == email:
+            return record
+        with self._lock():
+            fresh = self._registry.by_id(record.business_id)
+            cur = (fresh.own_caller_id or {}).get("verified") if fresh else None
+            if not isinstance(cur, dict):
+                return fresh or record
+            return self._save(fresh, {**fresh.own_caller_id, "verified": {**cur, "email": email}})
 
     def _save(self, record: Any, own: dict) -> Any:
         return self._registry.register(replace(record, own_caller_id=own))
@@ -441,6 +476,7 @@ class OwnCallerId:
         record, error = self._record(body)
         if error is not None:
             return error
+        record = self._refresh_email(record, body)
         own = record.own_caller_id or {}
         verified = own.get("verified") if isinstance(own.get("verified"), dict) else None
         pending = own.get("pending") if isinstance(own.get("pending"), dict) else None
@@ -455,6 +491,7 @@ class OwnCallerId:
             "pending_number": (pending["number"] if pending and now - float(
                 pending.get("started_at", 0)) < PENDING_SECONDS else ""),
             "lapsed_at": float(own.get("lapsed_at") or 0),
+            "lapsed_why": str(own.get("lapsed_why") or ""),
             "pending_method": (pending or {}).get("method", "call"),
             "held_until": self._limits.held_until(
                 now, record.business_id, str((pending or verified or {}).get("number") or "")),
@@ -565,8 +602,13 @@ class OwnCallerId:
             if fresh is None or not still or not _same(still.get("number"), number):
                 return 200, {"status": "expired"}  # removed or restarted meanwhile
             old = cur.get("verified") if isinstance(cur.get("verified"), dict) else None
-            self._save(fresh, {"verified": {"number": number, "verified_at": now,
-                                            "checked_at": now}})
+            email = body.get("owner_email")
+            email = email.strip()[:254] if isinstance(email, str) else ""
+            self._save(fresh, {"verified": {
+                "number": number, "verified_at": now, "checked_at": now,
+                # WP82c-8b: what a later re-check compares against, and
+                # where the one lapse email goes.
+                "owner_phone": str(fresh.owner_phone or ""), "email": email}})
         if old and not _same(old.get("number"), number):
             self._forget_at_telnyx(str(old.get("number") or ""), record.business_id)
         logger.info("own caller id: %s verified for %s", last2(number), record.business_id)
@@ -615,6 +657,11 @@ class OwnCallerId:
                     self._forget_at_telnyx(number, record.business_id)
                     counts["cleared"] += 1
                 continue
+            why = needs_confirming(record, verified, now)
+            if why:
+                if self._lapse(record.business_id, number, now, why):
+                    counts["lapsed"] += 1
+                continue
             if client is None or now - float(verified.get("checked_at") or 0) < RECHECK_SECONDS:
                 continue
             try:
@@ -623,18 +670,50 @@ class OwnCallerId:
                 logger.warning("own caller id: recheck of %s failed (%s)", last2(number), exc.status)
                 counts["errors"] += 1
                 continue
+            if not still:
+                if self._lapse(record.business_id, number, now, "carrier"):
+                    counts["lapsed"] += 1
+                continue
             with self._lock():
                 fresh = self._registry.by_id(record.business_id)
                 cur = (fresh.own_caller_id or {}).get("verified") if fresh else None
                 if not isinstance(cur, dict) or not _same(cur.get("number"), number):
                     continue  # changed meanwhile
-                if still:
-                    self._save(fresh, {**fresh.own_caller_id,
-                                       "verified": {**cur, "checked_at": now}})
-                    counts["checked"] += 1
-                else:
-                    self._save(fresh, {"lapsed_at": now, "lapsed_number": number})
-                    counts["lapsed"] += 1
-                    logger.info("own caller id: %s lapsed for %s", last2(number),
-                                record.business_id)
+                self._save(fresh, {**fresh.own_caller_id,
+                                   "verified": {**cur, "checked_at": now}})
+                counts["checked"] += 1
         return counts
+
+    def _lapse(self, business_id: str, number: str, now: float, why: str) -> bool:
+        """Drop the number (the owner sees it in the app) and email them
+        once. Only for a real reason: Telnyx says it's no longer verified,
+        a year has passed, or the owner's phone changed; never because
+        Telnyx couldn't be reached."""
+        with self._lock():
+            fresh = self._registry.by_id(business_id)
+            cur = (fresh.own_caller_id or {}).get("verified") if fresh else None
+            if not isinstance(cur, dict) or not _same(cur.get("number"), number):
+                return False  # changed meanwhile
+            email = str(cur.get("email") or "")
+            after = self._save(fresh, {"lapsed_at": now, "lapsed_number": number,
+                                       "lapsed_why": why})
+        logger.info("own caller id: %s needs confirming for %s (%s)", last2(number),
+                    business_id, why)
+        if why != "carrier":  # Telnyx still holds it: forget it so it can be verified again
+            self._forget_at_telnyx(number, business_id)
+        # The number WorkPal really calls from now, named in the email ("" when
+        # there is none, and the email says so).
+        from .scheduler_driver import outbound_caller_id
+
+        try:
+            fallback, how = outbound_caller_id(after, self._env)
+        except Exception:  # noqa: BLE001
+            fallback, how = None, "skip"
+        fallback = (fallback or "") if how in ("own", "calling_line") else ""
+        if email and self._notify is not None:
+            kind = {"year": "own_lapsed_year", "phone": "own_lapsed_phone"}.get(why, "own_lapsed")
+            try:
+                self._notify(kind=kind, to=email, number=number, calling_line=fallback)
+            except Exception:  # noqa: BLE001 - the app still shows it
+                logger.warning("own caller id: lapse email not sent", exc_info=False)
+        return True

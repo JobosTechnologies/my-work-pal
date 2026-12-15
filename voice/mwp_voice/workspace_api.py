@@ -2255,11 +2255,12 @@ def own_caller_id_service(provisioner: Any) -> Any:
     own = _OWN_SERVICES.get(id(provisioner))
     if own is None:
         from .own_caller_id import OwnCallerId
-        from .support_alert import send_autobuy_alert
+        from .support_alert import send_autobuy_alert, send_owner_number_email
 
         own = OwnCallerId(provisioner.registry,
                           served_business_id=getattr(provisioner, "_served_business_id", ""),
-                          alert=lambda kind: send_autobuy_alert(kind, {}))
+                          alert=lambda kind: send_autobuy_alert(kind, {}),
+                          notify=send_owner_number_email)
         _OWN_SERVICES[id(provisioner)] = own
     return own
 

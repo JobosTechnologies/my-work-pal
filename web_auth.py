@@ -2107,7 +2107,17 @@ class AuthService:
         if not wizard.get("wizard_complete"):
             return False
         current = business.get("provisioning") or {}
-        if current.get("status") == "done" and not _phone_line_due(business):
+        mobile = str(wizard.get("owner_mobile", "") or "")
+        if current.get("status") == "done" and "mobile_sent" not in current:
+            # WP82c-8b: a business provisioned before the phone was tracked
+            # takes today's phone as the baseline; later changes are sent.
+            business_id = business.get("business_id") or ""
+            if business_id:
+                self.store.update_business_keys(owner_id, business_id, lambda latest: {
+                    "provisioning": {**(latest.get("provisioning") or {}), "mobile_sent": mobile}})
+            current = {**current, "mobile_sent": mobile}
+        phone_changed = current.get("status") == "done" and current.get("mobile_sent") != mobile
+        if current.get("status") == "done" and not _phone_line_due(business) and not phone_changed:
             return True
         # WP82c-carrier: a finished business retried only for its phone
         # line stays "done" if the retry fails; only the line waits.
@@ -2139,6 +2149,10 @@ class AuthService:
             "attempts": attempts,
             "last_error": error,
             "updated_at": datetime.now(timezone.utc).isoformat(),
+            # WP82c-8b: the owner phone the worker holds, so a later change
+            # in the app is sent again (drivers and own-number checks use it).
+            "mobile_sent": (mobile if error is None
+                            else str(current.get("mobile_sent", mobile))),
         }
 
         def merge(latest: dict) -> dict:
@@ -3620,6 +3634,11 @@ class AuthService:
             if not isinstance(code, str):
                 return 400, {"error": "code_required"}
             body["code"] = code.strip()[:8]
+        if action in ("verify", "status"):
+            # WP82c-8b: where the one email goes if the number later needs
+            # confirming again; refreshed whenever the page loads.
+            owner = self.store.get_owner_by_id(owner_id) or {}
+            body["owner_email"] = str(owner.get("email") or "")[:254]
         client = self._deployment_worker(business_id)
         if client is None:
             return 409, {"wired": False, "error": "not_wired"}

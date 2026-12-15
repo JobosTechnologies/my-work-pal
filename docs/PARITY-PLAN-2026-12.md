@@ -3933,10 +3933,69 @@ per-use charge to the owner.
 | Gap | WP | Date |
 |---|---|---|
 | Move your number to WorkPal (port in), or forward it, so WorkPal answers it | WP82c-9 | target 2027-02-28, the owner to confirm the 2027-01-15 base date |
-| One email to the owner when their number lapses (the app shows it today) | WP82c-8b | target 2027-01-29, the owner to confirm the 2027-01-15 base date |
-| Re-verify yearly, and when the owner's phone changes | WP82c-8b | target 2027-01-29, the owner to confirm the 2027-01-15 base date |
+| One email to the owner when their number lapses (the app shows it today) | WP82c-8b | built 2026-12-15 |
+| Re-verify yearly, and when the owner's phone changes | WP82c-8b | built 2026-12-15 |
 | Text-message codes (needs US texting registration confirmed by RoseDen) | WP82c-8b | when RoseDen confirms registration |
-| The owner's number for calls to their customers (not only to the owner) | owner decision pending | ask with WP82c-8's PR |
+| Calls to the business's customers go out from the business's own WorkPal number (owner decision 2026-12-15). Pool numbers are LiveKit numbers that can't dial out today, so this needs numbers hosted on Telnyx, or LiveKit outbound on them | WP82c-10 | target 2027-02-28, the owner to confirm the 2027-01-15 base date; after the paid Telnyx upgrade |
+| The owner's own verified number is never used for high-volume calls to customers, so a spam flag can't land on it (owner decision 2026-12-15) | WP82c-10 (a rule in the customer-calling path) | with WP82c-10 |
+
+### WP82c-8b: confirming the owner's own number again (built 2026-12-15, not proven)
+
+Built on #80, behind the same `MWP_OWN_CALLER_ID` switch. Worker, plus the web
+passing two things it already knows; no screen change.
+
+- **When it needs verifying again:** Telnyx no longer lists it (the twice-daily
+  check), a year has passed since it was verified, or the owner's phone changed
+  since. A year or a phone change is also checked at every call. Never because
+  Telnyx couldn't be reached (after 36 hours unchecked it just stops being
+  used, with no email).
+- **What happens:** the number stops being used, the app shows "Your number
+  needs checking again", and the owner gets one email. It names the number
+  WorkPal really calls from now (worked out by the same rule calls use), or says
+  plainly that WorkPal won't call from it:
+  - Telnyx: "WorkPal is calling from its own line for now" — "We couldn't
+    confirm (number) is still yours to call from, so WorkPal switched back to
+    (line). Your calls haven't stopped. Verify it again in Settings > Business."
+  - A year on: "Confirm your number for WorkPal" — "It's been a year since you
+    confirmed (number) for WorkPal, so we need to check it's still yours. Until
+    then, WorkPal calls you from (line). Your calls haven't stopped. Verify it
+    again in Settings > Business."
+  - A phone change: "You changed your phone: confirm your number again" — "You
+    changed your phone in WorkPal, so we need to check (number) again before
+    calling you from it. Until then, WorkPal calls you from (line). Verify it
+    again in Settings > Business. Didn't change your phone? Email (support)."
+  - No number to call from: subject "Your number needs checking again", ending
+    "WorkPal won't call you from it until you verify it again in Settings >
+    Business."
+- For a year or a phone change the number is also removed at Telnyx (unless
+  another business on the account still uses it), so it can be verified again.
+- **A phone change in the app now reaches the worker.** Before this, a finished
+  business was never sent again, so a new mobile stayed on the worker's old
+  record (this also blocked #79's "change the owner's phone" proof step). The
+  web now re-sends a finished business when its mobile changes; businesses
+  set up earlier take today's phone as the baseline, so nothing is re-sent on
+  upgrade.
+- The web passes the owner's email with the code check and on every page load,
+  so the address stays current. Numbers verified before this change carry no
+  phone or email: they keep working, and get no email.
+
+**Deploy:** after #80 is merged and proven: worker, then web. No new variables.
+RoseDen confirms `RESEND_API_KEY` and `MWP_ALERT_FROM` are set on the worker.
+The switch stays off for the pilot.
+**Rollback:** redeploy the previous commits, or unset `MWP_OWN_CALLER_ID`. A
+number already lapsed for a year or a phone change stays removed at Telnyx;
+the owner verifies it again.
+**Proof (MetaMuse, staging, after #80's proof):** change the test owner's phone
+in Settings; within 30 minutes the app shows "needs checking again", exactly
+one email arrives naming the right fallback number, and a real call comes from
+that number. Verify again: the call comes from the owner's own number. The year
+case is shown only with a backdated test record.
+
+| Gap | WP | Date |
+|---|---|---|
+| Text-message codes | WP82c-8b follow-up | when RoseDen confirms US texting registration |
+| The app says why (a year, a new phone), and the phone-change screen warns "Your business number will need verifying again." | WP82c-8c | target 2027-02-15, the owner to confirm the 2027-01-15 base date |
+| An owner who changes their login email and never opens Settings gets the lapse email at the old address | WP82c-8c | target 2027-02-15, the owner to confirm the 2027-01-15 base date |
 
 ### WP82c-5: a plan set to cancel, and two retry fixes (built 2026-12-14, not proven)
 
