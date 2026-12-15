@@ -4288,7 +4288,20 @@ Until these run: built, not proven.
 - Reconnect with it ticked: the row is gone and the next brief reads the inbox.
 Until these run: built, not proven.
 
-**Gaps left (WP84g, target 2027-01-19).** With a send-only grant, Settings' Google section and the Gmail and Calendar tiles still say Connected; they should say "can't read your inbox" to match Home. The reconnect card's own wording ("needs reconnecting") is unchanged for this case.
+**Gaps left (WP84g, target 2027-01-19): built 2026-12-15, see the WP84g section.**
+
+### WP84g: the tiles and Settings agree with Home's "can't read" row (built 2026-12-15)
+
+**What changed (web app only, no switch).**
+- The Gmail and Calendar tiles read the same signal as Home's row: the last run's `no_access`, or the settings flag `email_read_missing` before any run. Their pill names what can't be read: **"Can't read inbox"** or **"Can't read calendar"** (a dead sign-in still reads "Reconnect needed"). The record and the settings load together, so no tile flashes "Connected" first.
+- The tile's dialog says "Google is connected, but WorkPal can't read your inbox, so your brief leaves it out.", then "Tap Reconnect and tick every box Google shows." (Composio) or the Email support line (our own sign-in), with the matching button.
+- Settings' Google section says the same ("Tap Reconnect Google and tick every box Google shows." to match its button), never "The connection to Google stopped working".
+- Once support has been told, the dialog and Settings say "Our support team has been told and will fix it within one business day. Nothing to do on your side." and hide Email support, as Home does.
+- A passing failure (`retry`, `partial`) still marks nothing.
+
+**Deploy.** Web only, after #89. Rollback: redeploy the last good `railway-web` commit.
+
+**Proof (MetaMuse, staging).** With the WP84e dummy business (send-only grant): Connected apps shows Gmail as "Can't read inbox", its dialog and Settings say WorkPal can't read the inbox, and none say "stopped working". Reconnect with read ticked: all three return to Connected after the next brief. Until then: built, not proven.
 
 ## Deliberately later
 

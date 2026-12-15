@@ -6269,11 +6269,27 @@ Sample Co</div>
       var bridge = !!(problem && window.mwpGoogleConnectAvailable && window.mwpGoogleConnectAvailable());
       if (dlgReconnect) dlgReconnect.hidden = !bridge;
       if (dlgSupport) dlgSupport.hidden = !(problem && !bridge);
+      var noAccess = card.getAttribute('data-app-problem') === 'no_access';
       if (dlgConnected){
         dlgConnected.classList.toggle('app-status--warn', !!problem);
-        if (problem && dlgConnectedLabel) dlgConnectedLabel.textContent = 'Reconnect needed';
+        if (problem && dlgConnectedLabel) dlgConnectedLabel.textContent = noAccess
+          ? (problem === 'email' ? 'Can\u2019t read inbox' : 'Can\u2019t read calendar')
+          : 'Reconnect needed';
       }
-      if (problem && dlgNote){
+      var naTold = noAccess && card.getAttribute('data-app-told') === problem;
+      if (naTold && dlgSupport) dlgSupport.hidden = true;
+      if (problem && dlgNote && noAccess){
+        // WP84g: connected, but the grant never let WorkPal read this.
+        var naWhat = problem === 'email' ? 'your inbox' : 'your calendar';
+        dlgNote.textContent = naTold
+          ? 'Google is connected, but WorkPal can\u2019t read ' + naWhat
+            + ' yet. Our support team has been told and will fix it within one business day. Nothing to do on your side.'
+          : bridge
+          ? 'Google is connected, but WorkPal can\u2019t read ' + naWhat
+            + ', so your brief leaves it out. Tap Reconnect and tick every box Google shows.'
+          : 'Google is connected, but WorkPal can\u2019t read ' + naWhat
+            + ', so your brief leaves it out. Email support@jobos.us and we\u2019ll reconnect it within one business day.';
+      } else if (problem && dlgNote){
         var probWhat = problem === 'email' ? 'your mail' : 'your calendar';
         dlgNote.textContent = bridge
           ? 'The connection to Google stopped working, so WorkPal couldn\u2019t read '
@@ -6564,7 +6580,30 @@ Sample Co</div>
       if (supportBtn) supportBtn.hidden = !(bad && !bridge);
       if (!bad || !section) return;
       section.hidden = false;
-      if (sectionNote){
+      var onlyNoAccess = ['email', 'calendar'].every(function(k){
+        return !p[k] || p[k] === 'no_access';
+      });
+      var naBad = ['email', 'calendar'].filter(function(k){ return !!p[k]; });
+      var naTold = onlyNoAccess && naBad.every(function(k){ return (p.told || []).indexOf(k) !== -1; });
+      if (naTold && supportBtn) supportBtn.hidden = true;
+      if (sectionNote && onlyNoAccess){
+        // WP84g: connected, but the grant never let WorkPal read these.
+        var both = !!(p.email && p.calendar);
+        var naWhat = both ? 'your inbox and calendar'
+          : (p.email ? 'your inbox' : 'your calendar');
+        var them = both ? 'them' : 'it';
+        sectionNote.textContent = naTold
+          ? 'Google is connected, but WorkPal can\u2019t read ' + naWhat
+            + ' yet. Our support team has been told and will fix ' + them
+            + ' within one business day. Nothing to do on your side.'
+          : bridge
+          ? 'Google is connected, but WorkPal can\u2019t read ' + naWhat
+            + ', so your brief leaves ' + them
+            + ' out. Tap Reconnect Google and tick every box Google shows.'
+          : 'Google is connected, but WorkPal can\u2019t read ' + naWhat
+            + ', so your brief leaves ' + them
+            + ' out. Email support@jobos.us and we\u2019ll reconnect ' + them + ' within one business day.';
+      } else if (sectionNote){
         var what = p.email && p.calendar ? 'your mail and calendar'
           : (p.email ? 'your mail' : 'your calendar');
         sectionNote.textContent = bridge
@@ -6706,32 +6745,57 @@ Sample Co</div>
         return r.ok ? r.json() : null;
       }).catch(function(){ return null; });
     }
+    // WP84g: a grant that can't read mail ("no_access" in the
+    // record, or the settings flag before any run) is marked here
+    // too, so the tiles, their dialog and Settings agree with
+    // Home's "Let WorkPal read your email" row. Each kind holds its
+    // word: 'reconnect', 'no_access', or false. The run's record and
+    // the settings land together, so no tile flashes "Connected"
+    // first. Kinds support has already been told about are
+    // published too, so no surface asks the owner to email support
+    // about something already being fixed.
+    function settingsOnce(){
+      return fetch('/api/settings', { credentials: 'same-origin' }).then(function(r){
+        return r.ok ? r.json() : null;
+      }).catch(function(){ return null; });
+    }
     fetch('/api/me', { credentials: 'same-origin' }).then(function(r){
       return r.ok ? r.json() : null;
     }).then(function(me){
-      if (!me || !me.email) return null; // signed out: the preview shows none of this
-      return scanOnce();
-    }).then(function(payload){
-      if (!payload || !payload.connections || !payload.connections.problems) return;
-      var problems = payload.connections.problems;
-      var state = {
-        email: problems.email === 'reconnect',
-        calendar: problems.calendar === 'reconnect'
-      };
-      window.mwpGoogleProblemState = state;
-      var tiles = { email: 'gmail', calendar: 'gcal' };
-      Object.keys(tiles).forEach(function(kind){
-        if (!state[kind]) return;
-        var tile = document.querySelector('[data-app-tile][data-app-key="' + tiles[kind] + '"]');
-        if (!tile) return;
-        tile.setAttribute('data-app-reconnect', kind);
-        var pill = tile.querySelector('.app-status');
-        if (pill){
-          pill.className = 'app-status app-status--warn';
-          pill.innerHTML = '<span class="app-status__dot"></span>Reconnect needed';
+      if (!me || !me.email) return; // signed out: the preview shows none of this
+      return Promise.all([scanOnce(), settingsOnce()]).then(function(got){
+        var payload = got[0], conns = (payload && payload.connections) || {};
+        var problems = conns.problems || {};
+        var s = (got[1] && got[1].settings) || {};
+        function word(kind){
+          var p = problems[kind];
+          if (p === 'reconnect' || p === 'no_access') return p;
+          if (kind === 'email' && s.email_read_missing === true) return 'no_access';
+          return false;
         }
+        var state = { email: word('email'), calendar: word('calendar') };
+        if (!state.email && !state.calendar) return;
+        state.told = (conns.support_alerted || []).filter(function(k){ return !!state[k]; });
+        window.mwpGoogleProblemState = state;
+        var tiles = { email: 'gmail', calendar: 'gcal' };
+        Object.keys(tiles).forEach(function(kind){
+          if (!state[kind]) return;
+          var tile = document.querySelector('[data-app-tile][data-app-key="' + tiles[kind] + '"]');
+          if (!tile) return;
+          tile.setAttribute('data-app-reconnect', kind);
+          tile.setAttribute('data-app-problem', state[kind]);
+          if (state.told.indexOf(kind) !== -1) tile.setAttribute('data-app-told', kind);
+          var pill = tile.querySelector('.app-status');
+          if (pill){
+            pill.className = 'app-status app-status--warn';
+            pill.innerHTML = '<span class="app-status__dot"></span>'
+              + (state[kind] === 'no_access'
+                ? (kind === 'email' ? 'Can\u2019t read inbox' : 'Can\u2019t read calendar')
+                : 'Reconnect needed');
+          }
+        });
+        if (window.mwpApplyGoogleProblem) window.mwpApplyGoogleProblem();
       });
-      if (window.mwpApplyGoogleProblem) window.mwpApplyGoogleProblem();
     }).catch(function(){});
   })();
 </script>

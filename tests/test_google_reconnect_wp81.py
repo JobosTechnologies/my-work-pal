@@ -69,7 +69,10 @@ def test_the_dialog_shows_each_action_only_on_its_road():
     assert "dlgReconnect.hidden = !bridge;" in APP
     assert "dlgSupport.hidden = !(problem && !bridge);" in APP
     # The dialog's pill tells the truth while the mark stands.
-    assert "dlgConnectedLabel.textContent = 'Reconnect needed';" in APP
+    # WP84g: the label names the reason (a dead connection or a grant
+    # that can't read).
+    assert "(problem === 'email' ? 'Can\\u2019t read inbox' : 'Can\\u2019t read calendar')" in APP
+    assert "          : 'Reconnect needed';" in APP
     assert "app-status--warn" in APP
     # The own-road ask records, then opens the email, like the
     # home row's Email support always has.
@@ -77,10 +80,13 @@ def test_the_dialog_shows_each_action_only_on_its_road():
 
 
 def test_the_wp81_script_marks_only_what_the_record_says():
-    assert "payload.connections.problems" in APP
+    assert "conns = (payload && payload.connections) || {};" in APP
+    assert "var problems = conns.problems || {};" in APP
     # Only a standing break marks; a passing failure never does.
-    assert "problems.email === 'reconnect'" in APP
-    assert "problems.calendar === 'reconnect'" in APP
+    # WP84g: each kind keeps the record's word ('reconnect' or
+    # 'no_access'); nothing else marks a tile.
+    assert "if (p === 'reconnect' || p === 'no_access') return p;" in APP
+    assert "var state = { email: word('email'), calendar: word('calendar') };" in APP
     # Email marks Gmail, calendar marks Google Calendar — not Drive,
     # which the record never names.
     assert "var tiles = { email: 'gmail', calendar: 'gcal' };" in APP
