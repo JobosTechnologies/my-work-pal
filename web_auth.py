@@ -123,7 +123,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from web_billing import BillingError, BillingService
+from web_billing import BillingError, BillingService, plan_ends, plan_set_to_cancel
 
 # The registered apps (public identifiers, not secrets).
 GOOGLE_CLIENT_ID = "405208189499-3q9gbpc4idggq2eq8bmupncvkk3hk6md.apps.googleusercontent.com"
@@ -2130,14 +2130,20 @@ class AuthService:
 
         def merge(latest: dict) -> dict:
             changes: dict = {"provisioning": provisioning}
+            was = latest.get("phone_line") or {}
+            if line is None and was.get("status") == "refused":
+                # WP82c-5: a failed try (worker unreachable) still counts as
+                # today's try, so a cap retry runs once a day, not every refresh.
+                changes["phone_line"] = {**was, "at": time.time()}
             if line is not None:
-                was = latest.get("phone_line") or {}
                 new_line = line
-                if line.get("status") == "pending":
-                    # WP82c-3: keep the day it started waiting across retries.
-                    new_line = {**line, "since": (
-                        was.get("since") if was.get("status") == "pending" and was.get("since")
-                        else time.time())}
+                if line.get("status") in ("pending", "refused"):
+                    # WP82c-3/5: keep the day it started waiting across
+                    # retries, through pending and refused alike.
+                    waiting = was.get("status") in ("pending", "refused") and was.get("since")
+                    new_line = {**line, "since": was["since"] if waiting else time.time()}
+                if line.get("status") == "refused":
+                    new_line["at"] = time.time()  # WP82c-5: every refused try
                 if (asked_for_number and not _number_wanted(latest)
                         and line.get("status") in ("held", "pending", "refused")):
                     # The plan ended while this claim ran (whatever the line
@@ -2320,6 +2326,22 @@ class AuthService:
             return
         for owner_id in owner_ids:
             self.retry_releases(owner_id)
+        # WP82c-5: then cap refusals due their daily retry (after the
+        # releases: each try can wait on the worker).
+        for owner_id in owner_ids:
+            try:
+                businesses = self.store.businesses_for(owner_id)
+            except Exception:  # noqa: BLE001
+                continue
+            for business in businesses:
+                line = business.get("phone_line") or {}
+                if (line.get("status") == "refused" and line.get("reason") == "account_cap"
+                        and business.get("business_id") and _phone_line_due(business)):
+                    try:
+                        self.retry_phone_line(owner_id, business["business_id"])
+                    except Exception as exc:  # noqa: BLE001
+                        _log.warning("phone line cap retry for %s failed (%s)",
+                                     business["business_id"], type(exc).__name__)
 
     def refresh_phone_line(self, owner_id: str, business: dict) -> None:
         """/api/me: at most every 5 minutes per business, in the background,
@@ -2327,10 +2349,13 @@ class AuthService:
         line = business.get("phone_line") or {}
         status = str(line.get("status") or "")
         business_id = str(business.get("business_id") or "")
-        if not business_id or status not in ("pending", "release_due", "on_hold", "not_eligible"):
+        if not business_id or status not in ("pending", "release_due", "on_hold", "not_eligible",
+                                             "refused"):
             return
         if status != "release_due" and not _number_wanted(business):
             return
+        if status == "refused" and not _phone_line_due(business):
+            return  # WP82c-5: a cap refusal is retried once a day
         now = time.monotonic()
         with self._refresh_lock:
             last = self._refreshed.get(business_id)
@@ -3644,7 +3669,15 @@ def _phone_line_due(business: dict) -> bool:
         return False
     status = str(line.get("status") or "off")
     if status == "refused":
-        return line.get("reason") != "account_cap"
+        if line.get("reason") != "account_cap":
+            return True
+        # WP82c-5: numbers cooling for sister businesses count toward the
+        # cap for 90 days, so a cap refusal can lift by itself: retry once a
+        # day. A line refused before this (no time) is due now.
+        at = line.get("at")
+        if not isinstance(at, (int, float)) or isinstance(at, bool):
+            return True
+        return time.time() - float(at) >= CAP_RETRY_SECONDS
     # WP82c-2: a number on hold comes back when the plan is live again; a
     # release still due is never re-claimed (release first).
     return status in ("pending", "not_eligible", "on_hold")
@@ -3654,6 +3687,7 @@ _RELEASABLE = ("held", "pending", "release_due", "refused")
 _RELEASES_LOCK = threading.Lock()
 _RELEASES_IN_FLIGHT: set[str] = set()
 SLOW_NUMBER_SECONDS = 7 * 86400
+CAP_RETRY_SECONDS = 86400
 TRIAL_NOTICE_SECONDS = 3 * 86400
 
 
@@ -3664,9 +3698,17 @@ def public_phone_line(business: dict) -> dict:
     status = str(line.get("status") or "off")
     if status == "held" and line.get("number"):
         out = {"status": "ready", "number": str(line["number"])}
+        billing = business.get("billing") if isinstance(business.get("billing"), dict) else {}
+        if plan_set_to_cancel(billing):
+            # WP82c-5: the owner set the plan to cancel: the number goes on
+            # hold when it ends (shown with or without a date).
+            out["plan_ending"] = True
+            ends = plan_ends(billing)
+            if ends:
+                out["ends"] = ends
+            return out
         # WP82c-3: a trial ending within 3 days says the number stays while
         # the plan runs (Stripe sends its own trial-ending email).
-        billing = business.get("billing") if isinstance(business.get("billing"), dict) else {}
         trial_end = str(billing.get("trial_end") or "")
         if billing.get("billing_status") == "trialing" and trial_end:
             try:

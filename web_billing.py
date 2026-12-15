@@ -122,7 +122,29 @@ def default_billing() -> dict:
         "billing_status": "none",
         "trial_end": None,
         "current_period_end": None,
+        # WP82c-5: a plan set to cancel (Stripe's cancel_at_period_end, or a
+        # cancel_at date), and when the last subscription event was made, so
+        # an older event never undoes a newer one.
+        "cancel_at_period_end": False,
+        "cancel_at": None,
+        "sub_event_at": None,
     }
+
+
+def plan_set_to_cancel(billing: dict) -> bool:
+    return bool(billing.get("cancel_at_period_end")) or bool(billing.get("cancel_at"))
+
+
+def plan_ends(billing: dict) -> str:
+    """WP82c-5: when a plan set to cancel ends: the cancel date, else the
+    trial end (on a trial), else the period end. '' when not known."""
+    if not plan_set_to_cancel(billing):
+        return ""
+    if billing.get("cancel_at"):
+        return str(billing["cancel_at"])
+    if billing.get("billing_status") == "trialing" and billing.get("trial_end"):
+        return str(billing["trial_end"])
+    return str(billing.get("current_period_end") or "")
 
 
 def billing_of(business: dict) -> dict:
@@ -346,6 +368,9 @@ class BillingService:
             "current_period_end": billing["current_period_end"],
             "configured": self.configured,
         }
+        if plan_set_to_cancel(billing):
+            out["set_to_cancel"] = True
+            out["ends"] = plan_ends(billing)
         used_on = self.trial_used_on(owner_id, business) if owner_id else None
         if used_on is not None:
             out["trial_used_on"] = used_on
@@ -550,9 +575,11 @@ class BillingService:
             "customer.subscription.created",
             "customer.subscription.updated",
         ):
-            handled = self._apply_subscription(obj, deleted=False)
+            handled = self._apply_subscription(obj, deleted=False,
+                                               event_at=event.get("created"))
         elif event_type == "customer.subscription.deleted":
-            handled = self._apply_subscription(obj, deleted=True)
+            handled = self._apply_subscription(obj, deleted=True,
+                                               event_at=event.get("created"))
         elif event_type == "checkout.session.completed":
             handled = self._apply_checkout_completed(obj)
         elif event_type == "checkout.session.expired":
@@ -568,16 +595,19 @@ class BillingService:
             return None
         return self._store.find_business_by_stripe_customer(str(customer_id))
 
-    def _apply_subscription(self, sub: dict, *, deleted: bool) -> bool:
+    def _apply_subscription(self, sub: dict, *, deleted: bool,
+                            event_at: object = None) -> bool:
         found = self._find(sub.get("customer"))
         if found is None:
             return False
         owner_id, business = found
-        self._apply_subscription_to(owner_id, business, sub, deleted=deleted)
+        self._apply_subscription_to(owner_id, business, sub, deleted=deleted,
+                                    event_at=event_at)
         return True
 
     def _apply_subscription_to(
-        self, owner_id: str, business: dict, sub: dict, *, deleted: bool
+        self, owner_id: str, business: dict, sub: dict, *, deleted: bool,
+        event_at: object = None,
     ) -> None:
         """Fold one subscription object into the business record."""
         billing = billing_of(business)
@@ -604,7 +634,21 @@ class BillingService:
         if (stored and sub_id and sub_id != stored
                 and billing.get("billing_status") in ("trialing", "active", "past_due")):
             return
+        # WP82c-5: Stripe can deliver two updates of one subscription out of
+        # order (cancel, then renew a minute later). An update made before
+        # the last one applied changes nothing. A delete always applies.
+        stamp = event_at if isinstance(event_at, (int, float)) and not isinstance(
+            event_at, bool) else None
+        last = billing.get("sub_event_at")
+        if (not deleted and stamp is not None and isinstance(last, (int, float))
+                and sub_id and sub_id == stored and stamp < last):
+            return
         ending = deleted or _STATUS_MAP.get(str(sub.get("status", ""))) == "canceled"
+        if stamp is not None:
+            billing["sub_event_at"] = stamp
+        set_to_cancel = sub.get("cancel_at_period_end") is True or bool(sub.get("cancel_at"))
+        billing["cancel_at_period_end"] = bool(set_to_cancel) and not ending
+        billing["cancel_at"] = _iso(sub.get("cancel_at")) if set_to_cancel and not ending else None
         if sub.get("customer"):
             billing["stripe_customer_id"] = sub["customer"]
         billing["stripe_subscription_id"] = sub.get("id")
@@ -616,9 +660,15 @@ class BillingService:
             # WP82a-3: once a trial has started it stays used, even after
             # the subscription is cancelled and these fields are cleared.
             billing["trial_used"] = True
-        billing["current_period_end"] = _iso(sub.get("current_period_end"))
-        price_id = None
+        period_end = sub.get("current_period_end")
         items = sub.get("items")
+        if not period_end and isinstance(items, dict):
+            # Newer Stripe API versions keep the period on the item.
+            first = (items.get("data") or [None])[0]
+            if isinstance(first, dict):
+                period_end = first.get("current_period_end")
+        billing["current_period_end"] = _iso(period_end)
+        price_id = None
         if isinstance(items, dict):
             data = items.get("data")
             if isinstance(data, list) and data and isinstance(data[0], dict):
@@ -637,6 +687,8 @@ class BillingService:
             billing["stripe_subscription_id"] = None
             billing["trial_end"] = None
             billing["current_period_end"] = None
+            billing["cancel_at_period_end"] = False
+            billing["cancel_at"] = None
         if ending and sub_id:
             billing["ended_subscription_ids"] = (ended_ids + [sub_id])[-10:]
         business["billing"] = billing

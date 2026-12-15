@@ -1744,6 +1744,11 @@ body[data-view="customize"] .customview { display: block; }
    for a signed-in owner with a step genuinely unfinished. The
    logged-out preview never sees either. */
 .needs-you-section { margin-bottom: var(--space-6); }
+.plan-ending { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3);
+  margin-bottom: var(--space-6); padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line, #e5e7eb); border-radius: var(--radius-md, 12px); }
+.plan-ending[hidden] { display: none; }
+.plan-ending__text { margin: 0; flex: 1 1 16rem; font: var(--text-body-sm); color: var(--ink); }
 .needs-you-section[hidden] { display: none; }
 .needs-you-line { margin: 0; color: var(--ink-muted); font: var(--text-body-sm); }
 .finish-setup-card { margin-top: 0; margin-bottom: var(--space-6); }
@@ -1953,6 +1958,13 @@ body[data-view="customize"] .customview { display: block; }
              through the same cards and the same approve and reject
              endpoints. It ships hidden and stays hidden when the
              queue cannot load; an empty queue shows one calm line. -->
+        <!-- WP82c-5: shown only while the plan is set to cancel. Plain, no
+             dismiss; the button only opens Settings > Plan (Stripe's portal
+             is there). Nothing changes from Home. -->
+        <div class="plan-ending" id="plan-ending" role="status" hidden>
+          <p class="plan-ending__text" id="plan-ending-text"></p>
+          <button class="mwp-btn mwp-btn--secondary" type="button" id="plan-ending-keep">Keep your plan</button>
+        </div>
         <section class="home-section needs-you-section" id="needs-you-section" aria-label="Needs you" hidden>
           <h2 class="mwp-section-title mwp-section-title--tight">
             <svg class="mwp-icon" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
@@ -7683,7 +7695,18 @@ Sample Co</div>
         return;
       }
       actionsEl.innerHTML = '';
-      if (b.billing_status === 'trialing') {
+      if (b.set_to_cancel && (b.billing_status === 'trialing' || b.billing_status === 'active')) {
+        // WP82c-5: the owner set the plan to cancel in Stripe's portal.
+        var endWords = b.ends ? dateWords(b.ends) : '';
+        var trial = b.billing_status === 'trialing';
+        if (noteEl) noteEl.textContent = (trial ? 'Your trial ends' : 'Your plan ends') +
+          (endWords ? ' ' + endWords : ' at the end of this period') +
+          (trial ? ". You won't be charged." : ". You won't be charged again.");
+        showState('Ends', b.ends);
+        actionsEl.appendChild(makeButton('Keep your plan', true, function(){
+          go('/api/billing/portal', null, 'Billing could not open just now. Try again in a moment.');
+        }));
+      } else if (b.billing_status === 'trialing') {
         if (noteEl) noteEl.textContent = 'Your free trial is running. The card you gave is charged when the trial ends, unless you cancel before then.';
         showState('Trial ends', b.trial_end);
         actionsEl.appendChild(makeButton('Manage billing', true, function(){
@@ -7927,7 +7950,30 @@ Sample Co</div>
       return 'Held for you' + holdUntil(line) + '. Restart your plan to keep it.';
     }
 
+    function planEnding(line){
+      var box = document.getElementById('plan-ending');
+      if (!box) return;
+      if (!(line.status === 'ready' && line.number && line.plan_ending)) { box.hidden = true; return; }
+      var day = line.ends ? monthDay(line.ends) : '';
+      document.getElementById('plan-ending-text').textContent = day
+        ? 'Your plan ends ' + day + '. Then your number goes on hold.'
+        : 'Your plan is set to end. Then your number goes on hold.';
+      box.hidden = false;
+    }
+    (function(){
+      var keep = document.getElementById('plan-ending-keep');
+      if (!keep) return;
+      // Navigation only: opens Settings > Plan. Stripe's portal button is
+      // there; nothing is posted from here.
+      keep.addEventListener('click', function(){
+        document.body.dataset.view = 'settings';
+        var target = document.getElementById('billing-actions');
+        if (target && target.scrollIntoView) target.scrollIntoView({ block: 'center' });
+        else window.scrollTo(0, 0);
+      });
+    })();
     function apply(line){
+      planEnding(line);
       var ready = line.status === 'ready' && line.number;
       var shown = ready ? pretty(line.number)
         : line.status === 'on_its_way' ? 'On its way'
@@ -8029,8 +8075,12 @@ Sample Co</div>
       var hint = document.getElementById('phone-line-hint');
       if (hint) {
         var trialDay = ready && line.trial_ends ? monthDay(line.trial_ends) : '';
+        var endDay = ready && line.plan_ending && line.ends ? monthDay(line.ends) : '';
         hint.textContent = ready
-          ? (trialDay ? 'Your trial ends ' + trialDay + '. While your plan runs, this number stays yours.'
+          ? (line.plan_ending
+            ? (endDay ? 'Your plan ends ' + endDay + '. After that we hold this number for 90 days, then it can go to someone else. Keep your plan to keep it.'
+              : 'Your plan is set to end. After that we hold this number for 90 days, then it can go to someone else. Keep your plan to keep it.')
+            : trialDay ? 'Your trial ends ' + trialDay + '. While your plan runs, this number stays yours.'
             : 'Call it any time. WorkPal answers.')
           : line.status === 'on_hold' ? holdLine(line)
           : line.status === 'on_its_way'

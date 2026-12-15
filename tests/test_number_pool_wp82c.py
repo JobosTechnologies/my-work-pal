@@ -605,7 +605,9 @@ def test_a_refused_line_retries_unless_the_account_is_at_its_cap(web):
     owner_id, business = _set_billing(web, "trialing")
     business["phone_line"] = {"status": "refused", "reason": "pool_unreadable"}
     assert web_auth._phone_line_due(business) is True
-    business["phone_line"] = {"status": "refused", "reason": "account_cap"}
+    # WP82c-5: a cap refusal is retried once a day (it can lift by itself).
+    import time
+    business["phone_line"] = {"status": "refused", "reason": "account_cap", "at": time.time()}
     assert web_auth._phone_line_due(business) is False
 
 

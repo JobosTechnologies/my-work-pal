@@ -3596,10 +3596,52 @@ both deploys the pilot number still answers. Until then: built, not proven.
 | Gap | WP | Date |
 |---|---|---|
 | Mention the trial end on the scheduled call, where the owner is | WP82c-4 (needs WorkPal calling the owner) | target 2027-01-15 |
-| Our own trial-ending email, if RoseDen can't confirm Stripe's is on | WP82c-5 | the week of 2027-01-04 |
-| A business refused at the account cap only because a sister business's number was cooling is not retried after the 90 days (the cap refusal is final today) | WP82c-5 | the week of 2027-01-04 |
-| The week-long wait clock restarts after a "live after all" bounce or a refused-to-pending change | WP82c-5 | the week of 2027-01-04 |
-| A trial set to cancel shows the same reassuring line (the web doesn't read Stripe's `cancel_at_period_end`); add a Needs you item "Your trial ends March 14 and your number goes on hold." with "Keep your plan" | WP82c-5 | the week of 2027-01-04 |
+| Our own trial-ending email | Cut in WP82c-5: Stripe's own reminder covers it; stays open until RoseDen confirms it is on in live mode and the portal allows Renew | RoseDen pre-check (WP82c-5 PR) |
+| A cap refusal that lifts once a sister business's held number frees up | WP82c-5 built 2026-12-14 | see WP82c-5 |
+| The week-long wait clock restarts after a refused-to-pending change | WP82c-5 built 2026-12-14 (a "live after all" bounce from a released line starts a new wait, which is correct) | see WP82c-5 |
+| A plan set to cancel shows the reassuring line | WP82c-5 built 2026-12-14 (a Home line and the Settings hint, not a Needs you item) | see WP82c-5 |
+
+### WP82c-5: a plan set to cancel, and two retry fixes (built 2026-12-14, not proven)
+
+Built on #75. Web only; no worker change, no new switch.
+
+1. **A plan set to cancel warns the owner.** The web now reads Stripe's
+   `cancel_at_period_end` and `cancel_at`. An update older than the last one
+   applied for the same subscription changes nothing, so a cancel and a renew
+   delivered in reverse order can't leave the wrong state; a delete always
+   applies. The period end is also read from the subscription item (newer Stripe
+   API versions). While a plan with a number is set to cancel:
+   - Home: "Your plan ends March 14. Then your number goes on hold." with a
+     "Keep your plan" button that only opens Settings > Plan. Plain, no dismiss.
+   - Settings hint (in place of the trial heads-up): "Your plan ends March 14.
+     After that we hold this number for 90 days, then it can go to someone else.
+     Keep your plan to keep it."
+   - Settings > Plan: "Your trial ends March 14. You won't be charged." or "Your
+     plan ends March 14. You won't be charged again.", the row label "Ends", and
+     the Stripe button reads "Keep your plan".
+   With no date known the lines say "Your plan is set to end."
+2. **Cut:** our own trial-ending email (Stripe's covers it).
+3. **A cap refusal is retried once a day** (sign-in, /api/me, and the sweep after
+   its releases). Every refused try, and a try the worker didn't answer, restamps
+   the day; a line refused before this is due at once.
+4. **The week-long wait clock** survives pending -> refused -> pending.
+
+**Deploy.** After #75. Web only. RoseDen checks the webhook still subscribes to
+`customer.subscription.updated`, Stripe's trial reminder is on in live mode, and
+the portal allows renewing a cancelled plan (and cancels at the period end).
+MetaMuse confirms the pilot record has neither state.
+
+**Rollback.** Revert the web. Older code's billing rebuild drops the new keys on
+the next Stripe event; after a re-deploy the warning shows again from the next
+subscription event.
+
+**Proof (MetaMuse, staging).** A staging trial with a held number. Cancel in the
+portal (set to cancel at the period end): the Home line appears, the button
+opens Settings > Plan, and the Plan row reads "Ends <date>". Renew in the
+portal: the line is gone. Advance a Stripe test clock past the trial end: the
+number shows on hold. Items 3 and 4 can't be shown on real data within a week;
+they are proven by tests only. Until then: built, not proven.
+
 
 ## Deliberately later
 
