@@ -560,6 +560,11 @@ class WorkerApiClient:
         return self._call("POST", "/internal/provision", payload,
                           timeout=WORKER_PROVISION_TIMEOUT_SECONDS)
 
+    def release_phone_line(self, body: dict) -> tuple[int, dict]:
+        """WP82c-2: a plan ended; the worker gives the number back."""
+        return self._call("POST", "/internal/phone-line/release", body,
+                          timeout=WORKER_PROVISION_TIMEOUT_SECONDS)
+
     def import_google_token(self, record: dict) -> tuple[int, dict]:
         """WP44: deliver a consented Google token record to the worker."""
         return self._call("POST", "/internal/google-token", record)
@@ -785,7 +790,9 @@ class AccountStore:
     def __init__(self, db_path: Path | str) -> None:
         self.path = Path(db_path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
+        # WP82c-2: re-entrant, so update_business_keys re-reads and saves
+        # under one hold.
+        self._lock = threading.RLock()
         self._pin = threading.local()  # WP82a-3: see pin_business
         with self._connect() as conn:
             conn.executescript(
@@ -1069,6 +1076,25 @@ class AccountStore:
             ):
                 return row["owner_id"], record
         return None
+
+    def update_business_keys(self, owner_id: str, business_id: str, merge) -> dict | None:
+        """WP82c-2: change only some keys of a business, on its latest
+        record. ``merge(current)`` returns the keys to set (or nothing). A
+        slow request can then never write back a whole stale record over a
+        change made meanwhile (a plan ending, a number released)."""
+        with self._lock:
+            current = self.business_by_id(owner_id, business_id)
+            if current is None:
+                return None
+            changes = merge(current) or {}
+            if changes:
+                current.update(changes)
+                self.save_business(owner_id, current)
+            return current
+
+    def all_owner_ids(self) -> list[str]:
+        with self._connect() as conn:
+            return [row["id"] for row in conn.execute("SELECT id FROM owners").fetchall()]
 
     def save_business(self, owner_id: str, business: dict) -> None:
         """Replace one of an owner's business records (the wizard's writes).
@@ -1434,6 +1460,9 @@ class AuthService:
         self._adds: dict[str, list[float]] = {}
         self._add_lock = threading.Lock()
         self._round_trips: dict[tuple[str, str], tuple[str, float]] = {}
+        # WP82c-2: /api/me phone-line refreshes, per business.
+        self._refreshed: dict[str, float] = {}
+        self._refresh_lock = threading.Lock()
         # WP32: Stripe billing over the same store (web_billing.py).
         self.billing = BillingService(
             secret_key=config.stripe_secret_key,
@@ -1446,6 +1475,7 @@ class AuthService:
             store=self.store,
             http=stripe_http,
             on_live=self.retry_phone_line,
+            on_ended=self.release_phone_line,
         )
         # Boot on a fresh volume must just work: create the roots.
         self.config.workspaces_dir.mkdir(parents=True, exist_ok=True)
@@ -1557,7 +1587,10 @@ class AuthService:
         # attempt never blocks or fails the sign-in. WP82a-3: every
         # business of the account gets its try, each pinned in turn.
         self._attempt_provisioning_all(owner["id"])
+        self.retry_releases(owner["id"])  # WP82c-2
         return "sign_in", owner
+
+    PHONE_REFRESH_SECONDS = 5 * 60
 
     def retry_phone_line(self, owner_id: str, business_id: str) -> None:
         """WP82c-carrier: a plan just went live; claim its number now.
@@ -2066,6 +2099,7 @@ class AuthService:
         attempts = int(current.get("attempts") or 0) + 1
         status = "pending"
         error: str | None = None
+        line: dict | None = None
         client = self._deployment_worker(business.get("business_id"))
         if client is None:
             error = "worker_not_configured"
@@ -2076,21 +2110,145 @@ class AuthService:
                 )
                 if code == 200:
                     status = "done"
-                    business["phone_line"] = _phone_line_from(payload)
+                    line = _phone_line_from(payload)
                 else:
                     error = f"worker_status_{code}"
             except WorkerApiUnreachable:
                 error = "worker_not_reachable"
         if line_only and status != "done":
             status, error = "done", current.get("last_error")
-        business["provisioning"] = {
+        provisioning = {
             "status": status,
             "attempts": attempts,
             "last_error": error,
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
-        self.store.save_business(owner_id, business)
+
+        def merge(latest: dict) -> dict:
+            changes: dict = {"provisioning": provisioning}
+            if line is not None:
+                was = str((latest.get("phone_line") or {}).get("status") or "")
+                if (line.get("status") == "held" and not _number_wanted(latest)
+                        and was in ("on_hold", "release_due")):
+                    # The plan ended while this claim ran: give it back.
+                    changes["phone_line"] = {"status": "release_due",
+                                             "number": line.get("number", ""),
+                                             "ended_at": time.time()}
+                else:
+                    changes["phone_line"] = line
+            return changes
+
+        business_id = business.get("business_id") or ""
+        if business_id:
+            self.store.update_business_keys(owner_id, business_id, merge)
+        else:
+            business.update(merge(business))
+            self.store.save_business(owner_id, business)
         return status == "done"
+
+    # -- WP82c-2: the number goes back when a plan ends -------------------
+
+    def release_phone_line(self, owner_id: str, business_id: str,
+                           ended_at: float | None = None) -> str:
+        """A plan ended: ask the worker to give the number back. Never
+        raises. Returns ``released``, ``final`` (nothing to do, or refused
+        for good), ``kept`` (a live subscription remains) or ``due``."""
+        business = self.store.business_by_id(owner_id, business_id)
+        owner = self.store.get_owner_by_id(owner_id)
+        if business is None or owner is None:
+            return "final"
+        line = business.get("phone_line") or {}
+        if str(line.get("status") or "") not in ("held", "pending", "release_due"):
+            return "final"
+        ended = float(ended_at if ended_at is not None
+                      else line.get("ended_at") or time.time())
+
+        def mark(value: dict) -> None:
+            self.store.update_business_keys(owner_id, business_id,
+                                            lambda _c: {"phone_line": value})
+
+        try:
+            live = self.billing.has_live_subscription(business)
+        except Exception:
+            live = None
+        if live is True:
+            mark({**line, "status": "held"} if line.get("number") else {"status": "pending"})
+            return "kept"
+        due = {"status": "release_due", "number": str(line.get("number") or ""),
+               "ended_at": ended}
+        if live is None:
+            mark(due)
+            return "due"
+        client = self._deployment_worker(business_id)
+        if client is None:
+            mark(due)
+            return "due"
+        try:
+            code, payload = client.release_phone_line({
+                "business_id": business_id,
+                "account": _account_tag(owner_id),
+                "ended_at": ended,
+                "owner_email": owner.get("email", ""),
+            })
+        except WorkerApiUnreachable:
+            mark(due)
+            return "due"
+        if code == 200 and isinstance(payload, dict) and payload.get("released"):
+            mark({"status": "on_hold", "number": str(payload.get("number") or "")[:32],
+                  "hold_until": str(payload.get("hold_until") or "")[:40]})
+            return "released"
+        if code == 200 or code in (400, 401, 403):
+            # A final answer (nothing held, the served business, a hand-made
+            # line...): stop asking. The app shows the plan line.
+            mark({"status": "not_eligible"})
+            return "final"
+        mark(due)
+        return "due"
+
+    def retry_releases(self, owner_id: str) -> None:
+        """Every business of this account whose release is still due."""
+        for business in self.store.businesses_for(owner_id):
+            line = business.get("phone_line") or {}
+            if line.get("status") == "release_due" and business.get("business_id"):
+                try:
+                    self.release_phone_line(owner_id, business["business_id"])
+                except Exception:
+                    pass
+
+    def sweep_phone_lines(self) -> None:
+        """WP82c-2: an owner who cancelled may never sign in again; retry
+        due releases for every account (serve_web runs this on a timer)."""
+        try:
+            owner_ids = self.store.all_owner_ids()
+        except Exception:
+            return
+        for owner_id in owner_ids:
+            self.retry_releases(owner_id)
+
+    def refresh_phone_line(self, owner_id: str, business: dict) -> None:
+        """/api/me: at most every 5 minutes per business, in the background,
+        pick up a number that arrived, or retry a due release."""
+        line = business.get("phone_line") or {}
+        status = str(line.get("status") or "")
+        business_id = str(business.get("business_id") or "")
+        if not business_id or status not in ("pending", "release_due", "on_hold", "not_eligible"):
+            return
+        if status != "release_due" and not _number_wanted(business):
+            return
+        now = time.monotonic()
+        with self._refresh_lock:
+            last = self._refreshed.get(business_id)
+            if last is not None and now - last < self.PHONE_REFRESH_SECONDS:
+                return
+            self._refreshed[business_id] = now
+
+        def run() -> None:
+            if status == "release_due":
+                self.release_phone_line(owner_id, business_id)
+            else:
+                self.retry_phone_line(owner_id, business_id)
+
+        threading.Thread(target=run, daemon=True).start()
 
     def _sync_company_yaml(self, business: dict) -> None:
         """Rewrite the workspace company.yaml from the record.
@@ -3391,7 +3549,9 @@ def _phone_line_due(business: dict) -> bool:
     status = str(line.get("status") or "off")
     if status == "refused":
         return line.get("reason") != "account_cap"
-    return status in ("pending", "not_eligible")
+    # WP82c-2: a number on hold comes back when the plan is live again; a
+    # release still due is never re-claimed (release first).
+    return status in ("pending", "not_eligible", "on_hold")
 
 
 def public_phone_line(business: dict) -> dict:
@@ -3401,6 +3561,19 @@ def public_phone_line(business: dict) -> dict:
     status = str(line.get("status") or "off")
     if status == "held" and line.get("number"):
         return {"status": "ready", "number": str(line["number"])}
+    if status in ("on_hold", "release_due") and line.get("number"):
+        # WP82c-2: the plan ended; the number waits 90 days for them.
+        until = str(line.get("hold_until") or "")
+        if until:
+            try:
+                if datetime.fromisoformat(until) <= datetime.now(timezone.utc):
+                    return {"status": "plan_needed"}
+            except ValueError:
+                until = ""
+        out = {"status": "on_hold", "number": str(line["number"])}
+        if until:
+            out["hold_until"] = until
+        return out
     if status == "off":
         return {"status": "off"}
     if _number_wanted(business):

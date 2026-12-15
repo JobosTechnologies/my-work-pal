@@ -347,7 +347,7 @@ def test_a_released_number_stops_reaching_its_old_business(tmp_path, monkeypatch
     prov = _provisioner(tmp_path, pool)
     prov.provision(_body())
     unwired = []
-    assert pool.release("biz-a", registry, unwired.append) == N1
+    assert pool.release("biz-a", registry, unwired.append)["number"] == N1
     assert unwired == [N1]
     record = registry.by_id("biz-a")
     assert record.number == "" and record.caller_id == ""

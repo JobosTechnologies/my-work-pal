@@ -235,6 +235,64 @@ def send_low_pool_alert(
     return _post(message, key, opener, what="number pool low")
 
 
+_EMAIL_SHAPE = None
+
+
+def owner_address_ok(address: Any) -> bool:
+    """A plain single address; never a reserved test domain."""
+    import re
+
+    global _EMAIL_SHAPE
+    if _EMAIL_SHAPE is None:
+        _EMAIL_SHAPE = re.compile(r"^[^@\s,;<>]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$")
+    text = str(address or "").strip()
+    return bool(_EMAIL_SHAPE.match(text)) and not text.lower().endswith(".example")
+
+
+def pretty_number(number: str) -> str:
+    digits = "".join(ch for ch in str(number or "") if ch.isdigit())
+    if len(digits) == 11 and digits.startswith("1"):
+        return f"+1 {digits[1:4]} {digits[4:7]} {digits[7:]}"
+    return str(number or "")
+
+
+def build_owner_number_message(*, kind: str, to: str, number: str, hold_until: str,
+                               sender: str) -> dict[str, Any]:
+    """WP82c-2: the two owner notices about their own WorkPal number.
+
+    Wording from the product review. Nothing but the owner's own number and
+    the hold date; no PIN, no links.
+    """
+    shown = pretty_number(number)
+    if kind == "ready":
+        subject = "Your WorkPal number is ready"
+        text = (f"Your WorkPal number is ready: {shown}. Call it any time and WorkPal "
+                "answers. Save it in your phone as WorkPal.")
+    elif kind == "on_hold":
+        subject = "Your WorkPal number is on hold"
+        text = (f"Your plan ended, so your WorkPal number {shown} is on hold. We'll keep "
+                f"it for you until {hold_until}. Restart your plan before then and the "
+                "same number comes back. You can still call WorkPal from the app.")
+    else:
+        raise ValueError("unknown notice")
+    return {"from": sender, "to": [to.strip()], "subject": subject, "text": text}
+
+
+def send_owner_number_email(*, kind: str, to: str, number: str, hold_until: str = "",
+                            env: Mapping[str, str] | None = None,
+                            opener: Opener | None = None) -> bool:
+    """Email the owner about their own number. True only on a 2xx. Never
+    logs the address or the number."""
+    env = os.environ if env is None else env
+    key = (env.get("RESEND_API_KEY") or "").strip()
+    if not key or not owner_address_ok(to):
+        return False
+    message = build_owner_number_message(
+        kind=kind, to=to, number=number, hold_until=hold_until,
+        sender=(env.get("MWP_ALERT_FROM") or "").strip() or DEFAULT_FROM)
+    return _post(message, key, opener, what=f"owner number notice ({kind})")
+
+
 def _post(message: Mapping[str, Any], key: str, opener: Opener | None, *, what: str) -> bool:
     """Send one Resend message. True only on a 2xx; never raises."""
     request = urllib.request.Request(

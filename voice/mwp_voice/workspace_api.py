@@ -1779,6 +1779,14 @@ class WorkspaceApiService:
         with self._mutation_lock:
             return self._provisioner.provision(body)
 
+    def release_phone_line(
+        self, body: Mapping[str, Any]
+    ) -> tuple[int, dict[str, Any]]:
+        """WP82c-2: a business's plan ended; give its number back."""
+        if self._provisioner is None:
+            return 503, {"error": "provisioning_not_configured"}
+        return self._provisioner.release_phone_line(body)
+
     def import_google_token(
         self, body: Mapping[str, Any]
     ) -> tuple[int, dict[str, Any]]:
@@ -1905,7 +1913,8 @@ class WorkspaceApiService:
 # WP82a-2: routes that name their business in the body (provisioning,
 # connections, token import) or serve the worker's own business only
 # until WP82d (Slack, meeting chat). Every other route is business-scoped.
-_BODY_NAMED = ("/internal/provision", "/internal/google-token")
+_BODY_NAMED = ("/internal/provision", "/internal/google-token",
+               "/internal/phone-line/release")
 _BODY_NAMED_PREFIXES = ("/internal/composio/", "/internal/composio-apps/")
 _SERVED_ONLY = ("/internal/slack/event", "/internal/meetings/chat")
 
@@ -2073,6 +2082,14 @@ def make_handler(
                         status, payload = 400, {"error": "bad_json"}
                     else:
                         status, payload = service.provision(body)
+                elif method == "POST" and path == "/internal/phone-line/release":
+                    if body is None:
+                        status, payload = 400, {"error": "bad_json"}
+                    elif not str(body.get("business_id") or "").strip():
+                        # Never falls through to this worker's own business.
+                        status, payload = 400, {"error": "business_id_required"}
+                    else:
+                        status, payload = service.release_phone_line(body)
                 elif method == "POST" and path == "/internal/voice-session":
                     if body is None:
                         status, payload = 400, {"error": "bad_json"}

@@ -7903,10 +7903,24 @@ Sample Co</div>
       return String(number || '');
     }
 
+    // WP82c-2: the plan ended; the number waits for them until a date.
+    function holdLine(line){
+      var until = '';
+      if (line.hold_until) {
+        var d = new Date(line.hold_until);
+        if (!isNaN(d.getTime())) {
+          until = ' until ' + d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' });
+        }
+      }
+      return 'Your plan ended. Your number ' + pretty(line.number) + ' is held for you' + until +
+        ". Restart your plan and it's yours again. You can call WorkPal from the app any time.";
+    }
+
     function apply(line){
       var ready = line.status === 'ready' && line.number;
       var shown = ready ? pretty(line.number)
-        : line.status === 'on_its_way' ? 'On its way' : 'No phone line yet';
+        : line.status === 'on_its_way' ? 'On its way'
+          : line.status === 'on_hold' ? 'On hold' : 'No phone line yet';
       var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
       var nodes = [];
       while (walker.nextNode()) nodes.push(walker.currentNode);
@@ -7933,7 +7947,8 @@ Sample Co</div>
       }
       var live = document.getElementById('callcard-live');
       if (live && !ready) live.lastChild.textContent = 'Call WorkPal here in the app.';
-      var pill = ready ? 'Live' : line.status === 'on_its_way' ? 'On its way' : 'Not set up';
+      var pill = ready ? 'Live' : line.status === 'on_its_way' ? 'On its way'
+        : line.status === 'on_hold' ? 'On hold' : 'Not set up';
       document.querySelectorAll('[data-app-key="phone"]').forEach(function(card){
         var status = card.querySelector('.app-status');
         if (status) {
@@ -7946,6 +7961,7 @@ Sample Co</div>
         if (use) use.textContent = ready
           ? 'WorkPal answers this number: ' + pretty(line.number) + '. Call it any time.'
           : line.status === 'on_its_way' ? 'Your number is on its way.'
+            : line.status === 'on_hold' ? holdLine(line)
             : 'Your own number comes with a trial or a paid plan.';
         var guard = card.querySelector('.app-card__guard');
         if (guard) guard.hidden = true;
@@ -7956,7 +7972,8 @@ Sample Co</div>
           var sideDot = side.querySelector('.mwp-dot');
           if (sideDot) sideDot.hidden = true;
           side.lastChild.textContent = line.status === 'on_its_way'
-            ? 'Phone number on its way' : 'No phone number yet';
+            ? 'Phone number on its way'
+            : line.status === 'on_hold' ? 'Phone number on hold' : 'No phone number yet';
         }
         var liveDot = live ? live.querySelector('.mwp-dot') : null;
         if (liveDot) liveDot.hidden = true;
@@ -7967,6 +7984,7 @@ Sample Co</div>
           var meta = big ? big.nextElementSibling : null;
           if (meta && meta.classList.contains('mwp-meta')) {
             meta.textContent = line.status === 'on_its_way' ? 'Your number is on its way.'
+              : line.status === 'on_hold' ? holdLine(line)
               : 'Your own number comes with a trial or a paid plan.';
           }
         }
@@ -7978,6 +7996,7 @@ Sample Co</div>
       var hint = document.getElementById('phone-line-hint');
       if (hint) {
         hint.textContent = ready ? 'Call it any time. WorkPal answers.'
+          : line.status === 'on_hold' ? holdLine(line)
           : line.status === 'on_its_way'
             ? 'Your number is on its way. Until then, call WorkPal from the app.'
             : line.status === 'plan_needed'

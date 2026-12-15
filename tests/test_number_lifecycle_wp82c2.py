@@ -149,3 +149,463 @@ def test_a_list_that_never_ends_refuses(monkeypatch):
     sip = _PagedSip(10)
     with pytest.raises(RuntimeError, match="page cap"):
         asyncio.run(provisioning._all_trunks(SimpleNamespace(sip=sip)))
+
+
+# ---------------------------------------------------------------------------
+# Commit 2: the number goes back when a plan ends (worker side)
+
+from mwp_voice import number_pool as np_mod  # noqa: E402
+from mwp_voice.number_pool import NumberPool  # noqa: E402
+from mwp_voice.workspace_provision import WorkspaceProvisioner  # noqa: E402
+
+ACCOUNT = "a" * 24
+PILOT = "biz-pilot"
+
+
+class Carrier:
+    released: list = []
+    gate: threading.Event | None = None
+    fail_release = False
+
+    async def claim_number(self, *, business_id, number=None, area_code=None):
+        return SimpleNamespace(number=number)
+
+    async def release_number(self, *, business_id, number):
+        if Carrier.fail_release:
+            raise RuntimeError("livekit down")
+        if Carrier.gate is not None:
+            await asyncio.get_running_loop().run_in_executor(None, Carrier.gate.wait, 5)
+        Carrier.released.append((business_id, number))
+
+    async def aclose(self):
+        return None
+
+
+@pytest.fixture(autouse=True)
+def _carrier_reset():
+    Carrier.released = []
+    Carrier.gate = None
+    Carrier.fail_release = False
+    yield
+
+
+class Opener:
+    def __init__(self):
+        self.sent = []
+
+    def __call__(self, request, timeout=None):
+        self.sent.append(json.loads(request.data.decode("utf-8")))
+        return SimpleNamespace(status=200, __enter__=lambda s: s, __exit__=lambda *a: None,
+                               getcode=lambda: 200)
+
+
+class _Resp:
+    status = 200
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return None
+
+    def getcode(self):
+        return 200
+
+
+class Mailer:
+    def __init__(self):
+        self.sent = []
+
+    def __call__(self, request, timeout=None):
+        self.sent.append(json.loads(request.data.decode("utf-8")))
+        return _Resp()
+
+
+MAIL_ENV = {"RESEND_API_KEY": "re_" + "test", "MWP_ALERT_FROM": "WorkPal <noreply@workpal.test>"}
+
+
+def _world(tmp_path, numbers=(N1, N2)):
+    pool = NumberPool(tmp_path / "pool.json")
+    pool.add(list(numbers))
+    prov = WorkspaceProvisioner(
+        registry_path=tmp_path / "registry.json", workspaces_root=tmp_path / "ws",
+        default_root=tmp_path / "pilot", number_pool=pool, carrier_factory=Carrier,
+        served_business_id=PILOT)
+    return pool, prov, FileBusinessRegistry(tmp_path / "registry.json")
+
+
+def _signup(prov, business_id="biz-a", account=ACCOUNT):
+    status, payload = prov.provision({
+        "business_id": business_id, "business_name": "Ada's Bakery", "owner_mobile": OWNER,
+        "account": account, "number_wanted": True})
+    assert status == 200
+    return payload["phone_line"]
+
+
+def _release(prov, business_id="biz-a", **extra):
+    body = {"business_id": business_id, "account": ACCOUNT,
+            "ended_at": 4_000_000_000.0, "owner_email": "ada@bakery.test", **extra}
+    mailer = Mailer()
+    status, payload = prov.release_phone_line(body, env=MAIL_ENV, opener=mailer)
+    return status, payload, mailer
+
+
+def test_a_released_number_is_unwired_cleared_held_and_the_owner_told_once(tmp_path):
+    pool, prov, registry = _world(tmp_path)
+    assert _signup(prov) == {"status": "held", "number": N1}
+    status, payload, mailer = _release(prov)
+    assert status == 200 and payload["released"] is True and payload["number"] == N1
+    assert Carrier.released == [("biz-a", N1)]
+    record = registry.by_id("biz-a")
+    assert record.number == "" and record.caller_id == ""
+    entry = pool.entries()[N1]
+    assert entry["state"] == "cooling"
+    # The date the owner is told is the date the code holds it until.
+    from datetime import datetime, timezone
+    held_until = datetime.fromtimestamp(entry["cooling_until"], timezone.utc)
+    assert payload["hold_until"] == held_until.isoformat()
+    assert len(mailer.sent) == 1
+    mail = mailer.sent[0]
+    assert mail["to"] == ["ada@bakery.test"]
+    assert mail["subject"] == "Your WorkPal number is on hold"
+    assert f"until {held_until:%B} {held_until.day}" in mail["text"]
+    assert "+1 555 010 0101" in mail["text"]
+    # Asking again changes nothing and sends nothing.
+    status, payload, mailer = _release(prov)
+    assert payload == {"released": False, "reason": "nothing_held"} and mailer.sent == []
+
+
+@pytest.mark.parametrize("case,expected", [
+    ("pilot", "served_business"),
+    ("unknown", "unknown_business"),
+    ("hand_made", "hand_made"),
+    ("other_account", "account_mismatch"),
+    ("stale", "stale"),
+])
+def test_refusals_are_final_and_touch_nothing(tmp_path, case, expected):
+    pool, prov, registry = _world(tmp_path)
+    _signup(prov)
+    extra = {}
+    business_id = "biz-a"
+    if case == "pilot":
+        business_id = PILOT
+        registry.register(_rec(PILOT, number="+15550100177"))
+    elif case == "unknown":
+        business_id = "biz-nobody"
+    elif case == "hand_made":
+        registry.register(dataclasses.replace(registry.by_id("biz-a"), number=N2, caller_id=N2))
+    elif case == "other_account":
+        extra = {"account": "b" * 24}
+    elif case == "stale":
+        extra = {"ended_at": 1.0}  # decided before the plan last asked for it
+    status, payload, mailer = _release(prov, business_id, **extra)
+    assert status == 200 and payload == {"released": False, "reason": expected}
+    assert Carrier.released == [] and mailer.sent == []
+    assert pool.entries()[N1]["state"] == "held"
+
+
+def test_a_release_needs_a_business_and_a_time(tmp_path):
+    _pool, prov, _registry = _world(tmp_path)
+    assert prov.release_phone_line({"ended_at": 1.0})[0] == 400
+    assert prov.release_phone_line({"business_id": "biz-a"})[0] == 400
+
+
+def test_without_the_served_business_set_nothing_is_released(tmp_path):
+    pool = NumberPool(tmp_path / "pool.json")
+    prov = WorkspaceProvisioner(
+        registry_path=tmp_path / "registry.json", workspaces_root=tmp_path / "ws",
+        default_root=tmp_path / "pilot", number_pool=pool, carrier_factory=Carrier)
+    assert prov.release_phone_line({"business_id": "biz-a", "ended_at": 1.0}) == (
+        200, {"released": False, "reason": "not_configured"})
+
+
+def test_a_failed_unwire_keeps_the_number_held_and_asks_for_a_retry(tmp_path):
+    pool, prov, registry = _world(tmp_path)
+    _signup(prov)
+    Carrier.fail_release = True
+    status, payload, mailer = _release(prov)
+    assert status == 503 and mailer.sent == []
+    assert pool.entries()[N1]["state"] == "held"
+    assert registry.by_id("biz-a").number == N1
+
+
+def test_a_claim_during_a_release_waits_then_gets_the_number_back(tmp_path):
+    pool, prov, registry = _world(tmp_path, numbers=(N1,))
+    _signup(prov)
+    Carrier.gate = threading.Event()
+    done = {}
+    t = threading.Thread(target=lambda: done.setdefault("release", _release(prov)))
+    t.start()
+    for _ in range(100):  # wait until the release is underway
+        if pool.entries()[N1]["state"] == "releasing":
+            break
+        threading.Event().wait(0.02)
+    assert pool.entries()[N1]["state"] == "releasing"
+    # Another business can't take it, and this business's claim waits.
+    claim = {}
+    c = threading.Thread(target=lambda: claim.setdefault("line", _signup(prov)))
+    c.start()
+    c.join(0.5)
+    assert c.is_alive()  # held back by the business lock
+    Carrier.gate.set()
+    t.join(10)
+    c.join(10)
+    assert done["release"][1]["released"] is True
+    # The same account gets its number straight back, wired afresh.
+    assert claim["line"] == {"status": "held", "number": N1}
+    assert registry.by_id("biz-a").number == N1
+
+
+def test_the_worker_route_never_falls_back_to_its_own_business(tmp_path, monkeypatch):
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+    from mwp_voice.foundation_bridge import VoiceBridge
+    from mwp_voice.workspace_api import WorkspaceApiService, make_handler
+
+    monkeypatch.setenv("CHIEF_OF_STAFF_HERMES_HOME", str(tmp_path / "home"))
+    _pool, prov, _registry = _world(tmp_path)
+    with VoiceBridge.sample(tmp_path / "ws-pilot") as bridge:
+        service = WorkspaceApiService(bridge, pin_configured=False, provisioner=prov,
+                                      env={"MWP_PILOT_BUSINESS_ID": PILOT})
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(service, "tok"))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            def post(body):
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{server.server_address[1]}/internal/phone-line/release",
+                    data=json.dumps(body).encode(), method="POST",
+                    headers={"Authorization": "Bearer tok", "Content-Type": "application/json"})
+                try:
+                    with urllib.request.urlopen(req, timeout=10) as resp:
+                        return resp.status, json.loads(resp.read())
+                except urllib.error.HTTPError as exc:
+                    return exc.code, json.loads(exc.read())
+            import urllib.error
+            assert post({"ended_at": 1.0}) == (400, {"error": "business_id_required"})
+            assert post({"business_id": PILOT, "ended_at": 1.0}) == (
+                200, {"released": False, "reason": "served_business"})
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+# ---------------------------------------------------------------------------
+# Commit 2: the number goes back when a plan ends (web side)
+
+import web_auth  # noqa: E402
+from test_web_bridge_wp44 import RunningServer, WorkerFake, complete_wizard  # noqa: E402
+
+
+class Worker(WorkerFake):
+    def __init__(self):
+        super().__init__()
+        self.release_result = (200, {"released": True, "number": N1,
+                                     "hold_until": "2027-03-14T00:00:00+00:00"})
+        self.during_provision = None
+
+    def __call__(self, method, url, token, body, timeout):
+        if url.endswith("/internal/phone-line/release"):
+            self.calls.append((method, url, token, body))
+            if self.unreachable:
+                raise web_auth.WorkerApiUnreachable("no answer")
+            return self.release_result
+        if url.endswith("/internal/provision") and self.during_provision is not None:
+            hook, self.during_provision = self.during_provision, None
+            hook()
+        return super().__call__(method, url, token, body, timeout)
+
+
+@pytest.fixture()
+def web(tmp_path):
+    running = RunningServer(tmp_path)
+    running.worker = Worker()
+    running.service._worker_http = running.worker
+    yield running
+    running.stop()
+
+
+def _ids_of(web):
+    owner = web.service.store.get_owner("google", "google-sub-1")
+    business = web.service.store.get_business(owner["id"])
+    return owner["id"], business
+
+
+def _held_trial(web):
+    cookie = web.login()
+    web.worker.provision_result = (200, {"ok": True, "phone_line": {"status": "held", "number": N1}})
+    complete_wizard(web, cookie)
+    owner_id, business = _ids_of(web)
+    business["billing"] = {"billing_status": "trialing", "stripe_customer_id": "cus_1",
+                           "stripe_subscription_id": "sub_A"}
+    business["phone_line"] = {"status": "held", "number": N1}
+    web.service.store.save_business(owner_id, business)
+    return cookie, owner_id, business
+
+
+def _stripe(web, subscriptions):
+    web.service.billing._secret_key = "sk_" + "test"
+    web.service.billing._http = lambda m, p, k, f: (200, {"data": subscriptions})
+
+
+def _me(web, cookie):
+    _s, _h, text = web.request("GET", "/api/me", cookie=cookie)
+    return json.loads(text)
+
+
+def _webhook(web, owner_id, business, sub, deleted):
+    web.service.billing._apply_subscription_to(owner_id, business, sub, deleted=deleted)
+
+
+def test_a_cancelled_plan_puts_the_number_on_hold(web):
+    cookie, owner_id, business = _held_trial(web)
+    _stripe(web, [{"id": "sub_A", "status": "canceled"}])
+    _webhook(web, owner_id, business, {"id": "sub_A", "customer": "cus_1", "status": "canceled"},
+             deleted=True)
+    calls = web.worker.calls_to("/internal/phone-line/release")
+    assert len(calls) == 1
+    sent = calls[0][3]
+    assert sent["business_id"] == business["business_id"]
+    assert sent["owner_email"] == "ada@example.com" and isinstance(sent["ended_at"], float)
+    assert sent["account"] == web_auth._account_tag(owner_id)
+    line = _me(web, cookie)["phone_line"]
+    assert line == {"status": "on_hold", "number": N1, "hold_until": "2027-03-14T00:00:00+00:00"}
+
+
+def test_a_late_event_for_an_old_subscription_never_touches_the_live_one(web):
+    _cookie, owner_id, business = _held_trial(web)
+    _stripe(web, [{"id": "sub_A", "status": "trialing"}])
+    _webhook(web, owner_id, business, {"id": "sub_OLD", "customer": "cus_1", "status": "canceled"},
+             deleted=True)
+    assert web.worker.calls_to("/internal/phone-line/release") == []
+    _owner, after = _ids_of(web)
+    assert after["billing"]["billing_status"] == "trialing"
+
+
+def test_a_late_update_for_an_ended_subscription_never_revives_it(web):
+    cookie, owner_id, business = _held_trial(web)
+    _stripe(web, [])
+    _webhook(web, owner_id, business, {"id": "sub_A", "customer": "cus_1", "status": "canceled"},
+             deleted=True)
+    _owner, business = _ids_of(web)
+    _webhook(web, owner_id, business, {"id": "sub_A", "customer": "cus_1", "status": "trialing"},
+             deleted=False)
+    _owner, after = _ids_of(web)
+    assert after["billing"]["billing_status"] == "none"
+    assert _me(web, cookie)["phone_line"]["status"] == "on_hold"
+
+
+def test_an_event_for_another_business_is_ignored(web):
+    _cookie, owner_id, business = _held_trial(web)
+    _webhook(web, owner_id, business,
+             {"id": "sub_A", "customer": "cus_1", "status": "canceled",
+              "metadata": {"business_id": "biz-someone-else"}}, deleted=True)
+    assert web.worker.calls_to("/internal/phone-line/release") == []
+
+
+def test_a_live_subscription_in_stripe_keeps_the_number(web):
+    cookie, owner_id, _business = _held_trial(web)
+    _stripe(web, [{"id": "sub_B", "status": "active"}])
+    assert web.service.release_phone_line(owner_id, _business["business_id"]) == "kept"
+    assert web.worker.calls_to("/internal/phone-line/release") == []
+    assert _me(web, cookie)["phone_line"] == {"status": "ready", "number": N1}
+
+
+def test_an_unreachable_worker_leaves_the_release_due_until_it_lands(web):
+    cookie, owner_id, business = _held_trial(web)
+    _stripe(web, [])
+    web.worker.unreachable = True
+    _webhook(web, owner_id, business, {"id": "sub_A", "customer": "cus_1", "status": "canceled"},
+             deleted=True)
+    _owner, after = _ids_of(web)
+    assert after["phone_line"]["status"] == "release_due"
+    assert _me(web, cookie)["phone_line"]["status"] == "on_hold"  # same words for the owner
+    # A due release is never re-claimed.
+    assert web_auth._phone_line_due(after) is False
+    web.worker.unreachable = False
+    web.service.sweep_phone_lines()  # the owner never came back
+    _owner, after = _ids_of(web)
+    assert after["phone_line"]["status"] == "on_hold"
+
+
+def test_a_final_refusal_stops_asking(web):
+    _cookie, owner_id, business = _held_trial(web)
+    _stripe(web, [])
+    web.worker.release_result = (200, {"released": False, "reason": "hand_made"})
+    assert web.service.release_phone_line(owner_id, business["business_id"]) == "final"
+    _owner, after = _ids_of(web)
+    assert after["phone_line"] == {"status": "not_eligible"}
+    web.service.sweep_phone_lines()
+    assert len(web.worker.calls_to("/internal/phone-line/release")) == 1
+
+
+def test_a_slow_claim_never_writes_back_over_a_release(web):
+    cookie, owner_id, business = _held_trial(web)
+    business["phone_line"] = {"status": "pending"}
+    web.service.store.save_business(owner_id, business)
+
+    def plan_ends_meanwhile():
+        latest = web.service.store.business_by_id(owner_id, business["business_id"])
+        latest["billing"]["billing_status"] = "none"
+        latest["phone_line"] = {"status": "on_hold", "number": N1}
+        web.service.store.save_business(owner_id, latest)
+
+    web.worker.during_provision = plan_ends_meanwhile
+    web.worker.provision_result = (200, {"ok": True, "phone_line": {"status": "held", "number": N1}})
+    web.service.retry_phone_line(owner_id, business["business_id"])
+    _owner, after = _ids_of(web)
+    assert after["billing"]["billing_status"] == "none"  # never written back
+    assert after["phone_line"]["status"] == "release_due"  # and the number goes back
+
+
+def test_a_hold_that_has_run_out_shows_the_plan_line(web):
+    cookie, owner_id, business = _held_trial(web)
+    business["billing"]["billing_status"] = "none"
+    business["phone_line"] = {"status": "on_hold", "number": N1,
+                              "hold_until": "2020-01-01T00:00:00+00:00"}
+    web.service.store.save_business(owner_id, business)
+    assert _me(web, cookie)["phone_line"] == {"status": "plan_needed"}
+
+
+def test_restarting_the_plan_brings_the_number_back(web):
+    cookie, owner_id, business = _held_trial(web)
+    business["billing"]["billing_status"] = "trialing"
+    business["phone_line"] = {"status": "on_hold", "number": N1,
+                              "hold_until": "2099-01-01T00:00:00+00:00"}
+    web.service.store.save_business(owner_id, business)
+    web.service.retry_phone_line(owner_id, business["business_id"])
+    assert _me(web, cookie)["phone_line"] == {"status": "ready", "number": N1}
+
+
+def test_api_me_refreshes_at_most_every_five_minutes(web, monkeypatch):
+    cookie, owner_id, business = _held_trial(web)
+    business["phone_line"] = {"status": "pending"}
+    web.service.store.save_business(owner_id, business)
+    started = []
+    monkeypatch.setattr(web.service, "retry_phone_line",
+                        lambda o, b: started.append(b))
+    _me(web, cookie)
+    _me(web, cookie)
+    for _ in range(50):
+        if started:
+            break
+        threading.Event().wait(0.02)
+    assert started == [business["business_id"]]
+
+
+def test_the_app_tells_the_owner_their_number_is_on_hold(web):
+    _s, _h, text = web.request("GET", "/app/")
+    assert "is held for you" in text
+    assert "Restart your plan and it's yours again." in text
+    assert "line.status === 'on_hold' ? 'On hold'" in text
+
+
+def test_a_used_trial_is_still_remembered_after_a_later_stripe_update(web):
+    _cookie, owner_id, business = _held_trial(web)
+    _webhook(web, owner_id, business, {"id": "sub_A", "customer": "cus_1", "status": "trialing",
+                                       "trial_end": 4_000_000_000}, deleted=False)
+    _owner, business = _ids_of(web)
+    assert business["billing"]["trial_used"] is True
+    _webhook(web, owner_id, business, {"id": "sub_A", "customer": "cus_1", "status": "active"},
+             deleted=False)
+    _owner, business = _ids_of(web)
+    assert business["billing"].get("trial_used") is True

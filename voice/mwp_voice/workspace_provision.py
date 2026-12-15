@@ -425,6 +425,58 @@ class WorkspaceProvisioner:
             "phone_line": phone_line,
         }
 
+    def release_phone_line(self, body: Mapping[str, Any], *, env: Any = None,
+                           opener: Any = None) -> tuple[int, dict[str, Any]]:
+        """WP82c-2: give a business's number back when its plan ended.
+
+        200 with ``released`` False is a final answer (the web stops asking);
+        409 and 503 are worth retrying. Never the worker's own business,
+        never a line set up by hand, never another account's number.
+        """
+        business_id = str(body.get("business_id") or "").strip()
+        if not business_id:
+            return 400, {"error": "business_id_required"}
+        ended_at = body.get("ended_at")
+        if not isinstance(ended_at, (int, float)) or isinstance(ended_at, bool):
+            return 400, {"error": "ended_at_required"}
+        if self._number_pool is None or self._carrier_factory is None:
+            return 200, {"released": False, "reason": "pool_off"}
+        if not self._served_business_id:
+            return 200, {"released": False, "reason": "not_configured"}
+        if business_id == self._served_business_id:
+            return 200, {"released": False, "reason": "served_business"}
+        if self._registry.by_id(business_id) is None:
+            return 200, {"released": False, "reason": "unknown_business"}
+        account = body.get("account")
+        account = account if isinstance(account, str) and account.isalnum() else None
+        from .number_pool import PoolUnreadable, release_with_carrier
+
+        try:
+            result = release_with_carrier(self._number_pool, self._registry,
+                                          self._carrier_factory, business_id,
+                                          account=account, ended_at=float(ended_at))
+        except PoolUnreadable:
+            return 503, {"error": "pool_unreadable"}
+        except Exception as exc:  # noqa: BLE001 - unwire failed: held, retry later
+            logger.warning("number pool: release for %s failed (%s)", business_id,
+                           type(exc).__name__)
+            return 503, {"error": "release_failed"}
+        if not result.get("released"):
+            return 200, result
+        hold = datetime.fromtimestamp(result["hold_until"], timezone.utc)
+        hold_text = f"{hold:%B} {hold.day}"
+        to = body.get("owner_email")
+        if isinstance(to, str) and to.strip():
+            from .support_alert import send_owner_number_email
+
+            try:
+                send_owner_number_email(kind="on_hold", to=to, number=result["number"],
+                                        hold_until=hold_text, env=env, opener=opener)
+            except Exception:  # noqa: BLE001 - a failed email never undoes the release
+                logger.warning("number pool: on-hold email for %s failed", business_id)
+        return 200, {"released": True, "number": result["number"],
+                     "hold_until": hold.isoformat()}
+
     def _phone_line(self, record: BusinessRecord, wanted: bool) -> dict[str, Any]:
         """WP82c-carrier: the business's own number, claimed from the pool
         only when the web says it's on a trial or a paid plan. Never fails

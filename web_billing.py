@@ -57,7 +57,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
-from typing import Callable
+from typing import Any, Callable
 
 STRIPE_API_BASE = "https://api.stripe.com"
 TRIAL_PERIOD_DAYS = 14
@@ -259,6 +259,7 @@ class BillingService:
         store,
         http: Callable[..., tuple[int, dict]] | None = None,
         on_live: Callable[[str, str], None] | None = None,
+        on_ended: Callable[..., Any] | None = None,
     ) -> None:
         self._secret_key = secret_key
         self._webhook_secret = webhook_secret
@@ -269,6 +270,9 @@ class BillingService:
         # WP82c-carrier: told (owner_id, business_id) when a business's
         # plan goes trialing or active, so it can claim its number.
         self._on_live = on_live
+        # WP82c-2: told (owner_id, business_id, ended_at=...) when a
+        # business's subscription ends, so its number goes back.
+        self._on_ended = on_ended
 
     @property
     def configured(self) -> bool:
@@ -288,6 +292,33 @@ class BillingService:
         self, method: str, path: str, form: dict | None = None
     ) -> tuple[int, dict]:
         return self._http(method, path, self._secret_key, form)
+
+    def has_live_subscription(self, business: dict) -> bool | None:
+        """WP82c-2: ask Stripe, before a number goes back, whether this
+        business still has a trialing or active subscription. None when
+        Stripe can't say (not configured, unreachable): try again later."""
+        billing = business.get("billing") or {}
+        customer = str(billing.get("stripe_customer_id") or "")
+        if not customer:
+            return False if billing.get("billing_status") not in ("trialing", "active") else None
+        if not self.configured:
+            return None
+        try:
+            status, payload = self._call("GET", "/v1/subscriptions",
+                                         {"customer": customer, "status": "all", "limit": "20"})
+        except StripeUnreachable:
+            return None
+        if status != 200 or not isinstance(payload.get("data"), list):
+            return None
+        for sub in payload["data"]:
+            if not isinstance(sub, dict):
+                continue
+            meta = sub.get("metadata") if isinstance(sub.get("metadata"), dict) else {}
+            if meta.get("business_id") and meta["business_id"] != business.get("business_id"):
+                continue
+            if sub.get("status") in ("trialing", "active"):
+                return True
+        return False
 
     @staticmethod
     def _not_configured() -> tuple[int, dict]:
@@ -540,6 +571,30 @@ class BillingService:
     ) -> None:
         """Fold one subscription object into the business record."""
         billing = billing_of(business)
+        # WP82c-2: keep the record's own marks that billing_of doesn't list
+        # (the trial-used mark, the ended subscriptions); dropping them here
+        # would forget a used trial on the next Stripe update.
+        raw = business.get("billing") if isinstance(business.get("billing"), dict) else {}
+        for key in ("trial_used", "ended_subscription_ids"):
+            if key in raw:
+                billing[key] = raw[key]
+        # WP82c-2: Stripe can deliver events late and out of order. An
+        # event for a subscription that already ended, for another business,
+        # or for an old subscription while a newer one is live, changes
+        # nothing (it must never end, or revive, the current plan).
+        sub_id = str(sub.get("id") or "")
+        ended_ids = list(billing.get("ended_subscription_ids") or [])
+        if sub_id and sub_id in ended_ids:
+            return
+        meta = sub.get("metadata") if isinstance(sub.get("metadata"), dict) else {}
+        meta_business = str(meta.get("business_id") or "")
+        if meta_business and business.get("business_id") and meta_business != business["business_id"]:
+            return
+        stored = str(billing.get("stripe_subscription_id") or "")
+        if (stored and sub_id and sub_id != stored
+                and billing.get("billing_status") in ("trialing", "active", "past_due")):
+            return
+        ending = deleted or _STATUS_MAP.get(str(sub.get("status", ""))) == "canceled"
         if sub.get("customer"):
             billing["stripe_customer_id"] = sub["customer"]
         billing["stripe_subscription_id"] = sub.get("id")
@@ -572,8 +627,16 @@ class BillingService:
             billing["stripe_subscription_id"] = None
             billing["trial_end"] = None
             billing["current_period_end"] = None
+        if ending and sub_id:
+            billing["ended_subscription_ids"] = (ended_ids + [sub_id])[-10:]
         business["billing"] = billing
         self._store.save_business(owner_id, business)
+        if ending and self._on_ended is not None and business.get("business_id"):
+            try:
+                self._on_ended(owner_id, str(business["business_id"]),
+                               ended_at=datetime.now(timezone.utc).timestamp())
+            except Exception:  # noqa: BLE001 - never fail a webhook
+                pass
         if (self._on_live is not None and business.get("business_id")
                 and billing["billing_status"] in ("trialing", "active")):
             try:

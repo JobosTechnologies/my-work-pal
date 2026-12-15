@@ -425,6 +425,12 @@ class Handler(SimpleHTTPRequestHandler):
             # WP82c-carrier: the business's own phone line, if any.
             "phone_line": public_phone_line(business),
         }
+        # WP82c-2: pick up a number that arrived, or a due release, in the
+        # background (at most every 5 minutes per business).
+        try:
+            self._auth.refresh_phone_line(owner["id"], business)
+        except Exception:
+            pass
         if self._multi_business_on():
             me["businesses"] = self._auth.businesses_view(owner["id"])["businesses"]
             me["call_pin_needed"] = self._auth.call_pin_needed(owner["id"], business)
@@ -1401,6 +1407,26 @@ def _redact_query(value):
     return value
 
 
+PHONE_SWEEP_SECONDS = 30 * 60
+
+
+def start_phone_line_sweep(auth_service: AuthService, interval: float = PHONE_SWEEP_SECONDS):
+    """WP82c-2: retry due number releases for owners who never come back."""
+    import threading
+
+    stop = threading.Event()
+
+    def loop() -> None:
+        while not stop.wait(interval):
+            try:
+                auth_service.sweep_phone_lines()
+            except Exception:
+                pass
+
+    threading.Thread(target=loop, name="phone-line-sweep", daemon=True).start()
+    return stop
+
+
 def make_server(port: int, auth_service: AuthService | None = None) -> ThreadingHTTPServer:
     server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     server.auth_service = auth_service or AuthService(WebAuthConfig.from_env())  # type: ignore[attr-defined]
@@ -1413,4 +1439,5 @@ if __name__ == "__main__":
     # WP50: say plainly, at boot, when no owner can reach the worker.
     for line in server.auth_service.mapping_warnings():  # type: ignore[attr-defined]
         print(f"WARNING worker mapping: {line}", file=sys.stderr, flush=True)
+    start_phone_line_sweep(server.auth_service)  # type: ignore[attr-defined]
     server.serve_forever()

@@ -112,7 +112,7 @@ class NumberPool:
     def entry_for(self, business_id: str) -> tuple[str, dict] | None:
         for number, entry in self.entries().items():
             if (entry.get("business_id") == business_id
-                    and entry.get("state") in ("claiming", "held")):
+                    and entry.get("state") in ("claiming", "held", "releasing")):
                 return number, entry
         return None
 
@@ -153,9 +153,11 @@ class NumberPool:
         with _locked(self.path):
             data = self._read()
             for number, entry in data.items():
-                if (entry.get("business_id") == record.business_id
-                        and entry.get("state") in ("claiming", "held")):
-                    return entry["state"], number
+                if entry.get("business_id") == record.business_id:
+                    if entry.get("state") in ("claiming", "held"):
+                        return entry["state"], number
+                    if entry.get("state") == "releasing":
+                        return "busy", number
             account = str(getattr(record, "account", "") or "")
             if account:
                 holding = sum(1 for e in data.values()
@@ -174,7 +176,7 @@ class NumberPool:
                 if any(r.number and numbers_match(number, r.number) for r in others):
                     continue  # one number, one business: never hand out a used one
                 data[number] = {"state": "claiming", "business_id": record.business_id,
-                                "account": account, "since": now}
+                                "account": account, "since": now, "wanted_at": now}
                 self._write(data)
                 return "claiming", number
             return "pending", None
@@ -199,29 +201,106 @@ class NumberPool:
             self._write(data)
             return saved
 
-    def release(self, business_id: str, registry: Any, unwire: Callable[[str], None]) -> str | None:
-        """Operator release (rollback): unwire first (rule, then trunk), then
-        clear the registry's number and caller ID, then cool for 90 days. If
-        unwiring fails the number stays held, never reissued."""
+    def business_lock(self, business_id: str):
+        """One claim or release per business at a time, across processes
+        (WP82c-2), held through the LiveKit calls. Order: business, pool,
+        registry."""
+        return _locked(Path(f"{self.path}.{business_id}"))
+
+    def stamp_wanted(self, business_id: str) -> None:
+        """Mark that a live plan asked for this business's number now: a
+        release decided before this moment is stale and refused."""
         with _locked(self.path):
             data = self._read()
-            found = [(n, e) for n, e in data.items()
-                     if e.get("business_id") == business_id
-                     and e.get("state") in ("claiming", "held")]
-        if not found:
-            return None
-        number, _entry = found[0]
-        unwire(number)  # raises on failure: nothing below runs
-        with _locked(self.path):
-            data = self._read()
-            record = registry.by_id(business_id)
-            if record is not None and record.number and numbers_match(record.number, number):
-                registry.register(dataclasses.replace(record, number="", caller_id=""))
-            entry = data.get(number) or {}
-            entry.update(state="cooling", cooling_until=self._clock() + COOLING_SECONDS)
-            data[number] = entry
-            self._write(data)
-        return number
+            for number, entry in data.items():
+                if (entry.get("business_id") == business_id
+                        and entry.get("state") in ("claiming", "held")):
+                    entry["wanted_at"] = self._clock()
+                    data[number] = entry
+                    self._write(data)
+                    return
+
+    def release(self, business_id: str, registry: Any, unwire: Callable[[str], None], *,
+                account: str | None = None, ended_at: float | None = None) -> dict[str, Any]:
+        """Give a business's number back (plan ended, or the operator).
+
+        Unwire first (rule, then trunk); then clear the record's number and
+        caller ID; then cool for 90 days. A refusal is final (``released``
+        False with a reason); an unwire failure raises and the number stays
+        held, never reissued. Never touches a line set up by hand.
+        """
+        with self.business_lock(business_id):
+            with _locked(self.path):
+                data = self._read()
+                found = [(n, e) for n, e in data.items()
+                         if e.get("business_id") == business_id
+                         and e.get("state") in ("claiming", "held", "releasing")]
+                if not found:
+                    self._drop_waiting(data, business_id)
+                    return {"released": False, "reason": "nothing_held"}
+                number, entry = found[0]
+                if account and entry.get("account") and entry["account"] != account:
+                    return {"released": False, "reason": "account_mismatch"}
+                if ended_at is not None and float(entry.get("wanted_at") or 0) > float(ended_at):
+                    return {"released": False, "reason": "stale"}
+                record = registry.by_id(business_id)
+                if record is not None and record.number and not numbers_match(record.number, number):
+                    return {"released": False, "reason": "hand_made"}
+                previous = entry.get("state")
+                entry["state"] = "releasing"
+                data[number] = entry
+                self._write(data)
+            try:
+                unwire(number)
+            except Exception:
+                with _locked(self.path):
+                    data = self._read()
+                    entry = data.get(number) or {}
+                    entry["state"] = "held" if previous == "releasing" else previous
+                    data[number] = entry
+                    self._write(data)
+                raise
+            with _locked(self.path):
+                data = self._read()
+                with file_lock(registry.path):
+                    record = registry.by_id(business_id)
+                    if record is not None and record.number and numbers_match(record.number, number):
+                        registry.register(dataclasses.replace(record, number="", caller_id=""))
+                hold_until = self._clock() + COOLING_SECONDS
+                entry = data.get(number) or {}
+                entry.update(state="cooling", cooling_until=hold_until)
+                data[number] = entry
+                self._drop_waiting(data, business_id)
+                self._write(data)
+        return {"released": True, "number": number, "hold_until": hold_until}
+
+    @staticmethod
+    def _drop_waiting(data: dict, business_id: str) -> None:
+        """Commit 3 keeps a waiting list in the file; nothing to drop yet."""
+        return None
+
+
+def release_with_carrier(pool: NumberPool, registry: Any, carrier_factory: Callable[[], Any],
+                         business_id: str, **kwargs: Any) -> dict[str, Any]:
+    """Release through the carrier: rule first, then trunk; bounded wait."""
+    def unwire(number: str) -> None:
+        async def _go() -> None:
+            carrier = carrier_factory()
+            try:
+                await asyncio.wait_for(
+                    carrier.release_number(business_id=business_id, number=number),
+                    CLAIM_TIMEOUT_SECONDS)
+            finally:
+                closer = getattr(carrier, "aclose", None)
+                if closer is not None:
+                    try:
+                        await closer()
+                    except Exception:  # noqa: BLE001
+                        pass
+
+        _run(_go())
+
+    return pool.release(business_id, registry, unwire, **kwargs)
 
 
 def pool_number_not_held_by(number: str, business_id: str, env: Any = None) -> bool:
@@ -254,6 +333,27 @@ def assign(pool: NumberPool, registry: FileBusinessRegistry,
     stands: ``held`` (with the number), ``pending`` (none free yet, or a claim
     to retry) or ``refused`` (with a reason). Signup goes on either way."""
     try:
+        lock = pool.business_lock(record.business_id)
+        lock.__enter__()
+    except Exception:  # noqa: BLE001
+        return {"status": "pending"}
+    try:
+        result = _assign_locked(pool, registry, carrier_factory, record,
+                                low_pool_alert=low_pool_alert)
+        if result.get("status") == "held":
+            try:
+                pool.stamp_wanted(record.business_id)
+            except Exception:  # noqa: BLE001
+                pass
+        return result
+    finally:
+        lock.__exit__(None, None, None)
+
+
+def _assign_locked(pool: NumberPool, registry: FileBusinessRegistry,
+                   carrier_factory: Callable[[], Any], record: BusinessRecord, *,
+                   low_pool_alert: Callable[[int], None] | None = None) -> dict[str, Any]:
+    try:
         own = pool.entry_for(record.business_id)
         current = registry.by_id(record.business_id) or record
         if current.number and (own is None or not numbers_match(current.number, own[0])):
@@ -267,6 +367,8 @@ def assign(pool: NumberPool, registry: FileBusinessRegistry,
     except Exception:  # noqa: BLE001
         logger.exception("number pool: reserve failed for %s", record.business_id)
         return {"status": "pending"}
+    if state == "busy":
+        return {"status": "pending"}  # being released right now: try again later
     if state == "refused":
         logger.warning("number pool: %s refused (%s)", record.business_id, value)
         return {"status": "refused", "reason": value}
@@ -390,9 +492,9 @@ def main(argv: list[str] | None = None) -> int:
 
             _run(_go())
 
-        released = pool.release(args.business_id, FileBusinessRegistry(registry_path), unwire)
-        print("Nothing held for that business." if released is None
-              else f"Released {released}; it cools for 90 days.")
+        result = pool.release(args.business_id, FileBusinessRegistry(registry_path), unwire)
+        print(f"Released {last_two(result['number'])}; it cools for 90 days."
+              if result.get("released") else f"Not released: {result.get('reason')}.")
         return 0
     except PoolUnreadable:
         print("The pool file can't be read; fix it before changing anything.",
