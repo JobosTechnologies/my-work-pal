@@ -416,6 +416,31 @@ class OwnCallerId:
                 return fresh or record
             return self._save(fresh, {**fresh.own_caller_id, "verified": {**cur, "email": email}})
 
+    def _calls_from(self, record: Any) -> str:
+        """The number WorkPal calls this owner from today ("" for none)."""
+        from .scheduler_driver import outbound_caller_id
+
+        try:
+            number, how = outbound_caller_id(record, self._env)
+        except Exception:  # noqa: BLE001
+            return ""
+        return (number or "") if how in ("own", "calling_line", "verified_own") else ""
+
+    def _workspace_email(self, record: Any) -> str:
+        """WP82c-8c: the owner's address from the business's own workspace,
+        for a number verified before WP82c-8b kept one."""
+        try:
+            import yaml  # noqa: PLC0415
+
+            path = Path(str(getattr(record, "workspace_root", "") or "")) / "company.yaml"
+            if not getattr(record, "workspace_root", "") or not path.is_file():
+                return ""
+            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            email = ((data.get("user") or {}) if isinstance(data, dict) else {}).get("email")
+            return email.strip()[:254] if isinstance(email, str) and "@" in email else ""
+        except Exception:  # noqa: BLE001
+            return ""
+
     def _save(self, record: Any, own: dict) -> Any:
         return self._registry.register(replace(record, own_caller_id=own))
 
@@ -492,6 +517,10 @@ class OwnCallerId:
                 pending.get("started_at", 0)) < PENDING_SECONDS else ""),
             "lapsed_at": float(own.get("lapsed_at") or 0),
             "lapsed_why": str(own.get("lapsed_why") or ""),
+            # WP82c-8c: the app says which number and why, and the number
+            # WorkPal really calls from now ("" when it won't call).
+            "lapsed_number": str(own.get("lapsed_number") or ""),
+            "calls_from": self._calls_from(record),
             "pending_method": (pending or {}).get("method", "call"),
             "held_until": self._limits.held_until(
                 now, record.business_id, str((pending or verified or {}).get("number") or "")),
@@ -694,7 +723,7 @@ class OwnCallerId:
             cur = (fresh.own_caller_id or {}).get("verified") if fresh else None
             if not isinstance(cur, dict) or not _same(cur.get("number"), number):
                 return False  # changed meanwhile
-            email = str(cur.get("email") or "")
+            email = str(cur.get("email") or "") or self._workspace_email(fresh)
             after = self._save(fresh, {"lapsed_at": now, "lapsed_number": number,
                                        "lapsed_why": why})
         logger.info("own caller id: %s needs confirming for %s (%s)", last2(number),

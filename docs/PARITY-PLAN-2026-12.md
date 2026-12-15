@@ -3994,8 +3994,40 @@ case is shown only with a backdated test record.
 | Gap | WP | Date |
 |---|---|---|
 | Text-message codes | WP82c-8b follow-up | when RoseDen confirms US texting registration |
-| The app says why (a year, a new phone), and the phone-change screen warns "Your business number will need verifying again." | WP82c-8c | target 2027-02-15, the owner to confirm the 2027-01-15 base date |
-| An owner who changes their login email and never opens Settings gets the lapse email at the old address | WP82c-8c | target 2027-02-15, the owner to confirm the 2027-01-15 base date |
+| The app says why (a year, a new phone), and the phone-change screen warns "Your business number will need verifying again." | WP82c-8c | built 2026-12-15 (below) |
+| An owner who changes their login email and never opens Settings gets the lapse email at the old address | WP82c-8c | closed 2026-12-15: the app never changes the login email (Google or Microsoft sign-in; written once at first sign-in). The remaining case is a number verified before WP82c-8b with no stored address; it falls back to `user.email` in the business's company.yaml, which the web's provisioning writes from the owner's sign-in email. MetaMuse confirms no such record is left without an address |
+| The 2026-12-15 test call's brief said it could not reach the owner's email (reading Gmail, not sending) | WP84 | target 2026-12-22; MetaMuse first confirms from the worker log which source failed, the PM confirms the date |
+
+### WP82c-8c: the app says which number and why (built 2026-12-15, not proven)
+
+- Settings names the number and the reason: "It's been a year since you
+  verified (609) 555-0131, so it needs verifying again.", "You changed your
+  mobile number, so …", or "The phone company WorkPal uses can no longer
+  confirm … is yours, …". The reason now comes before the "Verify again"
+  button.
+- Then what happens until it's verified, from the worker's own call-routing
+  rule: "Until then, WorkPal calls you from its own line, (609) 555-0148." or,
+  when there is no number to call from, "Until then, WorkPal won't call you."
+  The old line claimed "WorkPal's line" even when there was none.
+- The setup screen warns under the mobile field once a full, different number
+  is typed: "Changing your mobile means verifying your business number again
+  in Settings before WorkPal calls you from it." The
+  web keeps only a yes/no on the business (never the number), set by a
+  successful code check, a status read or a removal.
+- A number verified before WP82c-8b (no stored address) now gets its lapse
+  email at the owner's address from the business's own workspace.
+
+**Deploy:** after #81: worker, then web (a new web on an old worker would
+say "won't call" wrongly). No new variables; same `MWP_OWN_CALLER_ID` switch.
+RoseDen confirms the pilot never shows the own-number card.
+**Rollback:** web first, then worker; or unset `MWP_OWN_CALLER_ID`.
+**Proof (MetaMuse, staging, with #81's proof):** after the phone change,
+Settings names the number, says "You changed your mobile number" and names
+the fallback number; typing a new mobile in setup shows the warning before
+saving. Unset `MWP_CALLING_LINE_NUMBER` on staging for one check: the line
+says WorkPal won't call. Then set `MWP_CALLING_LINE_NUMBER` back (staging
+only, never railway-worker). MetaMuse lists any number verified before
+WP82c-8b and whether its company.yaml has `user.email`.
 
 ### WP82c-5: a plan set to cancel, and two retry fixes (built 2026-12-14, not proven)
 
@@ -4063,7 +4095,7 @@ WP70, WP71, WP72, WP73, WP76, WP77: direct paths, alongside Phase A
 
 | For | What |
 |---|---|
-| Outbound calls | Telnyx account sitting: upgrade the account off the trial allowance so outbound calls stop failing with SIP 403. Not a code fix |
+| Outbound calls | Done 2026-12-15: the Telnyx account is paid, and a test call rang the owner's handset from the 732 number. Open from that call: the brief could not read the owner's email (gap row, WP84) |
 | Composio bridge | A Composio account owned by JobOS; `COMPOSIO_API_KEY` on railway-worker; Composio's retention and training terms confirmed; privacy policy names Composio as a processor |
 | WP66a | Done |
 | WP66b | Operator sitting: MCP on for "JobOS Pilot"; `MWP_ACTIVEPIECES_MCP_TOKEN` on railway-worker; Google secret re-entered in the hub, then the old Nov 27 secret deleted; decide whether to upgrade 0.82.0 |

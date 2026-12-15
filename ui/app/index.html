@@ -2520,8 +2520,8 @@ Sample Co</div>
               <div class="settings-row"><label class="settings-row__label" for="own-number-code-input">Code</label><input class="settings-control" id="own-number-code-input" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="\d{6}" aria-describedby="own-number-msg"></div>
               <div class="account-actions"><button class="mwp-btn mwp-btn--primary" type="button" id="own-number-confirm">Confirm</button> <button class="mwp-btn mwp-btn--secondary" type="button" id="own-number-new">Send a new code</button></div>
             </div>
-            <div class="account-actions" id="own-number-again" hidden><button class="mwp-btn mwp-btn--secondary" type="button" id="own-number-reverify">Verify again</button></div>
             <p class="settings-saved" id="own-number-msg" role="status" aria-live="polite" tabindex="-1"></p>
+            <div class="account-actions" id="own-number-again" hidden><button class="mwp-btn mwp-btn--secondary" type="button" id="own-number-reverify">Verify again</button></div>
           </div>
           <div class="settings-row" id="call-pin-card" hidden><p class="settings-note" id="call-pin-text"></p><a class="mwp-btn mwp-btn--secondary" id="call-pin-go" href="#pin-section">Set call PIN</a></div>
           <div class="account-actions" id="biz-add-settings-row" hidden><button class="mwp-btn mwp-btn--secondary" type="button" id="biz-add-settings" aria-haspopup="dialog" aria-controls="biz-dialog">+ Add another business</button></div>
@@ -8176,6 +8176,24 @@ Sample Co</div>
         .catch(function(){ return { status: 'error' }; });
     }
     function line(){ return state && state.calling_line ? ' ' + pretty(state.calling_line) : ''; }
+    // WP82c-8c: which number, why, and what WorkPal does until it's checked.
+    function lapseLine(){
+      var n = state.lapsed_number || state.verified_number;
+      var num = n ? (pretty(n) || n) : 'your business number';
+      var why = state.lapsed_why === 'year'
+        ? "It's been a year since you verified " + num + ', so it needs verifying again.'
+        : state.lapsed_why === 'phone'
+          ? 'You changed your mobile number, so ' + num + ' needs verifying again.'
+          : state.lapsed_why === 'carrier'
+            ? 'The phone company WorkPal uses can no longer confirm ' + num + ' is yours, so it needs verifying again.'
+            : num.charAt(0).toUpperCase() + num.slice(1) + ' needs verifying again.';
+      var until = !state.calls_from
+        ? " Until then, WorkPal won't call you."
+        : state.calls_from === state.calling_line
+          ? ' Until then, WorkPal calls you from its own line, ' + (pretty(state.calls_from) || state.calls_from) + '.'
+          : ' Until then, WorkPal calls you from ' + (pretty(state.calls_from) || state.calls_from) + '.';
+      return why + until;
+    }
     function render(){
       if (!state) return;
       var planNote = document.getElementById('own-number-plan');
@@ -8203,7 +8221,7 @@ Sample Co</div>
       } else if (state.pending_number) {
         say('Type the code we ' + (state.pending_method === 'sms' ? 'texted' : 'called') + ' to ' + pretty(state.pending_number) + '.');
       } else if ((state.verified_number && !state.in_use) || (state.lapsed_at && !state.verified_number)) {
-        say('Your number needs checking again. Until then, WorkPal calls you from' + (line() || " WorkPal's line") + '.', true);
+        say(lapseLine(), true);
         again.hidden = false;
       } else {
         say('');

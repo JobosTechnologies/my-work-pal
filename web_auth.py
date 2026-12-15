@@ -3619,6 +3619,8 @@ class AuthService:
         if not _number_wanted(business) and action != "remove":
             # Removing stays open whatever the plan: an owner can always
             # withdraw their own number.
+            self._note_own_number(owner_id, str(business.get("business_id") or ""),
+                                  "off", {})
             if action == "status":
                 return 200, {"available": False, "reason": "plan_needed"}
             return 200, {"status": "plan_needed"}
@@ -3648,12 +3650,38 @@ class AuthService:
             return self._unreachable("workspace_not_reachable")
         if status in (403, 404, 409):
             # Off, not allowlisted, another account, or the pilot: one answer.
+            self._note_own_number(owner_id, business_id, "off", {})
             if action == "status":
                 return 200, {"available": False, "reason": "not_available"}
             return 200, {"status": "not_available"}
         if status != 200 or not isinstance(answer, dict):
             return self._unreachable("workspace_api_error")
+        self._note_own_number(owner_id, business_id, action, answer)
         return 200, answer
+
+    def _note_own_number(self, owner_id: str, business_id: str, action: str,
+                         answer: dict) -> None:
+        """WP82c-8c: keep a yes/no on the business record (never the number)
+        so the setup screen can warn that a new mobile means verifying the
+        business number again."""
+        if action == "verify" and answer.get("status") == "verified":
+            has = True
+        elif action == "remove" and answer.get("status") == "removed":
+            has = False
+        elif action == "status":
+            has = (bool(answer.get("available")) and bool(answer.get("verified_number"))
+                   and bool(answer.get("in_use")))
+        elif action == "off":  # plan ended, switched off, or not this account's
+            has = False
+        else:
+            return
+        try:
+            self.store.update_business_keys(
+                owner_id, business_id,
+                lambda cur: ({"own_number_verified": has}
+                             if bool(cur.get("own_number_verified")) != has else None))
+        except Exception as exc:  # noqa: BLE001 - only a hint for the setup screen
+            _log.warning("own number note failed (%s)", type(exc).__name__)
 
     def routines_for(self, owner_id: str) -> tuple[int, dict]:
         """(status, payload) for GET /api/routines."""
@@ -3962,6 +3990,8 @@ def _public_wizard_state(business: dict) -> dict:
         "wizard": public,
         "pin_set": bool(business.get("pin_hash")),
         "wizard_complete": bool(wizard.get("wizard_complete")),
+        # WP82c-8c: a new mobile means the business number is verified again.
+        "own_number_verified": bool(business.get("own_number_verified")),
         # WP44: where the worker provisioning stands — "done" only
         # when the worker has the business; anything else and the
         # wizard shows its still-finishing state instead of claiming
