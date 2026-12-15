@@ -46,6 +46,12 @@ from pathlib import Path
 from typing import Any, Protocol
 
 
+class OutboundRefused(RuntimeError):
+    """An outbound call refused before dialling (WP82b-2a). Here, not in the
+    worker, so the scheduler can tell a refusal from a failed dial without
+    importing LiveKit (WP82b-3)."""
+
+
 def _digits(number: str | None) -> str:
     return "".join(ch for ch in (number or "") if ch.isdigit())
 

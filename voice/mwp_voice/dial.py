@@ -39,6 +39,12 @@ def main(argv: list[str] | None = None) -> int:
         help="the number to ring, in E.164 form, e.g. +15550101010",
     )
     parser.add_argument(
+        "--business-id",
+        default=None,
+        help="the business this call is for (needed when the owner's phone "
+        "serves two or more businesses; the business's own id from the registry)",
+    )
+    parser.add_argument(
         "--reason",
         default="",
         help="why this call is being placed (recorded with the call; "
@@ -46,7 +52,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     try:
-        result = place_outbound_call(args.to, reason=args.reason)
+        business_id = (args.business_id or "").strip()
+        extra = {"business_id": business_id} if business_id else {}
+        result = place_outbound_call(args.to, reason=args.reason, **extra)
     except RuntimeError as exc:
         print(f"Outbound call not placed: {exc}", file=sys.stderr)
         return 2

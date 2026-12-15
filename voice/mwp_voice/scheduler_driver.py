@@ -39,7 +39,9 @@ answered and one that raises means it was not. A raise is also
 written to the log as a ``driver`` / ``dial_failed`` entry with the
 error, alongside the planner outcome it produced — a broken trunk
 reads as "no answer" to the retry rules (their caps bound the cost)
-but is never hidden. The ``voicemail`` outcome stays where WP20 put
+but is never hidden. A call refused before dialling (nothing rang:
+WP82b-3) is a ``driver`` / ``dial_refused`` entry instead, written once a
+day per call kind. The ``voicemail`` outcome stays where WP20 put
 it: recorded by the conversation layer, which owns the "connected
 but nobody spoke" signal; the driver cannot see it and does not
 fake it.
@@ -115,6 +117,7 @@ _SCRIPTS = Path(__file__).resolve().parent.parents[1] / "shared" / "scripts"
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
 
+from .business_registry import OutboundRefused
 from .call_brain import known_people_from_config, score_candidates
 from .scheduler import (
     MAX_ATTEMPTS,
@@ -288,6 +291,24 @@ class SchedulerDriver:
         """
         try:
             return await self._dial_number(reason, metadata=metadata)
+        except OutboundRefused as exc:
+            # WP82b-3: refused before dialling (nothing rang). A setup
+            # problem, not a failed dial: logged once a day per call kind,
+            # never once per window. The planner's own attempt limits still
+            # apply, as for any unanswered call.
+            already = any(
+                e.get("kind") == "driver" and e.get("action") == "dial_refused"
+                and e.get("call_kind") == kind
+                and str(e.get("ts", "")).startswith(now.date().isoformat())
+                for e in self.planner.log.entries()
+            )
+            if not already:
+                self.planner.log.append(
+                    "driver", "dial_refused", f"{kind} call refused before dialling: {exc}",
+                    now, call_kind=kind, **({"item_id": item_id} if item_id else {}),
+                )
+                logger.warning("scheduler driver: %s call refused before dialling: %s", kind, exc)
+            return None
         except Exception as exc:  # a failed dial must never crash the tick
             extra = {"item_id": item_id} if item_id else {}
             self.planner.log.append(

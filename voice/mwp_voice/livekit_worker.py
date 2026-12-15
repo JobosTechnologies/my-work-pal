@@ -140,6 +140,7 @@ from .item_watch import ItemWatch
 from .business_registry import (
     BusinessRecord,
     FileBusinessRegistry,
+    numbers_match,
     routing_log_for,
 )
 from .business_services import _same_dir, env_for_other_business
@@ -440,8 +441,7 @@ def call_tts_for(business: BusinessRecord | None, config: Any, *, strict: bool,
     return voice
 
 
-class OutboundRefused(RuntimeError):
-    """An outbound call refused before dialling (WP82b-2a)."""
+from .business_registry import OutboundRefused  # noqa: E402,F401  (WP82b-3: shared with the scheduler)
 
 
 def outbound_refusal(to_number: str, business_id: str | None, *,
@@ -451,12 +451,24 @@ def outbound_refusal(to_number: str, business_id: str | None, *,
     Multi-business on, with a registry: a business id that names no
     business, or no id to a phone two or more businesses share. Refused
     before anything rings; the answering worker's hang-up is the backstop.
+
+    WP82b-3: with a registry, a call that names a business (the scheduler's,
+    or ``dial.py --business-id``) must ring that business's own owner phone,
+    switch on or off: a wrong id or a wrong number never opens one business
+    for another's phone.
     """
-    if not strict or registry is None:
+    if registry is None:
         return None
     try:
         if business_id:
-            return None if registry.by_id(business_id) is not None else "unknown_business"
+            record = registry.by_id(business_id)
+            if record is None:
+                return "unknown_business"
+            if not numbers_match(to_number, record.owner_phone):
+                return "business_mismatch"
+            return None
+        if not strict:
+            return None
         if len(registry.owners_sharing(to_number)) > 1:
             return "shared_phone"
     except Exception:  # noqa: BLE001 - an unreadable registry can't vouch for anyone
@@ -2263,6 +2275,7 @@ async def place_outbound_call_async(
             "outbound call refused before dialling: "
             + {"unknown_business": "the business id names no business",
                "registry_unreadable": "the business registry can't be read",
+               "business_mismatch": "that number isn't this business's owner phone",
                }.get(refusal, "this phone belongs to more than one business; name the business"))
     if caller_id:
         config = replace(config, caller_id=caller_id)

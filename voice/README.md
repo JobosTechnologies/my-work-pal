@@ -208,7 +208,9 @@ a quiet no-op (no planner calls, no log entries, no error loop), and
 hold. Outcomes at this layer are the SIP layer's truth — the dial
 waits for an answer, so a returned dial is "answered" and a raised
 one is "no answer", with the technical error also logged as a
-`driver` / `dial_failed` entry; the `voicemail` outcome remains the
+`driver` / `dial_failed` entry (a call refused before dialling, when
+nothing rang, is one `driver` / `dial_refused` entry a day per call kind,
+WP82b-3); the `voicemail` outcome remains the
 conversation layer's to record, for the reason given above. The
 worker starts the driver from `main()` on its own thread with its
 own event loop, behind a guard that logs and swallows any start

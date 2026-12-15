@@ -2758,10 +2758,11 @@ Order (product, program and security reviews of the plan, 2026-12-13):
 | WP82a-3a | The app: every request bound to one business, the stale-page refusal, the safety checks, add and switch, a plain switcher, the owner's A/B release test over real HTTP | `MWP_MULTI_BUSINESS` | built 2026-12-13 |
 | WP82a-3b | The polished switcher, business labels on approval cards, the prefilled wizard and the "same PIN" choice | `MWP_MULTI_BUSINESS` | the week of 2026-12-21 |
 | WP82d | Daily brief, Slack, meeting chat and the meeting bot per business | `MWP_MULTI_BUSINESS` | the week of 2027-01-04 |
-| WP82b | Calls pick the business: caller ID only a hint, "which business?" after the caller is verified, an ambiguous number never guessed; one app voice room per business | `MWP_MULTI_BUSINESS` | the week of 2027-01-11 |
-| WP82c | Phone verification by code (a short call first; text needs 10DLC) and the duplicate guard, both dark and released together | `MWP_PHONE_VERIFY`, `MWP_PHONE_GUARD` | the week of 2027-01-18 |
+| WP82b | Calls pick the business: the business is known from the number called (owner decision 2026-12-14: one number per business); an ambiguous number is never guessed; one app voice room per business | `MWP_MULTI_BUSINESS` | the week of 2027-01-11 |
+| WP82c | To be re-planned under the owner's simplicity rule (2026-12-14): the duplicate guard applies to business numbers (one number, one business); phone verification by code shrinks to what that rule needs | `MWP_PHONE_VERIFY`, `MWP_PHONE_GUARD` | the week of 2027-01-18 |
 
-`MWP_MULTI_BUSINESS` stays unset in production until WP82a, WP82d and
+`MWP_MULTI_BUSINESS` stays unset in production until WP82c-carrier (each
+business's own number, now the critical path) and until WP82a, WP82d and
 WP82b have all landed and the owner has answered whether each added
 business gets its own trial; it may be set on staging only.
 
@@ -3106,8 +3107,10 @@ brief."). WorkPal never guesses a business from the owner's phone number.
 Off: exactly as today, except one always-on fix (below).
 
 **What changed:**
-- **No guessing (flag on).** One owner registers the same mobile for each
-  business, so a phone alone can't say which is meant. An outbound job with
+- **No guessing (flag on).** An owner's one mobile is their own contact for
+  each of their businesses (the business itself is known from its own number,
+  owner decision 2026-12-14), so the owner's phone alone can't say which
+  business an outbound call is for. An outbound job with
   no business id to a shared phone opens nothing, logs `outbound_unrouted`
   and hangs up. It never falls back to the worker's own workspace (the
   pilot). A business id that names no business is refused, not re-guessed
@@ -3167,10 +3170,10 @@ one-business account's morning line is word for word as today. It stays
 
 | Gap | WP | Date |
 |---|---|---|
-| Calling in on a shared line still trusts caller ID; the keypad PIN before anything private (`MWP_SHARED_LINE_PIN`, own security review) | WP82b-2b | the week of 2027-01-18 |
-| Picking or switching business on a call ("switch to Bella Salon") | WP82b-3 | the week of 2027-01-25 |
-| Caller ID still counts as sign-in on one-business accounts, the pilot included (the owner brief says it never should) | owner's answer asked by 2026-12-21; WP82b-2b sets `SHARED_LINE_SCOPE` | the week of 2027-01-18 |
-| An added business has no phone line of its own; its calls show the pilot's number, so a callback reaches the pilot | WP82c-carrier | target the week of 2027-02-01, confirm with RoseDen |
+| Calling in on a shared line still trusts caller ID; the keypad PIN before anything private (`MWP_SHARED_LINE_PIN`, own security review) | WP82b-2b built (PR #71), kept off by the owner's decision of 2026-12-14 | safety net only |
+| Picking or switching business on a call ("switch to Bella Salon") | cut by the owner's decision of 2026-12-14: each business has its own number | not scheduled |
+| The number called says which business, not who is calling: a caller who fakes the owner's caller ID can hear the brief (approvals still need the PIN) | open: the product manager frames it for the owner (accept, or a fix) | 2026-12-21 |
+| An added business has no phone line of its own; its calls show the pilot's number, so a callback reaches the pilot (the owner's one-number-per-business rule depends on this) | WP82c-carrier | target the week of 2027-02-01, confirm with RoseDen |
 | A second business's calls speak in the deployment's voice (`MWP_TTS_VOICE`), not its own choice | WP82b-2a (built 2026-12-14, not proven) | the week of 2027-01-18 |
 | With the flag off, an outbound job with no business id still takes the first business that matches the phone | WP82b-2 (production switch-on, RoseDen) | the week of 2027-01-18 |
 | Routing-log lines written before WP82b-1 still hold full phone numbers | RoseDen purge on the volume | the week of 2026-12-21 |
@@ -3224,14 +3227,22 @@ so they stay "built, not proven" until then.
 
 | Gap | WP | Date |
 |---|---|---|
-| Calling in on a shared line still trusts caller ID; the keypad unlock (`MWP_SHARED_LINE_PIN`) has its own security review | WP82b-2b (built 2026-12-14, see below) | the week of 2027-01-18 |
-| A business with no call PIN can't call in on a shared line once the unlock is on (the app card ships with it) | WP82b-2b (built 2026-12-14) | the week of 2027-01-18 |
-| A stranger with a spoofed caller ID could pause calling in for a while (bounded by the security review's ceiling) | WP82d phone verification | the week of 2027-01-25 |
+| Calling in on a shared line still trusts caller ID; the keypad unlock (`MWP_SHARED_LINE_PIN`) has its own security review | WP82b-2b (PR #71), dark safety net by the owner's decision of 2026-12-14 | not scheduled |
+| A business with no call PIN can't call in on a shared line once the unlock is on (the app card ships with it) | WP82b-2b (PR #71), dark safety net by the owner's decision of 2026-12-14 | not scheduled |
+| A stranger with a spoofed caller ID could pause calling in for a while (bounded by the security review's ceiling) | WP82b-2b (PR #71), only if switched on | not scheduled |
 | Keypad unlock and the inbound checks can't be proven on a real call until there's a staging number | WP82c-carrier / RoseDen staging number | the week of 2027-02-01, confirm with RoseDen |
-| With the switch on, an operator can't place a manual `dial.py` call to a phone two businesses share (no `--business-id` option yet) | WP82b-3 | the week of 2027-01-25 |
-| A scheduled call refused before dialling is logged as `dial_failed` and retried each window instead of `dial_refused` once | WP82b-3 | the week of 2027-01-25 |
+| With the switch on, an operator can't place a manual `dial.py` call to a phone two businesses share (no `--business-id` option yet) | WP82b-3 (built 2026-12-14) | done |
+| A scheduled call refused before dialling is logged as `dial_failed` and retried each window instead of `dial_refused` once | WP82b-3 (built 2026-12-14) | done |
 
-### WP82b-2b: calling in on a shared line needs the keypad PIN (built 2026-12-14, not proven)
+### WP82b-2b: calling in on a shared line needs the keypad PIN (built 2026-12-14, not proven; dark safety net)
+
+**Owner decision, 2026-12-14:** every business has its own phone number. The
+system knows the business from the number called, and the owner calls and
+talks naturally. One number shared by two businesses is an owner-choice edge
+case, not a design center. So this WP (PR #71) stays built and **off** as a
+safety net only; nothing more is built on it. Its two open questions (keypad
+PIN on every account; whether talking counts as a wrong try) are closed as
+moot.
 
 **Owner outcome:** when one mobile belongs to two or more businesses on the
 same account and the owner calls in, the call opens locked: "Hello, this is
@@ -3244,12 +3255,8 @@ unlock a call.
 **Switch:** `MWP_SHARED_LINE_PIN=1` on the worker (enforces) and the web
 (shows the "Set call PIN" card only). The worker ignores it, with one startup
 warning, unless `MWP_MULTI_BUSINESS=1` and `MWP_BUSINESS_REGISTRY` are set.
-Two settings wait on the owner's answers, asked by 2026-12-21; **the switch
-stays off until both are answered**:
-- `UNLOCK_TALK_COUNTS = False`: talking before the PIN is typed is not a wrong
-  try (product recommends no).
-- `SHARED_LINE_SCOPE = "shared"`: only lines two or more businesses on one
-  account share; `"all"` would lock every inbound call, the pilot included.
+The switch stays off (owner decision above). Built as
+`UNLOCK_TALK_COUNTS = False` and `SHARED_LINE_SCOPE = "shared"`.
 
 **Limits:** 5 wrong tries in 30 minutes pause calling in for 30 minutes; the
 third pause within 24 hours holds it until the owner resets their PIN in the
@@ -3292,16 +3299,59 @@ WP82c-carrier.
 
 | Gap | WP | Date |
 |---|---|---|
-| The keypad unlock can't be proven on a real call until there's a staging SIP number | WP82c-carrier / RoseDen staging number | the week of 2027-02-01, confirm with RoseDen |
-| Whether every inbound call (pilot included) needs the keypad PIN | owner's answer asked by 2026-12-21; one setting (`SHARED_LINE_SCOPE`) | 2026-12-21 |
-| Whether talking before the PIN counts as a wrong try | owner's answer asked by 2026-12-21; one setting (`UNLOCK_TALK_COUNTS`) | 2026-12-21 |
-| A stranger spoofing the owner's caller ID can still pause calling in for 30 minutes at a time (bounded; app approvals unaffected) | WP82d phone verification | the week of 2027-01-25 |
-| Businesses registered before this WP stand alone for calling in until they're provisioned again | WP82b-3 (one-time backfill) | the week of 2027-01-25 |
-| A PIN spoken as words ("two four six…") isn't removed from a message; only digits are | WP82b-3 | the week of 2027-01-25 |
-| The phone hash in `call-unlock.json` is unsalted (a short number can be brute-forced from the file) | WP82b-3 (keyed hash) | the week of 2027-01-25 |
-| An approval lock or PIN reset that happens mid-call isn't seen by that call's unlock | WP82b-3 | the week of 2027-01-25 |
-| The "Set call PIN" card reads the business's own PIN, not an operator override (`MWP_OWNER_PIN_HASH`) | WP82b-3 | the week of 2027-01-25 |
-| The worker's unlock wiring is tested through its decision and keypad helpers, not a full simulated call | WP82c-carrier proof | the week of 2027-02-01 |
+| The keypad unlock can't be proven on a real call until there's a staging SIP number | only if the switch is ever turned on | not scheduled (owner decision 2026-12-14) |
+
+Not built on purpose, by the owner's decision of 2026-12-14 (one number per
+business): the account-tag backfill, spoken-word PIN scrubbing, a keyed phone
+hash, mid-call lock changes, the override-PIN card case, and switching
+business partway through a call. They come back only if the owner ever
+switches `MWP_SHARED_LINE_PIN` on.
+
+### WP82b-3: two small call leftovers (built 2026-12-14)
+
+**Owner outcome:** an operator can ring an owner by hand for a named business
+even when the owner's mobile serves two businesses, and the call log no longer
+fills with a failed dial every window when a scheduled call is refused before
+anything rings.
+
+**What changed (worker only, no switch):**
+- `dial.py --business-id <id>`: a manual call names its business. Without it,
+  behaviour is exactly as before.
+- **A named business only rings its own owner phone** (code review blocker,
+  fixed): with a registry, switch on or off, a call that names a business
+  must go to that business's owner phone, or it's refused before anything
+  rings. A wrong id or a wrong number never opens one business's brief for
+  another person.
+- A scheduled call refused before dialling (an unknown business id, an
+  unreadable registry, or a phone two businesses share with no business named)
+  is logged as `driver` / `dial_refused` once a day per call kind, never as
+  `dial_failed` each window. The planner's own attempt limits still apply, as
+  for any unanswered call. A real dial failure is still `dial_failed`.
+- `OutboundRefused` moved to `business_registry.py` so the scheduler can tell a
+  refusal from a failure without importing LiveKit; the worker re-exports it.
+
+**Cut by the owner's decision of 2026-12-14:** switching business partway
+through a call. Each business has its own number, so the owner calls that
+number.
+
+**Critical path (program review):** under the one-number rule, WP82c-carrier
+comes next: one number provisioned per business at sign-up and stored in the
+registry; inbound dispatch maps that number to its business (routing by the
+dialled number already exists); outbound calls use that business's number as
+caller ID; a number belongs to one business and reuse is refused; the number
+is released on cancel; its cost sits inside the flat price. The carrier
+(Telnyx is parked) is RoseDen's to confirm. Target the week of 2027-02-01.
+
+**Deploy:** the worker only, after #71 (`railway-worker`); no variables.
+**Rollback:** redeploy the previous worker commit; nothing is stored beyond
+log lines.
+
+**Proof (staging, dummy businesses, 555-01xx numbers):** `dial.py <owner
+phone> --business-id <B>` rings for B (LiveKit shows the SIP call with B's
+caller ID); with a business id that names nothing, the scheduler's log shows
+one `dial_refused` line for the day and no `dial_failed` lines. On
+`railway-worker` after deploy, the pilot's morning call still rings and its
+log shows no `dial_refused` (MetaMuse checks).
 
 ## Deliberately later
 
