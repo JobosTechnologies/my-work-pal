@@ -257,6 +257,9 @@ def _collect_live_briefing_sources(config_path: str | None) -> dict[str, Any]:
                 "count": len(items) if isinstance(items, list) else 0,
                 "error": src.get("error"),
             }
+            if src.get("partial_failure"):
+                # WP84: the daily brief must say a partly read inbox was partial.
+                sources_out[str(name)]["partial_failure"] = True
     urgent = briefing.get("urgent") if isinstance(briefing.get("urgent"), list) else []
     return {
         "available": True,
