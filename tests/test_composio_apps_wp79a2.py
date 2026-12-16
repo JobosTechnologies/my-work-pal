@@ -137,7 +137,8 @@ def test_a_return_for_another_apps_toolkit_is_refused(fake, tmp_path):
 def test_whose_name_the_screen_shows_comes_only_from_the_operators_switch(fake, tmp_path, monkeypatch):
     apps = ca.status(tmp_path)["apps"]
     assert {k: v["own_app"] for k, v in apps.items()} == {
-        "quickbooks": False, "hubspot": False, "outlook": False}
+        "quickbooks": False, "hubspot": False, "outlook": False,
+        "calendly": False}
     monkeypatch.setenv("MWP_COMPOSIO_OWN_APP_OUTLOOK", "1")
     assert ca.status(tmp_path)["apps"]["outlook"]["own_app"] is True
     assert ca.status(tmp_path)["apps"]["hubspot"]["own_app"] is False

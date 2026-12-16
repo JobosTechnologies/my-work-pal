@@ -51,6 +51,9 @@ def sources_text(hub: Any, root: Any, env: Mapping[str, str] | None = None) -> s
     if any(r.id == "outlook.today" for r in apps):
         lines.append("(The owner's Google calendar is separate: for what's on today, "
                      "check both and say which calendar each event is on.)")
+    if any(r.id == "calendly.week" for r in apps):
+        lines.append("(Calendly bookings usually also show on the owner's calendar: never "
+                     "count the same meeting twice.)")
     if hub.enabled():
         hub_text = hub_reads.sources_text(hub)
         if hub_text.startswith("You can look these up"):

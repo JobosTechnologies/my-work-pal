@@ -31,6 +31,9 @@ handful of routes before the file server sees them:
     GET  /api/usage                                  the workspace's usage summary (WP48)
     GET  /api/brief-questions                        the owner's brief questions (WP79c)
     POST /api/brief-questions                        add or remove one (WP79c)
+    GET  /api/routines                               the owner's routines (WP79e-1)
+    POST /api/routines                               preview/create/pause/resume/remove (WP79e-1)
+    POST /api/routines/approve-run                   one yes for one run's named drafts (WP79e-1)
     POST /api/voice/session                          an in-app call room (WP61)
     GET  /api/everyday-jobs                          the everyday-jobs switches (WP49)
     PUT  /api/everyday-jobs                          save the everyday-jobs switches (WP49)
@@ -451,6 +454,39 @@ class Handler(SimpleHTTPRequestHandler):
             return
         try:
             status, body = self._auth.change_brief_questions_for(owner_id, payload)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, body)
+
+    # -- WP79e-1 routes ---------------------------------------------------
+
+    def _api_routines_get(self) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        try:
+            status, body = self._auth.routines_for(owner_id)
+        except AuthError as exc:
+            self._send_json(400, {"error": str(exc)})
+            return
+        self._send_json(status, body)
+
+    def _api_routines_post(self, approve_run: bool = False) -> None:
+        owner_id = self._session_owner_id()
+        if owner_id is None:
+            self._send_json(401, {"error": "not signed in"})
+            return
+        payload, error = self._read_json_body("the routine change")
+        if error is not None:
+            self._send_json(error[0], error[1])
+            return
+        try:
+            if approve_run:
+                status, body = self._auth.approve_run_for(owner_id, payload)
+            else:
+                status, body = self._auth.change_routines_for(owner_id, payload)
         except AuthError as exc:
             self._send_json(400, {"error": str(exc)})
             return
@@ -965,6 +1001,9 @@ class Handler(SimpleHTTPRequestHandler):
         if parts.path == "/api/brief-questions":
             self._api_brief_questions_get()
             return
+        if parts.path == "/api/routines":
+            self._api_routines_get()
+            return
         if parts.path == "/api/everyday-jobs":
             self._api_everyday_jobs_get()
             return
@@ -1025,6 +1064,12 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if parts.path == "/api/brief-questions":
             self._api_brief_questions_post()
+            return
+        if parts.path == "/api/routines":
+            self._api_routines_post()
+            return
+        if parts.path == "/api/routines/approve-run":
+            self._api_routines_post(approve_run=True)
             return
         if parts.path == "/api/support/reconnect":
             self._api_support_reconnect()
