@@ -583,7 +583,10 @@ with QuickBooks first, and the changes are folded in below.
 | Owner-added brief questions, on a call and in Slack | WP79c-2 (built) | the week of 2026-12-14 |
 | Real owners on QuickBooks (Intuit production keys on the auth config) | operator sitting | before WP79a's step 5 |
 | Outlook as the owner's main mailbox | WP73 on the Composio connection | the week of 2026-12-21 |
-| Calendly (bookings, cancel, one-time links) | WP79d-2 | the week of 2026-12-21 |
+| Calendly reads (new bookings, cancellations, the week's bookings) | WP79d-2a (built) | the week of 2026-12-21 |
+| Calendly cancel and one-time booking links, behind the owner's yes | WP79d-2b | the week of 2026-12-28 |
+| Calendly no-shows, two-time links, paid and group cancels | WP79d-2b-2 | the week of 2027-01-04 |
+| Calendly bookings heard as they happen (webhooks), and Calendly names on Google calendar titles | WP79d-2c | the week of 2027-01-11 |
 | Square reads (payments, invoices, customers) | WP79d-3 | the week of 2026-12-21 |
 | Square writes (Composio has no Square invoice or payment tool; a Composio proxy call if confirmed) | WP79f | the week of 2026-12-28 |
 | HubSpot under our own name | HubSpot app review | when the review lands |
@@ -747,8 +750,8 @@ never chased.
 | A written note from the owner's mailbox offered beside the invoice email | WP79b-2 (done) | the week of 2026-12-14 |
 | An invoice sent from the owner's own mailbox, in their words, with the QuickBooks invoice (QuickBooks' own email has no message field) | WP79d-1c-3b | the week of 2027-01-11 |
 | Create an invoice; record a payment in QuickBooks | WP79d-1a (built) | the week of 2026-12-21 |
-| A standing weekly chase of unpaid invoices | WP79e (owner-set routines) | the week of 2026-12-21 |
-| Owner questions on any schedule and more than three (today: three, in the morning brief; MyCo runs plain-language jobs on any schedule) | WP79e (owner-set routines) | the week of 2026-12-21 |
+| A standing weekly chase of unpaid invoices | WP79e-1 (built; off until `MWP_ROUTINES=1`) | the week of 2026-12-21 |
+| Owner questions on any schedule (today: three, in the morning brief; MyCo runs plain-language jobs on any schedule). The brief keeps three, so the call stays short | WP79e-2 (question routines) | the week of 2027-01-04 |
 | Editing a change on the card in the app before the yes (on a call, WorkPal cancels and proposes it again) | WP79b-3b (done) | the week of 2026-12-14 |
 | A text-message reminder to the customer | the text channel (deferred) | named with the text channel |
 | The invoice re-check before sending compares the amount too, so a partial payment after the yes stops it | WP79b-3a (done) | the week of 2026-12-14 |
@@ -2010,7 +2013,7 @@ Until the proof runs, report WP79g-1 as built, not proven.
 | The Settings card: "What WorkPal can change", one switch per kind, "2 of 4 on" per app, "Not ready yet. Coming the week of …", "Paused by WorkPal…", and a confirm before turning off when something is waiting | WP79g-2 (built) | the week of 2026-12-21 |
 | Turning a kind on or off on a call or in Slack ("turn off QuickBooks messages"); until then the call says where in Settings | WP79g-3a | the week of 2026-12-28 |
 | A lock that also covers a second process | WP79g-2 (built) | the week of 2026-12-21 |
-| A standing yes for recurring work (the owner's yes, shaped by the owner) | WP79e | the week of 2026-12-21 |
+| A standing yes for recurring work: one yes per run, covering only the drafts read back by name and amount; never a yes for a future run | WP79e-1 (built: the batch yes in the app); on a call WP79e-1b | the week of 2026-12-28 |
 
 ### WP79g-2: the owner's switch card in Settings (the week of 2026-12-21)
 
@@ -2423,9 +2426,131 @@ Until then, report WP79g-3c as built, not proven.
 | Reconnecting Google when the connect road is off (today: email support, one business day; with the road open the owner reconnects from Connected apps) | WP69b (Google verification started 2026-12-04; moving to our own app is Ibrahim's call) | reviewed at the weekly RoseDen review; next the week of 2026-12-21 |
 | A small browser harness over the app page (fetches stubbed) that drives the inline confirms (3b, 3c) and the WP80 dialog: real focus, Escape and the disabled state; today these are static checks plus the MetaMuse proof | WP79g-5 | the week of 2027-01-11 |
 
-### WP79e: owner-set routines (week of 2026-12-21)
+### WP79e-1: routines, starting with a standing invoice chase (the week of 2026-12-21)
 
-A standing weekly chase of unpaid invoices, set by the owner.
+Based on `unified-main`, not stacked on the WP79g PRs. Off unless
+`MWP_ROUTINES=1` on the worker and the web service.
+
+**What the owner gets.** On the Everyday jobs page, "Your routines"
+replaces the sample "Invoice chasing" switch, which did nothing. The
+owner picks how often (daily, weekdays, weekly on chosen days, or monthly
+on day 1 to 28) and a time (15-minute steps, in the business's time
+zone), taps Review, reads the worker's read-back, and taps Set it up:
+
+> Every Monday at 9 in the morning, I'll find unpaid invoices and draft a
+> reminder for each. Nothing goes out until you say yes. Set that up?
+> Done. First run Monday the 21st.
+
+Each row reads "Chase unpaid invoices · Mondays, 9:00 AM · Next: Mon Dec
+21", with Pause (or Resume) and Remove (with an inline confirm), and the
+last run ("Last run Mon 9:00 AM: nothing overdue."). Up to 10 routines
+per business. After a one-off chase, the job card offers "Want me to do
+this every Monday at 9?"
+
+**A run only drafts.** Each overdue invoice with an email on file gets
+one reminder draft in the approval queue, with the same wording as the
+one-off chase (one shared helper). The guards:
+
+- An invoice with a draft already waiting is not drafted again.
+- An invoice drafted in the last 7 days is skipped, whether that draft was
+  sent, is waiting, or was turned down, and whether a routine or a one-off
+  chase drafted it (both are read from the approval queue). A turned-down
+  draft is not drafted again until the week is up.
+- After 3 sent reminders it stops drafting and says: "Bloom has had three
+  reminders. You may want to call them."
+
+**After a run.** No new outbound calls. If Slack is connected, a DM:
+"Monday invoice chase: Three reminders ready. Acme $1,200, Bloom $450,
+Cole $300. Nothing goes out until you say yes, in the app or on your
+next call." (Slack never approves.) The card shows the same
+notice with "Send all three, or go one by one?", and the next call opens
+with it while the drafts are still waiting. Nothing found: no message,
+only the card line. A failed run: "Your Monday chase didn't run because
+I couldn't read your invoices. I'll try again next Monday." (A daily
+routine says "tomorrow".)
+
+**The batch yes (decided).** "Standing yes" means one yes per run,
+covering only the drafts read back by name and amount. It never approves
+a future run, so "Nothing goes out until you say yes" stays true. In the
+app, "Send all three" lists each reminder by name and amount, with its
+recipient and subject read fresh from the queue (what the phone's
+read-back says; a draft with nothing to show is never offered); the PIN is
+asked once and covers only those items. The worker refuses the whole
+batch (409 `run_changed`, with the list as it is now) unless the ids
+match that run's drafts still waiting, exactly. Each item then goes
+through the single-approve door (gateway clear yes, guarded execute), and
+the app says "Sent three." only from each execution's recorded outcome
+("Sent two of three. Cole's reminder didn't go: …"). One yes sends at most
+10; a bigger run is approved one by one. If the app loses the answer
+mid-way, it says "We couldn't confirm what went out. Check your approvals
+before trying again.", never "not sent". This is not
+`approve --all` (low risk and type filters only), which stays as it is.
+
+**How it is safe to run.**
+
+- Each business's routines live in its own workspace root
+  (`routines.json`). The scheduler runs on its own thread and loops over
+  every business in the registry (or the one workspace), so routines are
+  not pilot-only. A root listed twice runs once. The store takes a lock
+  file other processes honour (WP79g-2's pattern), so a second worker
+  replica can't claim the same run.
+- Starting a run writes the local date (`last_period`) and `running` in
+  one locked write, before any work. A restart, a second tick, or two
+  ticks at once find the period taken. Times are wall-clock in the
+  business's own zone (its `delivery.timezone`; the worker's
+  `MWP_TIMEZONE` only when it names none): the owner's midnight, not UTC's; in the spring DST gap the run
+  starts when the clock jumps past it; in the autumn repeat it runs once.
+  A missed slot runs later the same day, never on a later day. A run cut
+  off mid-way is settled "interrupted" after 30 minutes and not re-run
+  that day.
+
+**Handoff for RoseDen and MetaMuse.**
+
+- Before the proof: the owner's PIN is set on the pilot (MetaMuse checks).
+  Routines follow the business's `delivery.timezone`; the daily loop
+  follows `MWP_TIMEZONE`. RoseDen checks the two agree on the pilot before
+  setting `MWP_ROUTINES=1`.
+- Deploy: the worker, then the web service, both with the flag off.
+  Then RoseDen sets `MWP_ROUTINES=1` on railway-worker and railway-web.
+  No other variables. No new secrets.
+- Proof on the pilot:
+  1. On Everyday jobs, set up a daily routine due 5 minutes ahead. The
+     read-back matches the line above.
+  2. When it runs: the card shows the last run, and each overdue invoice
+     with an email has one draft in the queue. With Slack connected, one DM.
+  3. Restart the worker after the run. No second run that day, no second
+     set of drafts.
+  4. Turn down one draft on day 1. The day-2 run does not draft that
+     invoice again.
+  5. Pause it: the next day nothing runs. Resume it. Then Remove it and
+     set up a weekly one (there is no edit; change is remove and set up).
+  6. "Send all": the PIN once, then MetaMuse checks Sent mail for exactly
+     the drafts named, and nothing else.
+  7. A second business in the registry: its card and queue show nothing
+     from the pilot's routine. With no second business, report this step
+     not proven, not passed.
+  8. Unset the flag: the card hides, and the waiting drafts can still be
+     approved one by one.
+- Rollback: unset `MWP_ROUTINES` on both services. Routines stop running
+  and the card hides. `routines.json` stays; drafts already in the queue
+  stay and can still be approved or rejected one by one.
+
+Until the proof runs, report WP79e-1 as built, not proven.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| Setting up, pausing and removing a routine on a call (the voice read-back) | WP79e-1b | built the week of 2026-12-28, after PR #50 merges |
+| The batch yes on a call: each reminder read by name and amount, then "Say your PIN to send all three." (today: one by one on a call) | WP79e-1b | built the week of 2026-12-28, after PR #50 merges |
+| Setting up a routine in Slack with a typed yes (needs the typed-yes hold from WP79g-3a, PR #50) | WP79e-1b | built the week of 2026-12-28, after PR #50 merges |
+| A Slack notice for a business other than the one this worker serves, in registry mode (the Slack token is the worker's own; today: the card and the next call carry it) | WP79e-1b | the week of 2026-12-28 |
+| Changing a routine's schedule in place (today: remove it and set up a new one) | WP79e-1b | the week of 2026-12-28 |
+| Drafts waiting from a run shown on Home (today: they are in Approvals with every other item, on the Everyday jobs card, and on the next call) | WP79e-1b | the week of 2026-12-28 |
+| Question routines on the same engine | WP79e-2 | the week of 2027-01-04 |
+| Routines that start on an event ("when an invoice goes overdue"). Lindy has these; we are behind until then | WP79e-3 | the week of 2027-01-11 |
+| After the owner turns down the same invoice's reminder twice, stop drafting it and say "You've turned down Bloom's reminder twice, so I'll leave it unless you ask." (today: redrafted a week later) | WP79e-1b | the week of 2026-12-28 |
+| A Slack DM for a run when Slack is connected but the DM fails (today: logged; the card and the next call still carry it) | WP79e-1b | the week of 2026-12-28 |
 
 ## Deliberately later
 
@@ -2464,3 +2589,144 @@ WP70, WP71, WP72, WP73, WP76, WP77: direct paths, alongside Phase A
 | WP79a-2 | Composio's callback on the Microsoft app; a HubSpot auth config; for HubSpot on Composio's own app, zero retention needs Enterprise, so decide: Enterprise, our own HubSpot app first, or the disclosure without the "keeps no copy" line |
 | WP79b-2 | The HubSpot auth config created and `MWP_COMPOSIO_AUTH_HUBSPOT` set (not set in production today); write scopes on the HubSpot auth config (contacts, deals, notes, tasks); owners reconnect if they are added later; argument shapes for the create tools and the default association confirmed in the sandbox |
 | WP79b | Composio's argument shapes for `HUBSPOT_UPDATE_DEAL` and `QUICKBOOKS_SEND_INVOICE` confirmed in the sandbox; a team inbox MetaMuse controls for the invoice proof; Intuit production keys before real owners' invoices go out |
+
+### WP79d-2a: Calendly reads (the week of 2026-12-21)
+
+The program manager split WP79d-2 in two. **2a (this package)** is reads
+only. **2b** (cancel a booking, email a one-time booking link, each behind
+the owner's yes) follows once PRs #50 to #52 are merged.
+
+**Do (built):**
+
+- **Connect.** Calendly is the fourth app owners connect themselves, on
+  the WP79a road: the Connected apps card, the notice ("Next, Calendly
+  asks you to sign in"), Composio's own sign-in, and the toolkit checked on
+  return. Its own auth config: `MWP_COMPOSIO_AUTH_CALENDLY`.
+- **One listed read, `calendly.week`:** bookings in the next 7 days, at the
+  pinned toolkit version `20261210_00`. Calendly needs the connected user's
+  full URI (it refuses "me"), so `CALENDLY_GET_USER` runs first, once an
+  hour per connection. Names come from `CALENDLY_LIST_EVENT_INVITEES`, only
+  for one-to-one bookings, at most 5 per answer. A name that can't be read
+  is left out, never guessed. Group bookings say "4 people".
+- **Guest names are typed by anyone with the booking link**, so they are
+  kept to a name: letters, spaces, apostrophes, hyphens and dots, at most
+  4 words. Name reads get 5 seconds each and 10 seconds per answer; a slow
+  or odd reply drops the name, never the counts. With a further page of
+  bookings, WorkPal never says "nothing" ("I couldn't read all your
+  Calendly bookings today", app only).
+- **On a call and in Slack:** "what's booked this week?" answers from
+  Calendly ("3 bookings on Calendly in the next 7 days. Tomorrow at 10 AM,
+  Consultation, with Rachel Moss…"). A further page is said as "at least".
+  The model is told Calendly bookings usually also show on the owner's
+  calendar, so it never counts a meeting twice.
+- **The brief** gets a Calendly line, built in code (no model), after
+  HubSpot. It covers bookings up to 30 days out, so a booking made
+  yesterday for three weeks away is counted:
+
+  > From Calendly: since yesterday, 2 new bookings and 1 cancellation.
+  > Rachel Moss booked a Consultation tomorrow at 10 AM. Dana Ruiz
+  > cancelled the Site walk on Friday at 2 PM.
+
+  A further page of bookings makes it "at least 2 new bookings". On
+  Mondays it covers the weekend ("since Friday"). A booking for today
+  is counted but not named (the calendar part of the brief already says
+  it). A quiet day ("no new bookings or cancellations since yesterday")
+  and a failed read ("I couldn't get a clear answer from Calendly today")
+  show in the app only. The brief still speaks at most 3 app lines.
+- **Refused, never guessed:** a reply in a shape WorkPal doesn't read, a
+  booking link that isn't Calendly's, a status other than active or
+  cancelled, and a time with no time zone. Only Calendly's own empty answer
+  means "nothing booked".
+- **The probe** (`shared/scripts/probe_calendly_wp79d2.py`) is read only.
+  It lists the toolkit's tools, reads the tool schemas (cancel and the
+  one-time link included, for 2b, never run), runs the three reads with 5
+  rows, and prints shapes and whether WorkPal's parsers read them. It never
+  prints names, emails or links.
+
+**Not in 2a (product manager):** no-shows, Calendly's webhooks, and
+replacing generic Google calendar titles with Calendly names. Rows below.
+
+**Needed from the operator (names only; nothing is guessed):**
+
+0. Already prerequisites, to confirm: `COMPOSIO_API_KEY` on the worker and
+   `MWP_COMPOSIO_APPS=1` on both services.
+
+1. A Calendly developer OAuth app with Composio's callback URL as its
+   redirect, so the sign-in can later show WorkPal's name. Until then
+   Composio's own Calendly app is used and the notice says the screen will
+   show "Composio".
+2. A Calendly auth config in Composio, and its id in
+   `MWP_COMPOSIO_AUTH_CALENDLY` on the worker and the web.
+3. `MWP_COMPOSIO_OWN_APP_CALENDLY=1` only after checking the auth config is
+   built on our own app.
+4. A test Calendly account with a few bookings (one cancelled, one group),
+   connected in Composio's dashboard under a test user id, in the same
+   Composio project as the worker's key. Send that user id with the
+   connected account id, for the probe.
+5. Open questions for the operator: whether Composio's Calendly toolkit
+   accepts a custom auth config, whether Calendly's plan limits API access
+   on the free tier, and whether our Composio plan covers the extra app.
+
+**Deploy (RoseDen):**
+
+0. No logic depends on PRs #50 to #53, but files overlap (web_auth.py,
+   the app page, the plan, the scan list). If any merges first, this
+   branch is rebased on unified-main and the full suite rerun.
+1. Merge and deploy the worker, then the web. With no
+   `MWP_COMPOSIO_AUTH_CALENDLY`, the Calendly card stays "Ask for" and
+   nothing reads Calendly.
+2. First: operator item 2's auth config created in Composio (not yet set
+   on Railway), and the test account connected in Composio's dashboard
+   under a test user id (item 4). WorkPal's own card can't make this
+   connection while the variable is unset. Then, on the worker, run
+   `python shared/scripts/probe_calendly_wp79d2.py --account <connected account id> --user <test user id>`.
+   Send the JSON to the engineering thread. It must show
+   `workpal_found_user_uri: true` and `workpal_reads_events: true`. If
+   either is false, stop: the reply shapes differ and 2a needs a fix
+   before step 3.
+3. Set `MWP_COMPOSIO_AUTH_CALENDLY` on the worker and the web, and
+   redeploy both.
+
+**Rollback:** removing `MWP_COMPOSIO_AUTH_CALENDLY` from both services
+stops new connections only: the card goes back to "Ask for". Owners
+already connected keep hearing Calendly until they disconnect in
+Settings, or the code is reverted and redeployed. Turning off
+`MWP_COMPOSIO_APPS` stops all Calendly reads, but also QuickBooks,
+HubSpot and Outlook. Nothing is stored beyond the connection record.
+A per-app off for reads is a gap row below.
+
+**Proof** (on Railway, with the test account; MetaMuse records it):
+
+1. With the code deployed and before deploy step 3: the Calendly card
+   shows "Ask for", and the pilot's brief has no Calendly line.
+2. The probe in deploy step 2 passes.
+3. In the app, connect Calendly from Connected apps. The card shows
+   connected.
+4. On a call, ask "what's booked this week?". The answer matches the
+   test account's bookings, with names for one-to-one bookings.
+5. On the test account, book one slot for later this week, one for
+   today, and one three weeks out, and cancel another. Start the next
+   brief (or wait for the morning one). It counts all three new bookings
+   and the cancellation, names the later one and the cancellation, and
+   does not name today's.
+6. With a Calendly booking that is also on the Google calendar, ask
+   "what's on this week?". The meeting is counted once.
+7. Disconnect Calendly in Settings. The next call says Calendly isn't
+   connected.
+
+Until the proof runs, report WP79d-2a as built, not proven.
+
+**Gaps:**
+
+| Gap | WP | Date |
+|---|---|---|
+| Cancelling a booking, after the owner's yes and PIN | WP79d-2b | the week of 2026-12-28 |
+| Emailing a one-time booking link, after the owner's yes | WP79d-2b | the week of 2026-12-28 |
+| Marking a no-show | WP79d-2b-2 | the week of 2027-01-04 |
+| A one-time link that offers two chosen times | WP79d-2b-2 | the week of 2027-01-04 |
+| Cancelling paid and group bookings | WP79d-2b-2 | the week of 2027-01-04 |
+| New bookings more than 30 days out, in the brief | WP79d-2c | the week of 2027-01-11 |
+| A per-app off for reads (today: disconnect each owner, or `MWP_COMPOSIO_APPS` for all apps) | WP79d-2b | the week of 2026-12-28 |
+| Hearing of a new booking or cancellation as it happens (Calendly webhooks), not only in the brief | WP79d-2c | the week of 2027-01-11 |
+| The Google calendar's generic Calendly titles replaced by the invitee's name in the brief | WP79d-2c | the week of 2027-01-11 |
+| Calendly's sign-in under our own name | operator: our own Calendly OAuth app (item 1) | the week of 2026-12-21 |

@@ -924,6 +924,13 @@ def build_for_workspace(
         if meeting_notes_enabled() else [],
         [],
     )
+    # WP79e-1: a routine's drafts still waiting open the brief too, so
+    # the next call carries the run's notice.
+    from . import routines
+
+    if routines.on(env):
+        meeting_lines = list(meeting_lines) + _contained(
+            lambda: routines.brief_sentences(root, config, now, routines.business_tz(config)), [])
     notes_offer = _contained(
         lambda: meeting_followup.notes_offer(config, briefing, root, now, tz)
         if meeting_notes_enabled() and briefing else None,
