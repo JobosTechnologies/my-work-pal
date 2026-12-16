@@ -457,8 +457,10 @@ lands in the workspace audit log like every other write.
 
 Scopes: `google_api.py`'s `TOOL_SCOPES` declares what each command
 needs; `google_oauth.REQUIRED_SCOPES` and the connections template ask
-for the union at consent (added in WP33: `drive.readonly`, `drive`,
-`contacts.readonly`, `spreadsheets.readonly`, `spreadsheets`). A token
+for the union at consent (added in WP33: `drive`, `contacts.readonly`,
+`spreadsheets.readonly`, `spreadsheets`; WP84k stopped asking for
+`drive.readonly`, which `drive` covers, and drops it from older
+workspace configs at load). A token
 granted earlier carries only its original scopes: a tool whose scope
 is absent fails with a `SCOPE_NOT_GRANTED` error naming the missing
 scope — before any API call when the token record names its scopes,

@@ -57,8 +57,7 @@ google:
         - "https://www.googleapis.com/auth/gmail.send"        # send — only as the guarded execution of an approved draft
         - "https://www.googleapis.com/auth/calendar.readonly" # brief + schedule questions
         - "https://www.googleapis.com/auth/calendar.events"   # move an event — only as the guarded execution of an approved change
-        - "https://www.googleapis.com/auth/drive.readonly"    # WP33: search/read files, read Docs
-        - "https://www.googleapis.com/auth/drive"             # WP33: create a Doc — only as the guarded execution of an approved action
+        - "https://www.googleapis.com/auth/drive"             # WP33/WP84k: search and read files and Docs; writes only as the guarded execution of an approved action
         - "https://www.googleapis.com/auth/contacts.readonly" # WP33: list/search contacts for the brief
         - "https://www.googleapis.com/auth/spreadsheets.readonly" # WP33: read sheet values
         - "https://www.googleapis.com/auth/spreadsheets"      # WP33: append a row — only as the guarded execution of an approved action

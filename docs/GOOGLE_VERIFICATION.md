@@ -21,8 +21,8 @@ changes these rules; re-check the Cloud Console before submitting.
 ## Why we need it
 
 WorkPal's Google sign-in asks for scopes Google classes as **restricted**:
-`gmail.readonly` (the brief reads the inbox), `gmail.compose` (drafts),
-`drive` and `drive.readonly`. Restricted scopes need restricted-scope
+`gmail.readonly` (the brief reads the inbox), `gmail.compose` (drafts)
+and `drive`. Restricted scopes need restricted-scope
 verification, and because WorkPal reads that data on its own servers, a
 yearly **security assessment** (CASA) by a Google-approved assessor.
 
@@ -40,16 +40,21 @@ justified, and asks why a narrower scope isn't enough.
 | `gmail.compose` | restricted | Makes drafts the owner approves, in the owner's own Drafts. |
 | `gmail.send` | sensitive | Sends an email only after the owner's yes (and PIN where set). |
 | `calendar.readonly`, `calendar.events` | sensitive | Reads the day for the brief; creates invites the owner approves. |
-| `drive.readonly`, `drive` | restricted | Finds and reads files the brief and calls refer to; files documents, creates folders, shares, trashes and restores files, each only after the owner's yes. |
+| `drive` | restricted | Finds and reads files the brief and calls refer to; files documents, creates folders, shares, trashes and restores files, each only after the owner's yes. |
 | `contacts.readonly` | sensitive | Reads the owner's contacts to fill in who people are in the business's company list and notes. |
 | `spreadsheets.readonly`, `spreadsheets` | sensitive | Reads the owner's sheets; adds rows only after the owner's yes. |
 
 Before submitting, check each class in the Console's Data Access page, which
 groups the scopes into sensitive and restricted.
 
-**Drive scope (product call made 2026-12-15):** keep `drive` and stop asking
-for `drive.readonly`, which `drive` already covers (WP84k, before the video,
-since changing scopes means re-recording it). `drive.file` would lose
+**Drive scope (product call made 2026-12-15, built in WP84k):** keep `drive`
+and stop asking for `drive.readonly`, which `drive` already covers. WorkPal
+no longer asks for it, and drops it from older workspace configs that still
+list it. Tokens already granted with it keep working. One change for owners: on
+Google's consent screen an owner could once allow read-only Drive and
+decline full Drive; now declining Drive turns off Drive reads too. Before recording the
+video, remove `drive.readonly` from the Console's Data Access page too, so
+the consent screen and the submission match the code. `drive.file` would lose
 searching and acting on the owner's existing files; it's the fallback only if
 Google turns `drive` down (with Google's file picker). None of this removes
 the security assessment while `gmail.readonly` stays.
@@ -105,7 +110,7 @@ commitment:
   says so);
 - logs must not hold message bodies (WP52 keeps query strings out; worker
   logs hold counts and states, not content);
-- each service named on the page (Anthropic, LiveKit, Cartesia, Composio)
+- each service named on the page (LiveKit, including the Gemma model it hosts, Anthropic, Cartesia, Composio); also confirm which model production actually runs (`MWP_LLM_MODEL` on the worker; blank means Gemma), whether LiveKit runs it itself or passes it to another company (then that company is named too), and make the page match before it goes public; switching to Claude means changing this line the same day
   is on terms that don't let it train on our data. If one isn't, change
   the page before publishing;
 - the owner signs off on the "no one reads your Google data" line; nothing
@@ -116,7 +121,7 @@ commitment:
 | Step | Who | Target |
 |---|---|---|
 | Step 0: web app on `myworkpal.jobos.us`, Testing-mode check | RoseDen, then MetaMuse | 2027-01-08 |
-| Drop `drive.readonly` (WP84k) | Claude | 2027-01-12 |
+| Drop `drive.readonly` (WP84k): built 2026-12-15; remove it from the Console's Data Access page | Claude; RoseDen for the Console | 2027-01-12 |
 | Branding, video | RoseDen and the owner | 2027-01-15 |
 | Submit for review | owner | 2027-01-22 |
 | Security assessment booked and passed | RoseDen, with an assessor | target 2027-03-01, fallback 2027-04-15 |

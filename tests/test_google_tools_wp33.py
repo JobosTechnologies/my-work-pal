@@ -258,7 +258,6 @@ def test_google_insufficient_scopes_403_is_translated(tmp_path):
 def test_scope_declarations_cover_the_four_tools():
     import google_oauth
     for scope in (
-        "https://www.googleapis.com/auth/drive.readonly",
         "https://www.googleapis.com/auth/drive",
         "https://www.googleapis.com/auth/contacts.readonly",
         "https://www.googleapis.com/auth/spreadsheets.readonly",

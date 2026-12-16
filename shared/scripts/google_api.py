@@ -110,6 +110,8 @@ DOCS_API = "https://docs.googleapis.com/v1/documents"
 # carries the union a fresh consent asks for. A command runs when ANY of
 # its acceptable scopes is in the token's granted set (broader scopes
 # cover narrower reads, e.g. full ``drive`` covers ``drive.readonly``).
+# The first scope in each tuple is the one a SCOPE_NOT_GRANTED message
+# names, so it must be one sign-in still asks for (WP84k: ``drive``).
 SCOPE_DRIVE_READONLY = "https://www.googleapis.com/auth/drive.readonly"
 SCOPE_DRIVE = "https://www.googleapis.com/auth/drive"
 SCOPE_CONTACTS_READONLY = "https://www.googleapis.com/auth/contacts.readonly"
@@ -125,9 +127,9 @@ SCOPE_GMAIL_FULL = "https://mail.google.com/"
 
 # (service, command) -> acceptable scopes, most specific first.
 TOOL_SCOPES: dict[tuple[str, str], tuple[str, ...]] = {
-    ("drive", "search"): (SCOPE_DRIVE_READONLY, SCOPE_DRIVE),
-    ("drive", "get"): (SCOPE_DRIVE_READONLY, SCOPE_DRIVE),
-    ("drive", "download"): (SCOPE_DRIVE_READONLY, SCOPE_DRIVE),
+    ("drive", "search"): (SCOPE_DRIVE, SCOPE_DRIVE_READONLY),
+    ("drive", "get"): (SCOPE_DRIVE, SCOPE_DRIVE_READONLY),
+    ("drive", "download"): (SCOPE_DRIVE, SCOPE_DRIVE_READONLY),
     ("drive", "upload"): (SCOPE_DRIVE,),
     ("drive", "delete"): (SCOPE_DRIVE,),
     ("drive", "untrash"): (SCOPE_DRIVE,),

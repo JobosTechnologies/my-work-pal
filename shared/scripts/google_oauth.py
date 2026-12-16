@@ -86,13 +86,30 @@ REQUIRED_SCOPES = (
     "https://www.googleapis.com/auth/calendar.readonly",
     "https://www.googleapis.com/auth/calendar.events",
     # WP33 — Drive (reads + the docs.create upload-convert write path),
-    # Contacts reads, Sheets read + append.
-    "https://www.googleapis.com/auth/drive.readonly",
+    # Contacts reads, Sheets read + append. WP84k: ``drive`` alone; it
+    # covers every read ``drive.readonly`` did (see SUPERSEDED_SCOPES).
     "https://www.googleapis.com/auth/drive",
     "https://www.googleapis.com/auth/contacts.readonly",
     "https://www.googleapis.com/auth/spreadsheets.readonly",
     "https://www.googleapis.com/auth/spreadsheets",
 )
+
+# WP84k: a scope another requested scope fully covers. Older workspace
+# configs still list ``drive.readonly`` next to ``drive``; asking Google
+# for both is a redundant restricted scope on the consent screen and in
+# app verification, so it is dropped when its cover is also declared.
+# Tokens granted with it keep working: TOOL_SCOPES still accepts it.
+SUPERSEDED_SCOPES = {
+    "https://www.googleapis.com/auth/drive.readonly": "https://www.googleapis.com/auth/drive",
+}
+
+
+def without_superseded(scopes) -> tuple[str, ...]:
+    """``scopes`` minus any scope whose covering scope is also present."""
+    have = [str(s) for s in scopes]
+    present = set(have)
+    return tuple(s for s in have if SUPERSEDED_SCOPES.get(s) not in present)
+
 
 HttpPost = Callable[[str, dict[str, str]], "tuple[int, Mapping[str, Any]]"]
 
@@ -151,7 +168,7 @@ def load_oauth_settings(
         )
     google = config.get("google", {}) if isinstance(config.get("google", {}), Mapping) else {}
     scopes_raw = oauth.get("scopes") or REQUIRED_SCOPES
-    scopes = tuple(str(s) for s in scopes_raw)
+    scopes = without_superseded(scopes_raw)
     token_raw = str(oauth.get("token_path") or "").strip()
     return OAuthSettings(
         client_id=client_id,

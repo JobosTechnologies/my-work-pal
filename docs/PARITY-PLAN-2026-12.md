@@ -4367,8 +4367,12 @@ Verification itself is proven only when Google approves the app.
 | Production answers on a Railway address we don't own: serve the web app on `myworkpal.jobos.us`, move `MWP_PUBLIC_BASE_URL`, the Google and Microsoft return addresses and the Stripe webhook; check whether the Google app is still in Testing (sign-ins expire every 7 days) | WP84j step 0 (RoseDen, then MetaMuse) | 2027-01-08 |
 | Branding, demo video and submission in the Google Console | WP84j (RoseDen and the owner) | 2027-01-22 |
 | Security assessment (CASA) booked and passed; then yearly renewal | WP84j (RoseDen) | target 2027-03-01, fallback 2027-04-15 |
-| Stop asking for `drive.readonly` (covered by `drive`; PM decided 2026-12-15 to keep `drive`, `drive.file` only as a fallback if Google refuses it) | WP84k | 2027-01-12 |
-| The privacy page doesn't say how long data is kept; needs the owner's retention decision | WP84k (owner) | 2027-01-12 |
+| Stop asking for `drive.readonly` (covered by `drive`; PM decided 2026-12-15 to keep `drive`, `drive.file` only as a fallback if Google refuses it): **built in WP84k 2026-12-15**; RoseDen removes it from the Console's Data Access page before the video | WP84k (RoseDen for the Console) | 2027-01-12 |
+| The privacy page doesn't say how long data is kept; needs the owner's retention decision. WP84k's inventory (2026-12-15): nothing that holds Google-derived content is deleted automatically. Meeting notes with full transcripts, wiki pages, the review queue, the audit log and run logs are kept until support deletes the workspace by hand; the 30-day clean-ups exist only as manual commands | WP84k (owner decides the promise) | 2027-01-12 |
+| Build the retention the owner picks: scheduled clean-up of old queue items, events and run logs; a time limit on meeting notes, transcripts and daily caches; meeting-bot media deleted at the provider after capture | WP84l | 2027-01-26 |
+| Account and workspace deletion is manual (support, by hand); no delete code exists, and disconnecting Google removes only a Composio sign-in, never WorkPal's own Google sign-in or any stored content | WP84l | 2027-01-26 |
+| Meeting titles appear in the worker's platform logs (meeting bot driver) | WP84l | 2027-01-26 |
+| Privacy page named Anthropic's Claude as today's model, but the code's default is Google's Gemma through LiveKit: WP84k names Gemma; RoseDen confirms which runs in production (`MWP_LLM_MODEL`) and that its no-training terms hold | WP84k (RoseDen) | 2027-01-12 |
 | Microsoft publisher verification for outside companies' sign-ins | WP69b | as tracked there |
 
 ### WP84e: Google connected but can't read mail gets one plain row and an honest line (built 2026-12-15)

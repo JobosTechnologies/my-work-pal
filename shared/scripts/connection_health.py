@@ -256,6 +256,7 @@ def config_shape_report(config: Mapping[str, Any] | None) -> dict[str, Any]:
         DEFAULT_CLIENT_SECRET_ENV,
         DEFAULT_REDIRECT_URI,
         REQUIRED_SCOPES,
+        without_superseded,
     )
 
     config = config if isinstance(config, Mapping) else {}
@@ -309,13 +310,13 @@ def config_shape_report(config: Mapping[str, Any] | None) -> dict[str, Any]:
         else (f"redirect_uri is '{redirect}' — it must be exactly {DEFAULT_REDIRECT_URI}"
               if redirect else f"no redirect_uri declared — add {DEFAULT_REDIRECT_URI}"),
     ))
-    declared = {str(s) for s in (oauth.get("scopes") or [])}
+    declared = set(without_superseded(oauth.get("scopes") or []))
     required = set(REQUIRED_SCOPES)
     missing = sorted(required - declared)
     extra = sorted(declared - required)
     checks.append(_check(
         "scopes_exact", declared == required,
-        "scopes are exactly the five least-access scopes" if declared == required
+        "scopes are exactly the required least-access scopes" if declared == required
         else "scope set differs: "
              + (f"missing {[s.rsplit('/', 1)[-1] for s in missing]} " if missing else "")
              + (f"extra {[s.rsplit('/', 1)[-1] for s in extra]}" if extra else ""),

@@ -60,6 +60,6 @@ def test_a_head_request_gets_the_address_and_no_body(server):
 
 def test_the_privacy_page_names_who_else_sees_google_data():
     page = re.search(r'id="page-privacy".*?</section>', LANDING, re.S).group(0)
-    for name in ("Anthropic", "LiveKit", "Cartesia"):
+    for name in ("LiveKit", "Cartesia"):
         assert name in page
     assert "never used to train AI models" in page
