@@ -1873,6 +1873,14 @@ Phase C):
   only the items shown are cancelled.
 - Behind `MWP_COMPOSIO_OWNER_SWITCHES` (live once WP79g-2 is on).
 
+**WP79g-3c: the Settings Disconnect confirm inline (web only).**
+
+- The apps and Google rows confirm under the row, not with the browser:
+  "Keep connected" first and focused, "Disconnect" in the danger style,
+  Escape keeps it; a failure keeps the box open with the reason. One source
+  for the words, shared with the app dialog; the way back to Google depends
+  on the connect road (Connected apps when open, support when off).
+
 ## Run the proof
 
 From the repo root, with the foundation venv:
