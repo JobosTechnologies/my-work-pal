@@ -236,13 +236,24 @@ def blocked(kind: str) -> str:
 def switches(root: Path, env: Mapping[str, str] | None = None) -> dict[str, list[dict[str, Any]]]:
     """Per app, each kind of change and its state for the owner's Settings:
     "on", "off", "not_ready" (with the week it is due) or "paused" (WorkPal's
-    emergency stop; the owner's choice is kept). Never ids."""
+    emergency stop; the owner's choice is kept), and "new" for a kind WorkPal
+    newly offers (WP79g-3b). Never ids."""
+    import time
+
     allowed = set(allowed_kinds(env))
     mine = app_switches.choices(Path(root))
+    try:
+        built = [k for k in app_switches.KINDS if blocked(k) != "not_ready"]
+        fresh = app_switches.new_kinds(Path(root), allowed, time.time(), built)
+    except Exception:  # noqa: BLE001 - a tag is never worth a failed status
+        logger.exception("app switches: new kinds not worked out")
+        fresh = set()
     out: dict[str, list[dict[str, Any]]] = {}
     for kind, app in app_switches.KINDS.items():
         if kind in allowed:
             entry: dict[str, Any] = {"kind": kind, "state": "on" if mine[kind] else "off"}
+            if kind in fresh:
+                entry["new"] = True
         elif blocked(kind) == "not_ready":
             entry = {"kind": kind, "state": "not_ready",
                      "ready_week": app_switches.NOT_READY_UNTIL.get(kind, "")}
@@ -259,6 +270,24 @@ class SwitchBlocked(ValueError):
     def __init__(self, code: str, detail: str = "") -> None:
         super().__init__(detail or code)
         self.code = code
+
+
+TITLE_CHARS = 60
+SHOWN_TITLES = 3
+
+
+def short_title(action: Mapping[str, Any]) -> str:
+    """A waiting item's title for the card: the queue's own summary, plain
+    text (it can come from an inbound email subject), cut near 60
+    characters at a word boundary. Never the body."""
+    text = " ".join(str(action.get("summary") or "").split())
+    text = "".join(ch for ch in text if ch.isprintable())
+    if not text:
+        return "A waiting change"
+    if len(text) <= TITLE_CHARS:
+        return text
+    cut = text[:TITLE_CHARS].rsplit(" ", 1)[0].rstrip(" ,.;:-")
+    return (cut if len(cut) >= TITLE_CHARS // 2 else text[:TITLE_CHARS].rstrip()) + "\u2026"
 
 
 def waiting_of(config: Any, kind: str) -> list[dict[str, Any]] | None:
@@ -284,14 +313,18 @@ CANCEL_REASONS: dict[str, str] = {
 
 
 def switch_kind(root: Path, config: Any, kind: Any, on: Any, actor: str,
-                env: Mapping[str, str] | None = None, via: str = "app") -> dict[str, Any]:
+                env: Mapping[str, str] | None = None, via: str = "app",
+                only: Any = None) -> dict[str, Any]:
     """WP79g: save the owner's on/off for one kind, from the app, a call or
     Slack. "On" only means WorkPal may propose it; every change still waits
     for the owner's yes. Turning on a kind WorkPal hasn't checked here is
     refused (a stored "on" would switch it on later without the owner
     choosing again). Turning off always saves, then cancels this business's
     waiting items of that kind; anything already approved is refused by the
-    check before the claim. Raises SwitchBlocked."""
+    check before the claim. Given ``only`` (the ids the owner was shown,
+    WP79g-3b), only those are cancelled: anything queued since stays
+    waiting, and the check before the claim refuses it while this is off.
+    Raises SwitchBlocked."""
     import state_db
 
     if kind not in app_switches.KINDS:
@@ -311,6 +344,9 @@ def switch_kind(root: Path, config: Any, kind: Any, on: Any, actor: str,
     if waiting is None:
         out.update(cancelled=0, cancel_failed=True, list_failed=True)
         return out
+    if only is not None:
+        shown = {str(i) for i in only}
+        waiting = [a for a in waiting if str(a.get("id")) in shown]
     reason = CANCEL_REASONS.get(via, CANCEL_REASONS["app"])
     cancelled, failed = 0, False
     for action in waiting:

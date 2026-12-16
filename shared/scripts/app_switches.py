@@ -29,6 +29,7 @@ writes (WP79g-2).
 """
 from __future__ import annotations
 
+import calendar
 import contextlib
 import errno
 import json
@@ -47,6 +48,9 @@ VOICE_FLAG = "MWP_SWITCH_BY_VOICE"     # WP79g-3a: switching on a call or in Sla
 HOLD_VIAS = ("call", "slack")
 HOLD_SECONDS = 600
 FILE = Path("connected-apps") / "switches.json"
+# WP79g-3b: a kind WorkPal newly offers shows "New" on the card for a week,
+# or until the owner touches its switch.
+NEW_SECONDS = 7 * 24 * 3600
 AUDIT = Path(".audit") / "app-switches.log"
 VERSION = 1
 
@@ -144,13 +148,13 @@ def path(root: Path) -> Path:
     return Path(root) / FILE
 
 
-def read(root: Path) -> dict[str, dict[str, Any]] | None:
-    """The stored choices by kind; {} when there are none yet, and None when
-    the file is there but unreadable (callers then treat every kind as off)."""
+def _read_all(root: Path) -> tuple[dict[str, dict[str, Any]], dict[str, float] | None] | None:
+    """(the stored choices by kind, when each kind was first offered or None
+    if that was never recorded), or None when the file is unreadable."""
     try:
         raw = path(root).read_text(encoding="utf-8")
     except FileNotFoundError:
-        return {}
+        return {}, None
     except OSError:
         return None
     try:
@@ -167,7 +171,21 @@ def read(root: Path) -> dict[str, dict[str, Any]] | None:
         if not isinstance(entry, Mapping) or not isinstance(entry.get("on"), bool):
             return None   # one bad entry: the whole file counts as off
         out[kind] = dict(entry)
-    return out
+    offered: dict[str, float] | None = None
+    raw_offered = data.get("offered")
+    if isinstance(raw_offered, Mapping):
+        offered = {}
+        for kind, at in raw_offered.items():
+            if kind in KINDS and isinstance(at, (int, float)) and not isinstance(at, bool):
+                offered[kind] = float(at)
+    return out, offered
+
+
+def read(root: Path) -> dict[str, dict[str, Any]] | None:
+    """The stored choices by kind; {} when there are none yet, and None when
+    the file is there but unreadable (callers then treat every kind as off)."""
+    found = _read_all(root)
+    return None if found is None else found[0]
 
 
 def owner_on(root: Path | None, kind: str, env: Mapping[str, str] | None = None) -> bool:
@@ -195,7 +213,9 @@ def choices(root: Path) -> dict[str, bool]:
     return {k: bool(stored[k]["on"]) if k in stored else True for k in KINDS}
 
 
-def _write(root: Path, kinds: Mapping[str, Mapping[str, Any]]) -> None:
+def _write(root: Path, kinds: Mapping[str, Mapping[str, Any]],
+           offered: Mapping[str, float] | None = None) -> None:
+    """Every write keeps when each kind was first offered (WP79g-3b)."""
     target = path(root)
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=target.name + ".", suffix=".tmp", dir=str(target.parent))
@@ -205,8 +225,11 @@ def _write(root: Path, kinds: Mapping[str, Mapping[str, Any]]) -> None:
         except OSError:
             pass
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump({"version": VERSION, "kinds": {k: dict(v) for k, v in kinds.items()}},
-                      fh, indent=2, sort_keys=True)
+            data: dict[str, Any] = {"version": VERSION,
+                                    "kinds": {k: dict(v) for k, v in kinds.items()}}
+            if offered is not None:
+                data["offered"] = {k: float(v) for k, v in offered.items()}
+            json.dump(data, fh, indent=2, sort_keys=True)
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, target)
@@ -246,14 +269,15 @@ def set_choice(root: Path, kind: str, on: bool, owner_id: str, *,
         raise SwitchRefused("I couldn't tell who is signed in.")
     at = _stamp(clock)
     with _locked(root):
-        stored = read(root)
+        found = _read_all(root)
+        stored, offered = found if found is not None else (None, None)
         if stored is None:
             # A damaged file counts as every kind off; start again from
             # that, so saving one choice never turns the others back on.
             stored = {k: {"on": False, "by": "recovered", "at": at} for k in KINDS}
         before = stored.get(kind, {}).get("on")
         stored[kind] = {"on": on, "by": owner, "at": at}
-        _write(root, stored)
+        _write(root, stored, offered)
         entry = {"timestamp": at, "kind": kind, "on": on, "before": before,
                  "actor": owner, "action": "switch"}
         if via != "app":
@@ -270,20 +294,81 @@ def migrate(root: Path, allowed: Iterable[str], *, dry_run: bool = False,
     stored are left alone. Returns the kinds it wrote (or would write)."""
     allowed = [k for k in allowed if k in KINDS]
     with _locked(root):
-        stored = read(root)
-        if stored is None:
+        found = _read_all(root)
+        if found is None:
             return []   # unreadable: left for a person to look at, never overwritten
+        stored, offered = found
         todo = [k for k in allowed if k not in stored]
         if dry_run or not todo:
             return todo
         at = _stamp(clock)
         for k in todo:
             stored[k] = {"on": True, "by": "migrated", "at": at, "migrated": True}
-        _write(root, stored)
+        _write(root, stored, offered)
         for k in todo:
             _audit(root, {"timestamp": at, "kind": k, "on": True, "before": None,
                           "actor": "migrated", "action": "migrate"})
     return todo
+
+
+# -- WP79g-3b: the "New" tag ---------------------------------------------------------------
+# Recorded lazily, per kind: the first status read with no record writes every
+# kind allowed now as the quiet baseline (0), so no business sees a burst of
+# tags. After that, a kind the ceiling newly allows gets the time it was first
+# seen. A kind that leaves the ceiling and comes back keeps its first time.
+
+
+def _epoch(at: Any) -> float | None:
+    try:
+        return float(calendar.timegm(time.strptime(str(at), "%Y-%m-%dT%H:%M:%SZ")))
+    except (ValueError, OverflowError):
+        return None
+
+
+def note_offered(root: Path, allowed: Iterable[str], now: float,
+                 built: Iterable[str] = ()) -> dict[str, float] | None:
+    """When each kind was first offered here, recording any kind allowed now
+    that has no time yet. The quiet baseline covers every kind allowed or
+    built (paused ones too), so a ceiling that is empty or partial on the
+    first read never causes a burst of tags later. None when it can't be
+    read or saved (no tags)."""
+    allowed = [k for k in allowed if k in KINDS]
+    with _locked(root):
+        found = _read_all(root)
+        if found is None:
+            return None
+        stored, offered = found
+        if offered is None:                                 # the quiet baseline
+            offered = {k: 0.0 for k in KINDS if k in set(allowed) | set(built)}
+        elif all(k in offered for k in allowed):
+            return offered
+        else:
+            offered = {**offered, **{k: float(now) for k in allowed if k not in offered}}
+        _write(root, stored, offered)
+        return offered
+
+
+def new_kinds(root: Path, allowed: Iterable[str], now: float,
+              built: Iterable[str] = ()) -> set[str]:
+    """The kinds to tag "New": allowed now, first offered less than a week
+    ago (never the baseline), and not touched by the owner since."""
+    allowed = [k for k in allowed if k in KINDS]
+    offered = note_offered(root, allowed, now, built)
+    stored = read(root)
+    if not offered or stored is None:
+        return set()
+    out = set()
+    for kind in allowed:
+        first = offered.get(kind, 0.0)
+        if first <= 0 or not 0 <= now - first < NEW_SECONDS:
+            continue
+        entry = stored.get(kind)
+        if entry and entry.get("by") not in ("migrated", "recovered"):
+            touched = _epoch(entry.get("at"))
+            if touched is None or touched >= int(first):
+                continue   # the owner switched it since it was offered
+        out.add(kind)
+    return out
 
 
 # -- WP79g-3a: a turn-off asked about on a call or in Slack ---------------------------------
